@@ -542,6 +542,24 @@ check "run marker + lock -> reindex IN PROGRESS wins" "echo \"\$out\" | grep -q 
 rm -f "$FAKE_INDEX/.reindex.run.json" "$FAKE_INDEX/models/m/.kb-write.lock.owner.json"
 rm -rf "$FAKE_INDEX/models/m"
 
+echo "== context backfill menu =="
+# The menu item only renders when the helper exists in the repo checkout;
+# the pending count comes from the LAST files_pending key in
+# $FAKE_INDEX/.reindex.progress.json (totals block follows per-KB objects).
+out=$(plug)
+check "helper missing -> no Context backfill item" "! echo \"\$out\" | grep -q 'Context backfill'"
+cp "$HERE/kb-mcp-backfill.sh" "$TMP/fakerepo/plugins/swiftbar/"
+out=$(plug)
+check "helper present -> Context backfill item" "echo \"\$out\" | grep -q 'Context backfill | bash='"
+check "no progress ledger -> no pending suffix" "! echo \"\$out\" | grep 'Context backfill' | grep -q 'pending'"
+printf '{"per_kb":[{"files_pending":2}],"totals":{"files_pending":7}}\n' > "$FAKE_INDEX/.reindex.progress.json"
+out=$(plug)
+check "totals.files_pending -> pending count" "echo \"\$out\" | grep -q 'Context backfill — 7 pending'"
+printf '{"totals":{"files_pending":0}}\n' > "$FAKE_INDEX/.reindex.progress.json"
+out=$(plug)
+check "files_pending=0 -> no pending suffix" "echo \"\$out\" | grep -q 'Context backfill | bash=' && ! echo \"\$out\" | grep 'Context backfill' | grep -q 'pending'"
+rm -f "$FAKE_INDEX/.reindex.progress.json"
+
 echo "== update.sh: fetched file with bad syntax aborts =="
 cat > "$TMP/bin/curl" <<STUB
 #!/bin/sh
@@ -752,6 +770,51 @@ env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/env8"
   KB_STUB_LOG="$TMP/status.log" "$HERE/kb-mcp-reindex-status.sh" </dev/null >/dev/null 2>&1
 check "status helper -> 'reindex status' argv" "grep -q \"node $TMP/fakerepo/build/cli.js reindex status\" \"$TMP/status.log\""
 check "status helper exports kb root + faiss path" "grep -q \"KBROOT=$TMP/kbsA\" \"$TMP/status.log\" && grep -q \"FAISS=$TMP/faissA\" \"$TMP/status.log\""
+
+# kb-mcp-backfill.sh: refuses unless KB_CONTEXTUAL_RETRIEVAL is truthy, and
+# on accept exports the launchd plist env before `reindex --with-context
+# --force`. The guard must accept the CLI's whole truthy set
+# (on/true/1/yes, trim + case-insensitive — contextual-preface.ts).
+cat > "$TMP/bin/node" <<'STUB'
+#!/bin/sh
+{
+  echo "node $*"
+  echo "CTX=${KB_CONTEXTUAL_RETRIEVAL:-unset}"
+  echo "OLLAMA_MODEL=${OLLAMA_MODEL:-unset}"
+} >> "${KB_STUB_LOG:-/dev/null}"
+STUB
+chmod +x "$TMP/bin/node"
+printf 'KB_MCP_REPO=%s\nKB_MCP_NODE=node\n' "$TMP/fakerepo" > "$TMP/envbf"
+
+out=$(env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf" \
+  KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null 2>&1)
+check "backfill refuses when KB_CONTEXTUAL_RETRIEVAL unset" "echo \"\$out\" | grep -q 'nothing to backfill' && ! grep -q 'with-context' \"$TMP/bf.log\" 2>/dev/null"
+out=$(env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf" KB_CONTEXTUAL_RETRIEVAL=off \
+  KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null 2>&1)
+check "backfill refuses KB_CONTEXTUAL_RETRIEVAL=off" "echo \"\$out\" | grep -q 'nothing to backfill'"
+
+for v in on true 1 yes ON; do
+  rm -f "$TMP/bf.log"
+  env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf" KB_CONTEXTUAL_RETRIEVAL="$v" \
+    KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null >/dev/null 2>&1
+  check "backfill accepts KB_CONTEXTUAL_RETRIEVAL=$v" "grep -q 'reindex --with-context --force' \"$TMP/bf.log\""
+done
+
+# Plist export: real PlistBuddy plist on disk (KB_MCP_PLIST is overridable);
+# the CLI run must inherit the service's contextual/embedding config.
+rm -f "$TMP/bf.log"
+cat > "$TMP/test.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>EnvironmentVariables</key><dict>
+<key>KB_CONTEXTUAL_RETRIEVAL</key><string>on</string>
+<key>OLLAMA_MODEL</key><string>mxbai-test</string>
+</dict></dict></plist>
+EOF
+env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf" KB_MCP_PLIST="$TMP/test.plist" \
+  KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null >/dev/null 2>&1
+check "backfill exports plist env into the CLI run" "grep -q 'CTX=on' \"$TMP/bf.log\" && grep -q 'OLLAMA_MODEL=mxbai-test' \"$TMP/bf.log\""
+check "backfill -> 'reindex --with-context --force' argv" "grep -q \"node $TMP/fakerepo/build/cli.js reindex --with-context --force\" \"$TMP/bf.log\""
 
 # Restore stubs the live round-trip still needs (defaults stays: install.sh
 # must never write the real SwiftBar pref during tests); drop everything that
