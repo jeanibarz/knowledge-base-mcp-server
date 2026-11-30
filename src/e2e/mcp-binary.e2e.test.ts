@@ -154,7 +154,9 @@ function runKbCliSearch(
   });
 
   it('initializes and returns the expected tool catalog via tools/list', async () => {
-    harness = await startMcpBinaryHarness();
+    harness = await startMcpBinaryHarness({
+      extraEnv: { EMBEDDING_PROVIDER: 'fake' },
+    });
 
     const result = await harness.client.listTools();
     const toolNames = result.tools.map((tool) => tool.name).sort();
@@ -222,7 +224,20 @@ function runKbCliSearch(
   });
 
   it('list_models returns an empty array for a fresh KB tree with no registered models', async () => {
-    harness = await startMcpBinaryHarness();
+    // Pin the fake provider AND a syntactically valid but unregistered
+    // KB_ACTIVE_MODEL. Without this the spawned server's startup warm-up
+    // calls resolveActiveModel({registerFirstModel:true}) and registers
+    // the env-derived default model — racing this assertion and producing
+    // a non-empty list on CI (#1262). Setting KB_ACTIVE_MODEL skips the
+    // first-run registration branch; the unregistered id then fails
+    // resolution in warm-up (warned, swallowed) and in handleListModels
+    // (caught → activeId=null), so [] is deterministic under any provider.
+    harness = await startMcpBinaryHarness({
+      extraEnv: {
+        EMBEDDING_PROVIDER: 'fake',
+        KB_ACTIVE_MODEL: 'fake__e2e-unregistered',
+      },
+    });
 
     const result = await harness.client.callTool({
       name: 'list_models',
