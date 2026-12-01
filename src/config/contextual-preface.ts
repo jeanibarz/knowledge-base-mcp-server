@@ -16,7 +16,7 @@ initializeProjectConfig();
 // three vars (KB_CONTEXTUAL_RETRIEVAL, KB_CONTEXTUAL_MAX_TOKENS,
 // KB_LLM_ENDPOINT).
 
-const DEFAULT_MAX_TOKENS = 150;
+const DEFAULT_MAX_TOKENS = 500;
 
 export function isContextualRetrievalEnabled(): boolean {
   const raw = (process.env.KB_CONTEXTUAL_RETRIEVAL ?? '').trim().toLowerCase();
