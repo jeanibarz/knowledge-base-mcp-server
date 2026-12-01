@@ -977,6 +977,19 @@ function classifyLlmError(err: unknown): ContextualErrorCode {
   if (message.includes('refusal') || REFUSAL_PREFIXES.some((p) => message.includes(p))) {
     return 'llm_refusal';
   }
+  // Provider-quota signals (HTTP 429 / rate-limit / quota-exceeded) must be
+  // checked before the generic 'http 4' malformed branch — 'http 429' would
+  // otherwise match it. Saturation is retryable-in-minutes once in-flight
+  // calls drain, not a malformed response.
+  if (
+    (err instanceof LlmClientError && err.status === 429) ||
+    message.includes('http 429') ||
+    message.includes('too many requests') ||
+    message.includes('rate limit') ||
+    message.includes('quota')
+  ) {
+    return 'llm_throttled';
+  }
   if (
     message.includes('failed sanity checks') ||
     message.includes('did not contain') ||

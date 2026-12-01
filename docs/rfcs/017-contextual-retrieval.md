@@ -161,7 +161,7 @@ Sidecar shape:
 
 Key invariants:
 - `document_hash` is the fast-skip gate: identical document body + identical `chunk_size`/`chunk_overlap` ⇒ no LLM call for any of its chunks (subject to per-chunk retryability).
-- `error_code` + `next_retry_after` defeat the cache-poisoning failure mode: a failed generation is retryable after a backoff (24h for `llm_unreachable`, 72h for `refusal`, never for `truncated_doc` until the file changes). **The retry-after value is compared against `Date.now()`** — if the system clock is set wrong (NTP slew at boot, manual clock change), retries may misfire. Documented in Open Questions; out of scope to fix in this RFC.
+- `error_code` + `next_retry_after` defeat the cache-poisoning failure mode: a failed generation is retryable after a backoff (24h for `llm_unreachable`, 15min for `llm_throttled` provider-quota failures, 72h for `refusal`, never for `truncated_doc` until the file changes). **The retry-after value is compared against `Date.now()`** — if the system clock is set wrong (NTP slew at boot, manual clock change), retries may misfire. Documented in Open Questions; out of scope to fix in this RFC.
 - We deliberately do **not** include a `splitter_fingerprint` field. The justification ("defend against silent langchain boundary regressions") would need to cover the full pre-splitter pipeline (`applyExtractedTextLimit`, `parseFrontmatter`, extraction libraries) plus exact patch version of langchain — too fragile to ship without a real history of false-positives. If a langchain bump silently changes boundaries, the regression surfaces in `kb eval` and the operator bumps `generator` to invalidate the cache. Cheap to add later if needed.
 
 ### 3. Embed-time substitution — both insertion paths
@@ -279,7 +279,7 @@ Hard-coded constants (not env vars):
 - Retry budget per chunk: 2 attempts with 1s + jitter backoff.
 - Per-call timeout: 30 seconds.
 - Consecutive-timeout circuit breaker: 5.
-- Per-error-type retry-after: 24h for `llm_unreachable`, 72h for `refusal`, never for `truncated_doc`.
+- Per-error-type retry-after: 24h for `llm_unreachable`, 15min for `llm_throttled`, 72h for `refusal`, never for `truncated_doc`.
 - Reindex lock stale/update: 60s / 15s.
 - Estimator multiplier: 8s/chunk (cold).
 
@@ -347,6 +347,7 @@ The `external` category itself is new — added to `CanonicalErrorCategory` in `
 | failure | detection | response |
 |---|---|---|
 | LLM endpoint unreachable | `callChatCompletion` throws connection error | retry up to 2 times with 1s + jitter; on final failure, sidecar entry buffered in memory (persisted at the end of this KB's walk) with `error_code: "llm_unreachable"`, `next_retry_after: now + 24h`. Chunk embeds verbatim. |
+| Provider quota exceeded (HTTP 429 / rate-limit) | `callChatCompletion` throws an HTTP 429 or rate-limit/quota error | failure; `error_code: "llm_throttled"`, `next_retry_after` = now + 15min — the provider's concurrent-slot quota frees as in-flight calls drain. Lower `KB_CONTEXTUAL_CONCURRENCY` to the provider's tier to avoid it. |
 | LLM returns empty / malformed | response content empty or > `MAX_TOKENS * 4` chars | log `warn`; `next_retry_after` = now + 1h. |
 | LLM returns a refusal | response begins with `"I cannot"`, `"As an AI"`, etc. | failure; `next_retry_after` = now + 72h. |
 | Document exceeds 48k char budget | `len(documentBody) > 48_000` | truncate to leading 48k chars; emit `outcome: truncated_doc`; `next_retry_after` = never until file changes. |
