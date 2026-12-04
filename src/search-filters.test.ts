@@ -57,6 +57,14 @@ describe('parseRecencyFilterRange (#609)', () => {
       untilMs: Date.UTC(2026, 5, 1, 12, 30, 46, 0),
     });
     expect(parseRecencyFilterRange({
+      since: '2026-06-01T07:00:00-05:00',
+      until: '2026-06-01T07:30:00-0530',
+      nowMs,
+    })).toEqual({
+      sinceMs: Date.UTC(2026, 5, 1, 12, 0, 0),
+      untilMs: Date.UTC(2026, 5, 1, 13, 0, 0),
+    });
+    expect(parseRecencyFilterRange({
       since: '2026-06-01T12:00:00',
       until: '2026-06-01T12:00:00Z',
       nowMs,
@@ -64,6 +72,9 @@ describe('parseRecencyFilterRange (#609)', () => {
       sinceMs: Date.UTC(2026, 5, 1, 12, 0, 0),
       untilMs: Date.UTC(2026, 5, 1, 12, 0, 0),
     });
+    expect(() => parseRecencyFilterRange({ since: '2026-06-01T12:00:00+24:00', nowMs })).toThrow(/invalid since/);
+    expect(() => parseRecencyFilterRange({ until: '2026-06-01T12:00:00+02:60', nowMs })).toThrow(/invalid until/);
+    expect(() => parseRecencyFilterRange({ since: '2026-06-01T12:00:00-2400', nowMs })).toThrow(/invalid since/);
   });
 });
 

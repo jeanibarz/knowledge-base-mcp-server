@@ -682,6 +682,12 @@ describe('CONFIG_SCHEMA alignment & bounds (#1352)', () => {
         kind: 'dependency',
       }),
     ]));
+
+    const equalBoundary = validateConfigEnv({
+      KB_HNSW_M: '64',
+      KB_HNSW_EF_CONSTRUCTION: '64',
+    });
+    expect(equalBoundary.status).toBe('ok');
   });
 
   it('warns on empty path variables that have no default while keeping defaulted paths ok', () => {
