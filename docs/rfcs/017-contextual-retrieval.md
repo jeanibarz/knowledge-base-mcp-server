@@ -206,7 +206,7 @@ quote the chunk.
 
 Hard-coded parameters:
 - `temperature`: 0.2.
-- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 150).
+- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 500; reasoning models consume part of this budget for thinking tokens).
 - `timeoutMs`: 30_000.
 - Document body truncated to 48_000 characters before being sent.
 
@@ -270,7 +270,7 @@ Operator defaults and validation commands are summarized in
 | env var | default | effect |
 |---|---|---|
 | `KB_CONTEXTUAL_RETRIEVAL` | `off` | master switch; when `off`, the new code paths are no-ops. |
-| `KB_CONTEXTUAL_MAX_TOKENS` | `150` | upper bound on preface length passed to the LLM as `max_tokens`. |
+| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | upper bound on preface length passed to the LLM as `max_tokens`; reasoning-model thinking tokens consume this budget. |
 | `KB_LLM_ENDPOINT` | (RFC 015 default) | reused unchanged. |
 
 Hard-coded constants (not env vars):

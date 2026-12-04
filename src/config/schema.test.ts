@@ -284,7 +284,7 @@ describe('config schema validation (FR-OBS-470)', () => {
       }),
       expect.objectContaining({
         name: 'KB_CONTEXTUAL_MAX_TOKENS',
-        value: '150',
+        value: '500',
         source: 'default',
         redacted: false,
       }),
