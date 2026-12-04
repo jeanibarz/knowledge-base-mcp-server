@@ -1836,7 +1836,8 @@ Options:
   --host=<host>             Loopback host to bind (default: 127.0.0.1).
   --port=<port>             TCP port to bind (default: 17799; 0 for tests).
   --socket=<path>           Unix-domain socket to bind instead of TCP.
-  --idle-timeout-ms=<ms>    Stop after this much idle time (default: 300000).
+  --idle-timeout-ms=<ms>    Stop after this much idle time (default: 300000;
+                            0 disables; max: 2147483647).
   --warm                    Pre-warm the active model, FAISS index, and
                             lexical indexes before the daemon reports ready.
   --json                    `kb serve status`: emit the daemon health JSON;

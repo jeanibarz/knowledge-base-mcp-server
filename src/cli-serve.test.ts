@@ -14,6 +14,7 @@ import {
   DEFAULT_DAEMON_REQUEST_TIMEOUT_MS,
   formatStatsRunResultAsOpenMetrics,
   gracefulDrain,
+  MAX_IDLE_TIMEOUT_MS,
   parseServeArgs,
   resolveDaemonHttpLimits,
   runServe,
@@ -408,6 +409,51 @@ describe('kb serve daemon', () => {
     expect(() => parseServeArgs(['--port=   '])).toThrow(/invalid --port/);
     expect(() => parseServeArgs(['--idle-timeout-ms='])).toThrow(/invalid --idle-timeout-ms/);
     expect(() => parseServeArgs(['--idle-timeout-ms=   '])).toThrow(/invalid --idle-timeout-ms/);
+  });
+
+  it('bounds --idle-timeout-ms and startDaemonServer idleTimeoutMs to the 32-bit setTimeout ceiling (#1366)', async () => {
+    expect(MAX_IDLE_TIMEOUT_MS).toBe(2_147_483_647);
+    expect(parseServeArgs(['--idle-timeout-ms=0']).idleTimeoutMs).toBe(0);
+    expect(parseServeArgs([`--idle-timeout-ms=${MAX_IDLE_TIMEOUT_MS}`]).idleTimeoutMs).toBe(
+      MAX_IDLE_TIMEOUT_MS,
+    );
+
+    expect(() => parseServeArgs([`--idle-timeout-ms=${MAX_IDLE_TIMEOUT_MS + 1}`])).toThrow(
+      /invalid --idle-timeout-ms/,
+    );
+    expect(() => parseServeArgs(['--idle-timeout-ms=999999999999'])).toThrow(
+      /invalid --idle-timeout-ms/,
+    );
+    expect(() => parseServeArgs(['--idle-timeout-ms=-1'])).toThrow(/invalid --idle-timeout-ms/);
+    expect(() => parseServeArgs(['--idle-timeout-ms=1.5'])).toThrow(/invalid --idle-timeout-ms/);
+
+    await expect(startDaemonServer({ port: 0, idleTimeoutMs: MAX_IDLE_TIMEOUT_MS + 1 })).rejects.toThrow(
+      /invalid idleTimeoutMs/,
+    );
+    await expect(startDaemonServer({ port: 0, idleTimeoutMs: -1 })).rejects.toThrow(
+      /invalid idleTimeoutMs/,
+    );
+    await expect(startDaemonServer({ port: 0, idleTimeoutMs: Number.NaN })).rejects.toThrow(
+      /invalid idleTimeoutMs/,
+    );
+    await expect(startDaemonServer({ port: 0, idleTimeoutMs: 1.5 })).rejects.toThrow(
+      /invalid idleTimeoutMs/,
+    );
+
+    // At the exact 32-bit ceiling, startDaemonServer arms the timer without overflowing to 1ms.
+    const daemon = await startDaemonServer({ port: 0, idleTimeoutMs: MAX_IDLE_TIMEOUT_MS });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(daemon.server.listening).toBe(true);
+      const health = await request(daemon.url, { path: '/health' });
+      expect(health.statusCode).toBe(200);
+      expect(JSON.parse(health.body)).toMatchObject({
+        status: 'ok',
+        idle_timeout_ms: MAX_IDLE_TIMEOUT_MS,
+      });
+    } finally {
+      await daemon.stop();
+    }
   });
 
   itUnix('parses explicit and environment Unix-domain socket paths', async () => {
