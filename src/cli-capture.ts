@@ -284,7 +284,7 @@ function parseCaptureArgs(rest: string[]): CaptureArgs {
     if (raw.startsWith('--note=')) { out.note = raw.slice('--note='.length); continue; }
     if (raw === '--note') {
       const next = rest[i + 1];
-      if (next === undefined) throw new Error('--note requires a value');
+      if (next === undefined || next.startsWith('--')) throw new Error('--note requires a value');
       out.note = next;
       i++;
       continue;

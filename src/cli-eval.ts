@@ -16,6 +16,7 @@ import {
   type DelimitedOutputFormat,
   loadManagerForModel,
   loadWithJsonRetry,
+  parseNonNegativeIntFlag,
   renderRecords,
 } from './cli-shared.js';
 import {
@@ -323,8 +324,8 @@ export function parseEvalArgs(rest: string[]): EvalArgs {
     }
     if (raw.startsWith('--required-sources=')) {
       if (out.action !== 'scaffold') throw new Error('--required-sources=<int> is only supported for scaffold');
-      const value = Number(raw.slice('--required-sources='.length));
-      if (!Number.isInteger(value) || value < 0) throw new Error(`invalid --required-sources: ${raw}`);
+      const value = parseNonNegativeIntFlag(raw.slice('--required-sources='.length));
+      if (!Number.isInteger(value)) throw new Error(`invalid --required-sources: ${raw}`);
       out.requiredSources = value;
       continue;
     }

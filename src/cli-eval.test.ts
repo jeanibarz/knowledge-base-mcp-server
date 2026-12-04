@@ -71,6 +71,13 @@ describe('parseEvalArgs', () => {
       /--format is not supported for scaffold/,
     );
   });
+
+  it('rejects empty or whitespace-only --required-sources (#1352)', () => {
+    expect(() => parseEvalArgs(['scaffold', 'rollback', '--required-sources=']))
+      .toThrow(/invalid --required-sources/);
+    expect(() => parseEvalArgs(['scaffold', 'rollback', '--required-sources=   ']))
+      .toThrow(/invalid --required-sources/);
+  });
 });
 
 describe('runEval delimited output', () => {

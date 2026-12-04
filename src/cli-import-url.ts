@@ -19,7 +19,7 @@ import * as path from 'path';
 import { ActiveModelResolutionError, resolveActiveModel } from './model-resolution.js';
 import { FaissIndexManager } from './FaissIndexManager.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config.js';
-import { loadManagerForModel } from './cli-shared.js';
+import { loadManagerForModel, parseNonNegativeIntFlag } from './cli-shared.js';
 import { assertNoTraversal, resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import { loadFile } from './loaders.js';
 import { createFileAtomically } from './file-mutation.js';
@@ -130,8 +130,8 @@ export function parseImportUrlArgs(rest: string[]): ImportUrlArgs {
       continue;
     }
     if (raw.startsWith('--max-redirects=')) {
-      const n = Number(raw.slice('--max-redirects='.length));
-      if (!Number.isInteger(n) || n < 0) {
+      const n = parseNonNegativeIntFlag(raw.slice('--max-redirects='.length));
+      if (!Number.isInteger(n)) {
         throw new Error(`invalid --max-redirects: ${JSON.stringify(raw)} (expected a non-negative integer)`);
       }
       out.maxRedirects = n;

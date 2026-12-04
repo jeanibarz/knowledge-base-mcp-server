@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { runList } from './cli-list.js';
 import { createRunSearchDeps, runSearch, type RunSearchDeps } from './cli-search.js';
-import { captureProcessOutput, extractVerbosity, type Verbosity } from './cli-shared.js';
+import { captureProcessOutput, extractVerbosity, parseNonNegativeIntFlag, type Verbosity } from './cli-shared.js';
 import { EXIT } from './cli-exit-codes.js';
 import { createRunStatsDeps, runStats, type RunStatsDeps } from './cli-stats.js';
 import {
@@ -847,8 +847,8 @@ export function parseServeArgs(rest: string[]): ServeArgs {
       continue;
     }
     if (raw.startsWith('--port=')) {
-      const port = Number(raw.slice('--port='.length));
-      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      const port = parseNonNegativeIntFlag(raw.slice('--port='.length));
+      if (!Number.isInteger(port) || port > 65535) {
         throw new Error(`invalid --port: ${raw}`);
       }
       out.port = port;
@@ -861,8 +861,8 @@ export function parseServeArgs(rest: string[]): ServeArgs {
       continue;
     }
     if (raw.startsWith('--idle-timeout-ms=')) {
-      const idleTimeoutMs = Number(raw.slice('--idle-timeout-ms='.length));
-      if (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs < 0) {
+      const idleTimeoutMs = parseNonNegativeIntFlag(raw.slice('--idle-timeout-ms='.length));
+      if (!Number.isInteger(idleTimeoutMs)) {
         throw new Error(`invalid --idle-timeout-ms: ${raw}`);
       }
       out.idleTimeoutMs = idleTimeoutMs;

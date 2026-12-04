@@ -14,6 +14,9 @@ export interface RelevanceGateConfig {
   minTaskContextTokens: number;
 }
 
+// Node's setTimeout uses a signed 32-bit integer; delays above 2^31-1 overflow to 1ms (#889).
+export const MAX_GATE_LLM_TIMEOUT_MS = 2_147_483_647;
+
 export function resolveRelevanceGateConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): RelevanceGateConfig {
@@ -25,7 +28,10 @@ export function resolveRelevanceGateConfig(
     emptyVerdictEnabled: parseOnOff(env.KB_GATE_EMPTY_VERDICT, false),
     scoreFloor: parseFinite(env.KB_GATE_SCORE_FLOOR, 0.95),
     judgeInputLimit: parsePositiveInt(env.KB_GATE_JUDGE_INPUT, 10),
-    judgeTimeoutMs: parsePositiveInt(env.KB_GATE_LLM_TIMEOUT_MS, 8000),
+    judgeTimeoutMs: Math.min(
+      parsePositiveInt(env.KB_GATE_LLM_TIMEOUT_MS, 8000),
+      MAX_GATE_LLM_TIMEOUT_MS,
+    ),
     judgeEndpoint: fakeLlm ? FAKE_LLM_ENDPOINT : firstNonEmpty(env.KB_GATE_LLM_ENDPOINT, env.KB_LLM_ENDPOINT),
     judgeModel: firstNonEmpty(env.KB_GATE_LLM_MODEL, env.KB_LLM_MODEL),
     minTaskContextTokens: parsePositiveInt(env.KB_GATE_MIN_TASK_TOKENS, 8),

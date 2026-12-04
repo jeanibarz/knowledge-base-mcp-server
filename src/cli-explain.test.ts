@@ -92,6 +92,8 @@ describe('parseExplainArgs', () => {
     expect(() => parseExplainArgs(['q', '--threshold=notanumber'])).toThrow(
       /invalid --threshold/,
     );
+    expect(() => parseExplainArgs(['q', '--threshold='])).toThrow(/invalid --threshold/);
+    expect(() => parseExplainArgs(['q', '--threshold=   '])).toThrow(/invalid --threshold/);
   });
 
   it('rejects --include-content without --repro-bundle', () => {

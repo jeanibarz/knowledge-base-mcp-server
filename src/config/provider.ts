@@ -130,16 +130,19 @@ export const KB_EMBEDDING_TASK_PREFIXES: boolean =
 // bounded. Invalid / non-positive values fall back to the default (the call
 // stays bounded — there is no "disable" escape hatch by design).
 const DEFAULT_KB_EMBED_TIMEOUT_MS = 120_000;
+// Node's setTimeout uses a signed 32-bit integer; delays above 2^31-1 overflow to 1ms (#889).
+export const MAX_SETTIMEOUT_MS = 2_147_483_647;
 
 /**
  * @internal exported only for config tests. Parses `KB_EMBED_TIMEOUT_MS`.
- * Unset / blank / non-finite / `<= 0` -> default 120000; otherwise floored.
+ * Unset / blank / non-finite / `< 1` -> default 120000; otherwise floored and
+ * clamped to the 32-bit `setTimeout` ceiling (`2_147_483_647`).
  */
 export function parseKbEmbedTimeoutMs(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_KB_EMBED_TIMEOUT_MS;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_KB_EMBED_TIMEOUT_MS;
-  return Math.floor(parsed);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_KB_EMBED_TIMEOUT_MS;
+  return Math.min(Math.floor(parsed), MAX_SETTIMEOUT_MS);
 }
 
 export const KB_EMBED_TIMEOUT_MS: number = parseKbEmbedTimeoutMs(process.env.KB_EMBED_TIMEOUT_MS);
@@ -159,13 +162,14 @@ const DEFAULT_KB_READY_TIMEOUT_MS = 5_000;
 
 /**
  * @internal exported only for config tests. Parses `KB_READY_TIMEOUT_MS`.
- * Unset / blank / non-finite / `<= 0` -> default 5000; otherwise floored.
+ * Unset / blank / non-finite / `< 1` -> default 5000; otherwise floored and
+ * clamped to the 32-bit `setTimeout` ceiling (`2_147_483_647`).
  */
 export function parseKbReadyTimeoutMs(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_KB_READY_TIMEOUT_MS;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_KB_READY_TIMEOUT_MS;
-  return Math.floor(parsed);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_KB_READY_TIMEOUT_MS;
+  return Math.min(Math.floor(parsed), MAX_SETTIMEOUT_MS);
 }
 
 export const KB_READY_TIMEOUT_MS: number = parseKbReadyTimeoutMs(process.env.KB_READY_TIMEOUT_MS);

@@ -23,7 +23,7 @@ import {
   type SearchFailure,
 } from './search-errors-core.js';
 import { computeStaleness } from './search-core.js';
-import { loadManagerForModel, loadWithJsonRetry } from './cli-shared.js';
+import { loadManagerForModel, loadWithJsonRetry, parseFiniteNumberFlag } from './cli-shared.js';
 import {
   FAISS_INDEX_PATH,
 } from './config/paths.js';
@@ -168,7 +168,7 @@ export function parseExplainArgs(rest: string[]): ExplainArgs {
     }
     if (raw.startsWith('--threshold=')) {
       const v = raw.slice('--threshold='.length);
-      const n = Number(v);
+      const n = parseFiniteNumberFlag(v);
       if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
       out.threshold = n;
       out.thresholdIsDefault = false;

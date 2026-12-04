@@ -1652,7 +1652,7 @@ export class KnowledgeBaseServer {
 
     try {
       const startTime = Date.now();
-      if (process.env.KB_LOG_VERBOSE === '1') {
+      if (process.env.KB_LOG_VERBOSE?.trim() === '1') {
         logger.debug(`[${startTime}] handleRetrieveKnowledge started`);
       }
 
@@ -1684,7 +1684,7 @@ export class KnowledgeBaseServer {
         knowledgeBaseName,
         knowledgeBaseNames,
       );
-      if (process.env.KB_LOG_VERBOSE === '1') {
+      if (process.env.KB_LOG_VERBOSE?.trim() === '1') {
         logger.debug(`[${Date.now()}] FAISS index update completed`);
       }
       await report({ progress: 1, total: RETRIEVE_STAGES, message: 'index ready' });
@@ -1782,7 +1782,7 @@ export class KnowledgeBaseServer {
         observability: gate.observability,
       });
       canonical.gate = canonicalGateStageRecord(gate.verdict);
-      if (process.env.KB_LOG_VERBOSE === '1') {
+      if (process.env.KB_LOG_VERBOSE?.trim() === '1') {
         logger.debug(`[${Date.now()}] Similarity search completed`);
       }
       canonical.result_count = similaritySearchResults.length;
@@ -1843,7 +1843,7 @@ export class KnowledgeBaseServer {
       }
 
       const endTime = Date.now();
-      if (process.env.KB_LOG_VERBOSE === '1') {
+      if (process.env.KB_LOG_VERBOSE?.trim() === '1') {
         logger.debug(`[${endTime}] handleRetrieveKnowledge completed in ${endTime - startTime}ms`);
       }
 

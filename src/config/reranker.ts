@@ -52,7 +52,7 @@ export function resolveRerankCacheDiskMaxBytes(
   raw: string | undefined = process.env.KB_RERANK_CACHE_DISK_MAX_BYTES,
 ): number {
   const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_RERANK_CACHE_DISK_MAX_BYTES;
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_RERANK_CACHE_DISK_MAX_BYTES;
   return Math.floor(parsed);
 }
 

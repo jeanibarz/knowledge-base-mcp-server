@@ -34,6 +34,48 @@ describe('parseRecencyFilterRange (#609)', () => {
       /invalid recency range/,
     );
   });
+
+  it('rejects impossible calendar dates instead of rolling them over (#1352)', () => {
+    expect(() => parseRecencyFilterRange({ since: '2026-02-31', nowMs })).toThrow(/invalid since/);
+    expect(() => parseRecencyFilterRange({ since: '2026-02-29', nowMs })).toThrow(/invalid since/);
+    expect(() => parseRecencyFilterRange({ until: '2026-04-31', nowMs })).toThrow(/invalid until/);
+    expect(() => parseRecencyFilterRange({ since: '2026-13-01', nowMs })).toThrow(/invalid since/);
+    expect(() => parseRecencyFilterRange({ since: '2026-06-01T25:00:00Z', nowMs })).toThrow(/invalid since/);
+    expect(parseRecencyFilterRange({ since: '2024-02-29', nowMs })).toEqual({
+      sinceMs: Date.UTC(2024, 1, 29, 0, 0, 0),
+      untilMs: undefined,
+    });
+  });
+
+  it('parses timezone-less ISO timestamps consistently as UTC and honors explicit offsets (#1352)', () => {
+    expect(parseRecencyFilterRange({
+      since: '2026-06-01T12:30:45.5',
+      until: '2026-06-01 14:30:46+02:00',
+      nowMs,
+    })).toEqual({
+      sinceMs: Date.UTC(2026, 5, 1, 12, 30, 45, 500),
+      untilMs: Date.UTC(2026, 5, 1, 12, 30, 46, 0),
+    });
+    expect(parseRecencyFilterRange({
+      since: '2026-06-01T07:00:00-05:00',
+      until: '2026-06-01T07:30:00-0530',
+      nowMs,
+    })).toEqual({
+      sinceMs: Date.UTC(2026, 5, 1, 12, 0, 0),
+      untilMs: Date.UTC(2026, 5, 1, 13, 0, 0),
+    });
+    expect(parseRecencyFilterRange({
+      since: '2026-06-01T12:00:00',
+      until: '2026-06-01T12:00:00Z',
+      nowMs,
+    })).toEqual({
+      sinceMs: Date.UTC(2026, 5, 1, 12, 0, 0),
+      untilMs: Date.UTC(2026, 5, 1, 12, 0, 0),
+    });
+    expect(() => parseRecencyFilterRange({ since: '2026-06-01T12:00:00+24:00', nowMs })).toThrow(/invalid since/);
+    expect(() => parseRecencyFilterRange({ until: '2026-06-01T12:00:00+02:60', nowMs })).toThrow(/invalid until/);
+    expect(() => parseRecencyFilterRange({ since: '2026-06-01T12:00:00-2400', nowMs })).toThrow(/invalid since/);
+  });
 });
 
 describe('createSimilaritySearchPostFilter recency filters (#609)', () => {

@@ -50,4 +50,14 @@ describe('kb capture write policy', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects space-separated --note when followed by -- or another flag (#1352)', () => {
+    const r1 = runCli(['capture', '--kb=project', '--note', '--', 'echo', 'hi'], {});
+    expect(r1.code).toBe(2);
+    expect(r1.stderr).toContain('--note requires a value');
+
+    const r2 = runCli(['capture', '--kb=project', '--note', '--allow-fail', '--', 'echo', 'hi'], {});
+    expect(r2.code).toBe(2);
+    expect(r2.stderr).toContain('--note requires a value');
+  });
 });

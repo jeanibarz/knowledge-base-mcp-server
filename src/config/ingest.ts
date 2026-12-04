@@ -48,7 +48,7 @@ export type KBLargeFilePolicy = 'skip' | 'truncate' | 'error';
 function parsePositiveByteLimit(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
   return Math.floor(parsed);
 }
 

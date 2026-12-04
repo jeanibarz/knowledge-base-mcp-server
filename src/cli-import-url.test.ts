@@ -70,6 +70,13 @@ describe('parseImportUrlArgs', () => {
   it('accepts --max-redirects=0', () => {
     expect(parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=0']).maxRedirects).toBe(0);
   });
+
+  it('rejects empty or whitespace-only --max-redirects (#1352)', () => {
+    expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=']))
+      .toThrow(/invalid --max-redirects/);
+    expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=   ']))
+      .toThrow(/invalid --max-redirects/);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -6,6 +6,8 @@ import {
   extractVerbosity,
   formatKnowledgeBaseSuggestions,
   loadWithJsonRetry,
+  parseFiniteNumberFlag,
+  parseNonNegativeIntFlag,
   rankSuggestions,
   renderRecords,
 } from './cli-shared.js';
@@ -254,5 +256,26 @@ describe('captureProcessOutput concurrency (issue #1189)', () => {
     });
     expect(first).toEqual({ exitCode: 0, stdout: 'one', stderr: '' });
     expect(second).toEqual({ exitCode: 3, stdout: 'two', stderr: '' });
+  });
+});
+
+describe('parseFiniteNumberFlag / parseNonNegativeIntFlag (#1352)', () => {
+  it('rejects empty, whitespace, and non-finite inputs instead of coercing to 0', () => {
+    for (const raw of ['', '   ', '\t', 'NaN', 'Infinity', '-Infinity', 'abc']) {
+      expect(Number.isNaN(parseFiniteNumberFlag(raw))).toBe(true);
+      expect(Number.isNaN(parseNonNegativeIntFlag(raw))).toBe(true);
+    }
+  });
+
+  it('parses finite numbers and non-negative safe integers', () => {
+    expect(parseFiniteNumberFlag('0')).toBe(0);
+    expect(parseFiniteNumberFlag(' -0.5 ')).toBe(-0.5);
+    expect(parseFiniteNumberFlag('1.25')).toBe(1.25);
+
+    expect(parseNonNegativeIntFlag('0')).toBe(0);
+    expect(parseNonNegativeIntFlag(' 42 ')).toBe(42);
+    expect(Number.isNaN(parseNonNegativeIntFlag('-1'))).toBe(true);
+    expect(Number.isNaN(parseNonNegativeIntFlag('1.5'))).toBe(true);
+    expect(Number.isNaN(parseNonNegativeIntFlag('9007199254740993'))).toBe(true);
   });
 });

@@ -112,7 +112,9 @@ describe('parsePromoteArgs', () => {
     ['--confidence=-0.1', 'invalid --confidence'],
     ['--confidence=1.5', 'invalid --confidence'],
     ['--confidence=abc', 'invalid --confidence'],
-  ])('rejects out-of-range --confidence (%s)', (flag, message) => {
+    ['--confidence=', 'invalid --confidence'],
+    ['--confidence=   ', 'invalid --confidence'],
+  ])('rejects out-of-range or blank --confidence (%s)', (flag, message) => {
     expect(() => parsePromoteArgs(['--kb=ops', '--path=a.md', flag])).toThrow(message);
   });
 
@@ -220,6 +222,18 @@ describe('applyFrontmatterUpdates', () => {
     expect(result.newContent.endsWith('\n')).toBe(true);
     const reparsed = parseFrontmatter(result.newContent);
     expect(reparsed.frontmatter.tier).toBe('validated');
+  });
+
+  it('rejects malformed, unclosed, non-mapping, or oversized frontmatter instead of prepending a duplicate fence (#1352)', () => {
+    expect(() => applyFrontmatterUpdates('---\nfoo: [unclosed\n---\nbody\n', { tier: 'validated' }))
+      .toThrow(/malformed frontmatter/);
+    expect(() => applyFrontmatterUpdates('---\ntier: working\n# missing close\n', { tier: 'validated' }))
+      .toThrow(/malformed frontmatter/);
+    expect(() => applyFrontmatterUpdates('---\n- item1\n- item2\n---\nbody\n', { tier: 'validated' }))
+      .toThrow(/malformed frontmatter/);
+    const oversized = `---\ntitle: "${'x'.repeat(9000)}"\n---\nbody\n`;
+    expect(() => applyFrontmatterUpdates(oversized, { tier: 'validated' }))
+      .toThrow(/malformed frontmatter/);
   });
 });
 
@@ -406,6 +420,52 @@ describe('promoteApply', () => {
         updates: { tier: 'working' },
         apply: false,
       })).rejects.toThrow(/path not found/);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('rejects hidden and non-Markdown targets, including via symlink (#1352)', async () => {
+    const { rootDir, cleanup } = await makeTmpKb();
+    try {
+      const kbDir = path.join(rootDir, 'ops');
+      await fsp.writeFile(path.join(kbDir, '.kb-policy.json'), '{"mutations":"allow"}\n', 'utf-8');
+      await fsp.mkdir(path.join(kbDir, '.hidden'), { recursive: true });
+      await fsp.writeFile(path.join(kbDir, '.hidden', 'secret.md'), '# Secret\n', 'utf-8');
+      await fsp.writeFile(path.join(kbDir, 'notes.txt'), 'plain text\n', 'utf-8');
+      await fsp.symlink(path.join(kbDir, '.hidden', 'secret.md'), path.join(kbDir, 'alias.md'));
+
+      await expect(promoteApply({
+        rootDir,
+        kb: 'ops',
+        relativePath: '.kb-policy.json',
+        updates: { tier: 'validated' },
+        apply: false,
+      })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+      await expect(promoteApply({
+        rootDir,
+        kb: 'ops',
+        relativePath: '.hidden/secret.md',
+        updates: { tier: 'validated' },
+        apply: false,
+      })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+      await expect(promoteApply({
+        rootDir,
+        kb: 'ops',
+        relativePath: 'notes.txt',
+        updates: { tier: 'validated' },
+        apply: false,
+      })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+      await expect(promoteApply({
+        rootDir,
+        kb: 'ops',
+        relativePath: 'alias.md',
+        updates: { tier: 'validated' },
+        apply: false,
+      })).rejects.toMatchObject({ code: 'VALIDATION' });
     } finally {
       await cleanup();
     }

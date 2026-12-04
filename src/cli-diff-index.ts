@@ -9,6 +9,7 @@ import {
   type DelimitedOutputFormat,
   loadManagerForModel,
   loadWithJsonRetry,
+  parseFiniteNumberFlag,
   renderRecords,
 } from './cli-shared.js';
 import {
@@ -312,7 +313,7 @@ function parsePositiveInt(raw: string, prefix: string): number {
 }
 
 function parseFiniteNumber(raw: string, prefix: string): number {
-  const value = Number(raw.slice(prefix.length));
+  const value = parseFiniteNumberFlag(raw.slice(prefix.length));
   if (!Number.isFinite(value)) throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw}`);
   return value;
 }

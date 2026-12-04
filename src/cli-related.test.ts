@@ -58,6 +58,8 @@ describe('parseRelatedArgs', () => {
     expect(() => parseRelatedArgs([])).toThrow(/missing <chunk-id/);
     expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--all-kbs', '--kb=alpha']))
       .toThrow(/--all-kbs cannot be combined/);
+    expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--threshold='])).toThrow(/invalid --threshold/);
+    expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--threshold=   '])).toThrow(/invalid --threshold/);
   });
 });
 

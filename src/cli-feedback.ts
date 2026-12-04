@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { parseFiniteNumberFlag } from './cli-shared.js';
 import {
   appendFeedbackEntry,
   appendPromotedCaseToFixtureFile,
@@ -436,7 +437,7 @@ function parseSearchMode(raw: string): SearchMode {
 }
 
 function parseBoundedNumber(raw: string, prefix: string, min: number, max: number): number {
-  const value = Number(nonEmptyValue(raw, prefix));
+  const value = parseFiniteNumberFlag(nonEmptyValue(raw, prefix));
   if (!Number.isFinite(value) || value < min || value > max) {
     throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw}`);
   }

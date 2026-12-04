@@ -37,8 +37,12 @@ export function resolveHybridRrfWeights(
  * from leaking onto the wire. The raw value remains on the server-side
  * `Document.metadata` object for local logging. RFC 011 section7.1 R1.
  */
+export function parseFrontmatterExtrasWireVisible(raw: string | undefined): boolean {
+  return raw?.trim().toLowerCase() === 'true';
+}
+
 export const FRONTMATTER_EXTRAS_WIRE_VISIBLE: boolean =
-  process.env.FRONTMATTER_EXTRAS_WIRE_VISIBLE === 'true';
+  parseFrontmatterExtrasWireVisible(process.env.FRONTMATTER_EXTRAS_WIRE_VISIBLE);
 
 // ---------------------------------------------------------------------------
 // Retrieval citation output (#220).

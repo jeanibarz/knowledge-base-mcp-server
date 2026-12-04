@@ -111,6 +111,15 @@ describe('parseAskArgs', () => {
     expect(() => parseAskArgs(['q', '--save-transcript', '--yes'])).toThrow(/requires --kb/);
     expect(() => parseAskArgs(['q', '--title=Incident answer'])).toThrow(/requires --save-transcript/);
   });
+
+  it('rejects space-separated --title when followed by another flag or -- (#1352)', () => {
+    expect(() => parseAskArgs(['q', '--title', '--save-transcript', '--yes', '--kb=ops']))
+      .toThrow(/--title requires a value/);
+    expect(() => parseAskArgs(['q', '--title', '--']))
+      .toThrow(/--title requires a value/);
+    expect(parseAskArgs(['q', '--title', 'Incident answer', '--save-transcript', '--yes', '--kb=ops']).title)
+      .toBe('Incident answer');
+  });
 });
 
 describe('packAskContext', () => {

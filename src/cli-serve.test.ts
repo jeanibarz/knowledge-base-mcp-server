@@ -403,6 +403,13 @@ describe('kb serve daemon', () => {
     expect(() => parseServeArgs(['--host=0.0.0.0'])).toThrow(/non-loopback/);
   });
 
+  it('rejects empty or whitespace-only numeric flags instead of coercing to 0 (#1352)', () => {
+    expect(() => parseServeArgs(['--port='])).toThrow(/invalid --port/);
+    expect(() => parseServeArgs(['--port=   '])).toThrow(/invalid --port/);
+    expect(() => parseServeArgs(['--idle-timeout-ms='])).toThrow(/invalid --idle-timeout-ms/);
+    expect(() => parseServeArgs(['--idle-timeout-ms=   '])).toThrow(/invalid --idle-timeout-ms/);
+  });
+
   itUnix('parses explicit and environment Unix-domain socket paths', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-serve-parse-'));
     const envSocket = path.join(tempDir, 'env.sock');

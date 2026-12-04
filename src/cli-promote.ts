@@ -15,14 +15,14 @@
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import * as yaml from 'js-yaml';
 import { ActiveModelResolutionError, resolveActiveModel } from './model-resolution.js';
 import { resolveFaissIndexBinaryPath } from './model-storage-layout.js';
-import { loadManagerForModel, loadWithJsonRetry } from './cli-shared.js';
+import { loadManagerForModel, loadWithJsonRetry, parseFiniteNumberFlag } from './cli-shared.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
+import { KBError } from './errors.js';
 import { FaissIndexManager } from './FaissIndexManager.js';
 import { rewriteFileAtomically } from './file-mutation.js';
-import { parseFrontmatter } from './frontmatter.js';
+import { rewriteFrontmatter } from './frontmatter.js';
 import { liftFrontmatter, type LiftedFrontmatter } from './frontmatter-lift.js';
 import { assertNoTraversal, resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import type { ScoredDocument } from './formatter.js';
@@ -180,7 +180,7 @@ export function parsePromoteArgs(rest: string[]): PromoteArgs {
     }
     if (raw.startsWith('--confidence=')) {
       const value = raw.slice('--confidence='.length);
-      const n = Number(value);
+      const n = parseFiniteNumberFlag(value);
       if (!Number.isFinite(n) || n < 0 || n > 1) {
         throw new Error(`invalid --confidence: ${JSON.stringify(value)} (must be a number in [0, 1])`);
       }
@@ -272,27 +272,24 @@ export function applyFrontmatterUpdates(
   originalContent: string,
   updates: PromoteUpdates,
 ): FrontmatterRewriteResult {
-  const parsed = parseFrontmatter(originalContent);
-  const before: Record<string, unknown> = { ...parsed.frontmatter };
-
-  // parseFrontmatter returns `body === originalContent` when no fence was
-  // consumed (no opening fence, missing close, or malformed YAML). In that
-  // case we emit a brand-new fence rather than rewrite one in place.
-  const hasFence = parsed.body !== originalContent;
-
-  const after: Record<string, unknown> = { ...before };
   const changed: string[] = [];
-  for (const [key, value] of Object.entries(updates)) {
-    if (value === undefined) continue;
-    if (!isEqual(after[key], value)) {
-      changed.push(key);
+  const rewrite = rewriteFrontmatter(originalContent, (frontmatter) => {
+    const after: Record<string, unknown> = { ...frontmatter };
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === undefined) continue;
+      if (!isEqual(after[key], value)) {
+        changed.push(key);
+      }
+      after[key] = value;
     }
-    after[key] = value;
-  }
-
-  const body = hasFence ? parsed.body : originalContent;
-  const newContent = serializeWithFrontmatter(after, body);
-  return { before, after, changed, newContent };
+    return after;
+  });
+  return {
+    before: rewrite.before,
+    after: rewrite.after,
+    changed,
+    newContent: rewrite.newContent,
+  };
 }
 
 function isEqual(a: unknown, b: unknown): boolean {
@@ -300,20 +297,6 @@ function isEqual(a: unknown, b: unknown): boolean {
   if (typeof a !== typeof b) return false;
   if (typeof a === 'number' && typeof b === 'number') return a === b;
   return false;
-}
-
-function serializeWithFrontmatter(fm: Record<string, unknown>, body: string): string {
-  // js-yaml.dump always ends with a trailing newline; the leading `---\n`
-  // and trailing `---\n` form the fence. `body` comes from parseFrontmatter
-  // (or is the whole original file when there was no fence), so its
-  // leading whitespace already reflects the author's intended spacing
-  // between fence and content — concat directly.
-  const dumped = yaml.dump(fm, {
-    sortKeys: false,
-    lineWidth: -1, // never wrap so single-line values stay readable
-    noRefs: true,
-  });
-  return `---\n${dumped}---\n${body}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +323,7 @@ interface PromoteApplyResult {
 
 export async function promoteApply(opts: PromoteApplyOptions): Promise<PromoteApplyResult> {
   assertNoTraversal(opts.relativePath);
+  assertPromoteTargetIsNote(opts.relativePath);
   const documentPath = await resolveKbPath(
     opts.rootDir,
     opts.kb,
@@ -353,6 +337,9 @@ export async function promoteApply(opts: PromoteApplyOptions): Promise<PromoteAp
 
   const updates = materializeUpdates(opts.updates, opts.now ?? new Date());
   const kbDir = await resolveKnowledgeBaseDir(opts.rootDir, opts.kb);
+  const policyKbDir = await fsp.realpath(kbDir);
+  const relPath = path.relative(policyKbDir, documentPath).split(path.sep).join('/');
+  assertPromoteTargetIsNote(relPath);
 
   // Read once for dry-run preview; rewriteFileAtomically re-reads under the
   // mutation lock for the actual write so concurrent edits are caught there.
@@ -362,11 +349,10 @@ export async function promoteApply(opts: PromoteApplyOptions): Promise<PromoteAp
   if (opts.apply && preview.changed.length > 0) {
     await rewriteFileAtomically(documentPath, (current) =>
       applyFrontmatterUpdates(current, updates).newContent,
-      { kbDir, surface: 'cli', operation: 'rewrite' },
+      { kbDir: policyKbDir, surface: 'cli', operation: 'rewrite' },
     );
   }
 
-  const relPath = path.relative(kbDir, documentPath).split(path.sep).join('/');
   return {
     kb: opts.kb,
     relativePath: relPath,
@@ -375,6 +361,18 @@ export async function promoteApply(opts: PromoteApplyOptions): Promise<PromoteAp
     after: preview.after,
     changed: preview.changed,
   };
+}
+
+function assertPromoteTargetIsNote(relativePath: string): void {
+  const normalized = relativePath.replace(/\\/g, '/');
+  const segments = normalized.split('/');
+  if (segments.some((segment) => segment.startsWith('.') && segment !== '.' && segment !== '..')) {
+    throw new KBError('VALIDATION', 'promote target must be a visible Markdown note');
+  }
+  const extension = path.posix.extname(normalized).toLowerCase();
+  if (extension !== '.md' && extension !== '.markdown') {
+    throw new KBError('VALIDATION', 'promote target must be a Markdown note (.md or .markdown)');
+  }
 }
 
 function materializeUpdates(updates: PromoteUpdates, now: Date): PromoteUpdates {

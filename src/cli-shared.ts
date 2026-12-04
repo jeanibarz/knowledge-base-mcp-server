@@ -68,6 +68,19 @@ export async function loadWithJsonRetry(manager: FaissIndexManager): Promise<voi
   }
 }
 
+export function parseFiniteNumberFlag(rawValue: string): number {
+  const trimmed = rawValue.trim();
+  if (trimmed === '') return Number.NaN;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+export function parseNonNegativeIntFlag(rawValue: string): number {
+  const parsed = parseFiniteNumberFlag(rawValue);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return Number.NaN;
+  return parsed;
+}
+
 export interface CapturedProcessOutput {
   /** Process exit code from the captured handler; see the `EXIT` taxonomy in `./cli-exit-codes.js`. */
   exitCode: number;

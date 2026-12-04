@@ -95,6 +95,13 @@ describe('parseDiffIndexArgs', () => {
     expect(parseDiffIndexArgs(['--before=1', '--after=2', '--query=q', '--format=ndjson'])).toMatchObject({ format: 'ndjson' });
   });
 
+  it('rejects empty or whitespace-only --threshold (#1352)', () => {
+    expect(() => parseDiffIndexArgs(['--before=1', '--after=2', '--query=q', '--threshold=']))
+      .toThrow(/invalid --threshold/);
+    expect(() => parseDiffIndexArgs(['--before=1', '--after=2', '--query=q', '--threshold=   ']))
+      .toThrow(/invalid --threshold/);
+  });
+
   it('rejects multiple query sources', () => {
     expect(() => parseDiffIndexArgs([
       '--before=1',

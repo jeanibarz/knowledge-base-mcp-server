@@ -23,6 +23,77 @@ export interface SimilaritySearchPostFilter {
   apply(resultsWithScore: readonly ScoredDocument[]): ScoredDocument[];
 }
 
+export type SimilaritySearchMetadataDropReason = 'extension' | 'path_glob' | 'tags' | 'recency';
+
+export interface SimilaritySearchFilterMatcher {
+  readonly hasMetadataFilter: boolean;
+  readonly hasRecencyFilter: boolean;
+  classifyMetadataOrRecencyDrop(
+    metadata: Record<string, unknown> | undefined,
+  ): SimilaritySearchMetadataDropReason | null;
+}
+
+export function createSimilaritySearchFilterMatcher(options: {
+  filters?: SimilaritySearchFilters;
+  recencyNowMs?: number;
+}): SimilaritySearchFilterMatcher {
+  const { filters } = options;
+  const normalizedExtensions = normalizeExtensionFilter(filters?.extensions);
+  const pathGlob = filters?.pathGlob && filters.pathGlob.length > 0 ? filters.pathGlob : undefined;
+  const requiredTags = filters?.tags?.filter((t): t is string => typeof t === 'string' && t.length > 0) ?? [];
+  const recencyRange = parseRecencyFilterRange({
+    since: filters?.since,
+    until: filters?.until,
+    nowMs: options.recencyNowMs,
+  });
+  const hasMetadataFilter =
+    normalizedExtensions !== undefined || pathGlob !== undefined || requiredTags.length > 0;
+  const hasRecencyFilter = recencyRange !== undefined;
+  const sourceMtimeMemo = new Map<string, number | null>();
+
+  return {
+    hasMetadataFilter,
+    hasRecencyFilter,
+    classifyMetadataOrRecencyDrop(metadata) {
+      if (normalizedExtensions !== undefined) {
+        const ext = metadata?.extension;
+        if (typeof ext !== 'string' || !normalizedExtensions.has(ext.toLowerCase())) {
+          return 'extension';
+        }
+      }
+      if (pathGlob !== undefined) {
+        const rel = metadata?.relativePath;
+        if (typeof rel !== 'string' || !matchesPathGlob(rel, pathGlob)) {
+          return 'path_glob';
+        }
+      }
+      if (requiredTags.length > 0) {
+        const tags = metadata?.tags;
+        if (!Array.isArray(tags)) return 'tags';
+        const tagSet = new Set(tags.filter((x): x is string => typeof x === 'string'));
+        for (const required of requiredTags) {
+          if (!tagSet.has(required)) return 'tags';
+        }
+      }
+      if (recencyRange !== undefined) {
+        const source = metadata?.source;
+        if (typeof source !== 'string' || source.length === 0) {
+          return 'recency';
+        }
+        const mtimeMs = sourceMtimeMs(source, sourceMtimeMemo);
+        if (mtimeMs === null) return 'recency';
+        if (recencyRange.sinceMs !== undefined && mtimeMs < recencyRange.sinceMs) {
+          return 'recency';
+        }
+        if (recencyRange.untilMs !== undefined && mtimeMs > recencyRange.untilMs) {
+          return 'recency';
+        }
+      }
+      return null;
+    },
+  };
+}
+
 export function createSimilaritySearchPostFilter(options: {
   threshold: number;
   knowledgeBasesRootDir: string;
@@ -53,24 +124,16 @@ export function createSimilaritySearchPostFilter(options: {
     return names.length > 0 ? names : undefined;
   })();
   const scoped = scopeNames !== undefined;
-  const normalizedExtensions = normalizeExtensionFilter(filters?.extensions);
-  const pathGlob = filters?.pathGlob && filters.pathGlob.length > 0 ? filters.pathGlob : undefined;
-  const requiredTags = filters?.tags?.filter((t): t is string => typeof t === 'string' && t.length > 0) ?? [];
-  const recencyRange = parseRecencyFilterRange({
-    since: filters?.since,
-    until: filters?.until,
-    nowMs: options.recencyNowMs,
+  const filterMatcher = createSimilaritySearchFilterMatcher({
+    filters,
+    recencyNowMs: options.recencyNowMs,
   });
-  const hasMetadataFilter =
-    normalizedExtensions !== undefined || pathGlob !== undefined || requiredTags.length > 0;
-  const hasRecencyFilter = recencyRange !== undefined;
-  const sourceMtimeMemo = new Map<string, number | null>();
   const kbPrefixes = scopeNames?.map(
     (name) => path.join(knowledgeBasesRootDir, name) + path.sep,
   );
 
   return {
-    requiresOverfetch: scoped || hasMetadataFilter || hasRecencyFilter,
+    requiresOverfetch: scoped || filterMatcher.hasMetadataFilter || filterMatcher.hasRecencyFilter,
     apply(resultsWithScore) {
       return resultsWithScore.filter(([doc, score]) => {
         if (score > threshold) {
@@ -83,41 +146,7 @@ export function createSimilaritySearchPostFilter(options: {
             return false;
           }
         }
-        if (normalizedExtensions !== undefined) {
-          const ext = metadata?.extension;
-          if (typeof ext !== 'string' || !normalizedExtensions.has(ext.toLowerCase())) {
-            return false;
-          }
-        }
-        if (pathGlob !== undefined) {
-          const rel = metadata?.relativePath;
-          if (typeof rel !== 'string' || !matchesPathGlob(rel, pathGlob)) {
-            return false;
-          }
-        }
-        if (requiredTags.length > 0) {
-          const tags = metadata?.tags;
-          if (!Array.isArray(tags)) return false;
-          const tagSet = new Set(tags.filter((x): x is string => typeof x === 'string'));
-          for (const required of requiredTags) {
-            if (!tagSet.has(required)) return false;
-          }
-        }
-        if (recencyRange !== undefined) {
-          const source = metadata?.source;
-          if (typeof source !== 'string' || source.length === 0) {
-            return false;
-          }
-          const mtimeMs = sourceMtimeMs(source, sourceMtimeMemo);
-          if (mtimeMs === null) return false;
-          if (recencyRange.sinceMs !== undefined && mtimeMs < recencyRange.sinceMs) {
-            return false;
-          }
-          if (recencyRange.untilMs !== undefined && mtimeMs > recencyRange.untilMs) {
-            return false;
-          }
-        }
-        return true;
+        return filterMatcher.classifyMetadataOrRecencyDrop(metadata) === null;
       });
     },
   };
@@ -144,7 +173,7 @@ export function parseRecencyFilterRange(input: {
 
 const DURATION_RE = /^([1-9]\d*)(ms|s|m|h|d|w)$/i;
 const ISO_DATE_OR_TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|z|[+-]\d{2}:?\d{2})?)?$/;
 
 function parseRecencyBound(raw: string, label: 'since' | 'until', nowMs: number): number {
   const value = raw.trim();
@@ -155,16 +184,53 @@ function parseRecencyBound(raw: string, label: 'since' | 'until', nowMs: number)
   if (durationMatch !== null) {
     const amount = Number(durationMatch[1]);
     const unit = durationMatch[2].toLowerCase();
-    return nowMs - amount * durationUnitMs(unit);
+    const bound = nowMs - amount * durationUnitMs(unit);
+    if (!Number.isFinite(bound)) {
+      throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
+    }
+    return bound;
   }
-  if (!ISO_DATE_OR_TIMESTAMP_RE.test(value)) {
+  const isoMatch = ISO_DATE_OR_TIMESTAMP_RE.exec(value);
+  if (isoMatch === null) {
     throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
   }
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) {
+  const year = Number(isoMatch[1]);
+  const month = Number(isoMatch[2]);
+  const day = Number(isoMatch[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
     throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
   }
-  return parsed;
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year
+    || calendarCheck.getUTCMonth() !== month - 1
+    || calendarCheck.getUTCDate() !== day
+  ) {
+    throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
+  }
+  if (isoMatch[4] === undefined) {
+    return calendarCheck.getTime();
+  }
+  const hour = Number(isoMatch[4]);
+  const minute = Number(isoMatch[5]);
+  const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+  const millisecond = isoMatch[7] !== undefined ? Number(isoMatch[7].padEnd(3, '0')) : 0;
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
+  }
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
+  const tz = isoMatch[8];
+  if (tz === undefined || tz === 'Z' || tz === 'z') {
+    return utcMs;
+  }
+  const sign = tz[0] === '+' ? 1 : -1;
+  const tzHours = Number(tz.slice(1, 3));
+  const tzMinutes = Number(tz.slice(-2));
+  if (tzHours > 23 || tzMinutes > 59) {
+    throw new Error(`invalid ${label}: expected duration like 30d/24h or ISO date`);
+  }
+  const offsetMs = sign * (tzHours * 60 + tzMinutes) * 60_000;
+  return utcMs - offsetMs;
 }
 
 function durationUnitMs(unit: string): number {

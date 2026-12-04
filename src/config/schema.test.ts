@@ -614,3 +614,109 @@ describe('EXTRACTION_TEXT_CACHE_DIR (#1285)', () => {
     ]));
   });
 });
+
+describe('CONFIG_SCHEMA alignment & bounds (#1352)', () => {
+  it.each([
+    'KB_EMBED_TIMEOUT_MS',
+    'KB_READY_TIMEOUT_MS',
+    'KB_GATE_LLM_TIMEOUT_MS',
+  ])('enforces the 32-bit setTimeout ceiling on %s', (name) => {
+    const overflow = validateConfigEnv({ [name]: '2147483648' });
+    expect(overflow.status).toBe('error');
+    expect(overflow.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name,
+        status: 'error',
+        message: expect.stringContaining('<= 2147483647'),
+      }),
+    ]));
+
+    const atCeiling = validateConfigEnv({ [name]: '2147483647' });
+    expect(atCeiling.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name, status: 'ok', value: '2147483647' }),
+    ]));
+  });
+
+  it('aligns FRONTMATTER_EXTRAS_WIRE_VISIBLE and KB_LOG_VERBOSE with runtime booleans', () => {
+    const valid = validateConfigEnv({
+      FRONTMATTER_EXTRAS_WIRE_VISIBLE: 'true',
+      KB_LOG_VERBOSE: '1',
+    });
+    expect(valid.status).toBe('ok');
+
+    const invalid = validateConfigEnv({
+      FRONTMATTER_EXTRAS_WIRE_VISIBLE: 'on',
+      KB_LOG_VERBOSE: 'true',
+    });
+    expect(invalid.status).toBe('error');
+    expect(invalid.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'FRONTMATTER_EXTRAS_WIRE_VISIBLE', status: 'error' }),
+      expect.objectContaining({ name: 'KB_LOG_VERBOSE', status: 'error' }),
+    ]));
+
+    const shown = new Map(showConfigEnv({}).entries.map((entry) => [entry.name, entry]));
+    expect(shown.get('KB_LOG_VERBOSE')).toEqual(expect.objectContaining({ value: '0', source: 'default' }));
+  });
+
+  it('rejects KB_HNSW_EF_CONSTRUCTION < KB_HNSW_M as a dependency error', () => {
+    const explicit = validateConfigEnv({
+      KB_HNSW_M: '64',
+      KB_HNSW_EF_CONSTRUCTION: '32',
+    });
+    expect(explicit.status).toBe('error');
+    expect(explicit.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: 'KB_HNSW_EF_CONSTRUCTION',
+        status: 'error',
+        kind: 'dependency',
+        message: expect.stringContaining('KB_HNSW_EF_CONSTRUCTION must be >= KB_HNSW_M'),
+      }),
+    ]));
+
+    const vsDefaultM = validateConfigEnv({ KB_HNSW_EF_CONSTRUCTION: '16' });
+    expect(vsDefaultM.status).toBe('error');
+    expect(vsDefaultM.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: 'KB_HNSW_EF_CONSTRUCTION',
+        status: 'error',
+        kind: 'dependency',
+      }),
+    ]));
+
+    const equalBoundary = validateConfigEnv({
+      KB_HNSW_M: '64',
+      KB_HNSW_EF_CONSTRUCTION: '64',
+    });
+    expect(equalBoundary.status).toBe('ok');
+  });
+
+  it('warns on empty path variables that have no default while keeping defaulted paths ok', () => {
+    const report = validateConfigEnv({
+      LOG_FILE: '',
+      KB_DAEMON_SOCKET: '   ',
+      KNOWLEDGE_BASES_ROOT_DIR: '',
+      EXTRACTION_TEXT_CACHE_DIR: '',
+    });
+    expect(report.status).toBe('warn');
+    expect(report.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'LOG_FILE', status: 'warn', message: 'empty path' }),
+      expect.objectContaining({ name: 'KB_DAEMON_SOCKET', status: 'warn', message: 'empty path' }),
+      expect.objectContaining({ name: 'KNOWLEDGE_BASES_ROOT_DIR', status: 'ok', message: 'empty; default applies' }),
+      expect.objectContaining({ name: 'EXTRACTION_TEXT_CACHE_DIR', status: 'ok', message: 'empty; default applies' }),
+    ]));
+  });
+
+  it('rejects wildcard * inside CSV MCP_ALLOWED_ORIGINS', () => {
+    const report = validateConfigEnv({
+      MCP_ALLOWED_ORIGINS: 'https://app.example.com, *',
+    });
+    expect(report.status).toBe('error');
+    expect(report.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: 'MCP_ALLOWED_ORIGINS',
+        status: 'error',
+        message: expect.stringContaining('*'),
+      }),
+    ]));
+  });
+});

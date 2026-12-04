@@ -192,8 +192,8 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_PROVIDER_BREAKER', kind: 'boolean', default: 'on', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Enables the process-shared open/half-open circuit breaker for embedding and LLM provider calls.' },
   { name: 'KB_PROVIDER_BREAKER_FAILURE_THRESHOLD', kind: 'integer', default: '3', min: 1, max: 100, integerSyntax: 'digits', description: 'Consecutive provider failures before the circuit opens.' },
   { name: 'KB_PROVIDER_BREAKER_COOLDOWN_MS', kind: 'duration', default: '30000', min: 1, max: 3600000, description: 'Open-circuit cooldown before a single half-open recovery probe is allowed.' },
-  { name: 'KB_EMBED_TIMEOUT_MS', kind: 'duration', default: '120000', min: 1, description: 'Per-call deadline for network embedding-provider calls; on expiry the call fails with PROVIDER_TIMEOUT and the circuit breaker records it.' },
-  { name: 'KB_READY_TIMEOUT_MS', kind: 'duration', default: '5000', min: 1, description: 'Deadline for the remote transport GET /ready probe; on expiry /ready returns a bounded 503 error payload instead of blocking on a cold/hung embedding backend up to KB_EMBED_TIMEOUT_MS.' },
+  { name: 'KB_EMBED_TIMEOUT_MS', kind: 'duration', default: '120000', min: 1, max: 2_147_483_647, description: 'Per-call deadline for network embedding-provider calls; on expiry the call fails with PROVIDER_TIMEOUT and the circuit breaker records it.' },
+  { name: 'KB_READY_TIMEOUT_MS', kind: 'duration', default: '5000', min: 1, max: 2_147_483_647, description: 'Deadline for the remote transport GET /ready probe; on expiry /ready returns a bounded 503 error payload instead of blocking on a cold/hung embedding backend up to KB_EMBED_TIMEOUT_MS.' },
 
   { name: 'INDEXING_BATCH_SIZE', kind: 'integer', docDefault: '64; 16 when EMBEDDING_PROVIDER=ollama', defaultValue: (env) => String(defaultIndexingBatchSize(effectiveStringValue(env, 'EMBEDDING_PROVIDER', 'huggingface'))), min: 1, max: 512, description: 'Number of chunks embedded per provider request during indexing.' },
   { name: 'KB_INDEXING_CONCURRENCY', kind: 'integer', default: '1', min: 1, max: 4, description: 'Number of embedding batches indexed in parallel.' },
@@ -250,7 +250,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_GATE_EMPTY_VERDICT', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Allows the relevance gate to return a terminal empty verdict when nothing is judged relevant; kept opt-in due to false-empty risk.' },
   { name: 'KB_GATE_SCORE_FLOOR', kind: 'number', default: '0.95', min: 0, max: 1, description: 'Similarity-score floor the statistical relevance gate uses to decide whether a result is relevant.' },
   { name: 'KB_GATE_JUDGE_INPUT', kind: 'integer', default: '10', min: 1, max: 1000, description: 'Maximum number of candidate results fed into the relevance-gate LLM judge.' },
-  { name: 'KB_GATE_LLM_TIMEOUT_MS', kind: 'duration', default: '8000', min: 1, description: 'Per-call timeout for the relevance-gate LLM judge request.' },
+  { name: 'KB_GATE_LLM_TIMEOUT_MS', kind: 'duration', default: '8000', min: 1, max: 2_147_483_647, description: 'Per-call timeout for the relevance-gate LLM judge request.' },
   { name: 'KB_GATE_MIN_TASK_TOKENS', kind: 'integer', default: '8', min: 1, description: 'Minimum token count a task-context string must have before the gate treats it as usable context.' },
   { name: 'KB_GATE_LLM_ENDPOINT', kind: 'url', protocols: ['http:', 'https:', 'mock:'], description: 'LLM judge endpoint for the relevance gate; falls back to KB_LLM_ENDPOINT when unset.' },
   { name: 'KB_GATE_LLM_MODEL', kind: 'string', description: 'Model used by the relevance-gate LLM judge; falls back to KB_LLM_MODEL when unset.' },
@@ -274,14 +274,14 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_INJECTION_GUARD_WRAP_CLOSE', kind: 'string', description: 'Closing marker inserted after untrusted document content when wrapping is enabled.' },
   { name: 'KB_SHIELD', kind: 'enum', values: ['on', 'off'], default: 'on', description: 'Enables retrieval-time injection signal scanning; set exactly to off to omit injection_signals.' },
   { name: 'KB_EDITOR_URI', kind: 'enum', values: ['vscode', 'cursor', 'file', 'none'], default: 'none', description: 'Editor deep-link scheme used for source links in results: vscode, cursor, file, or none.' },
-  { name: 'FRONTMATTER_EXTRAS_WIRE_VISIBLE', kind: 'boolean', default: 'false', description: 'Exposes extra frontmatter fields in the retrieval and ask output payloads.' },
+  { name: 'FRONTMATTER_EXTRAS_WIRE_VISIBLE', kind: 'boolean', default: 'false', booleanValues: ['true', 'false'], truthyValues: ['true'], description: 'Exposes extra frontmatter fields in the retrieval and ask output payloads.' },
 
   { name: 'KB_LOG_FORMAT', kind: 'enum', values: ['text', 'canonical', 'both'], default: 'both', description: 'Log output format: human text, structured canonical lines, or both.' },
   { name: 'LOG_LEVEL', kind: 'enum', values: ['debug', 'info', 'warn', 'error'], default: 'info', description: 'Minimum severity of emitted log records.' },
   { name: 'LOG_FILE', kind: 'path', description: 'Path to the runtime log file, also the default source read by kb logs and kb diagnose.' },
   { name: 'KB_LOG_MAX_BYTES', kind: 'integer', min: 1, description: 'Enables size-based LOG_FILE rotation when set to a positive byte cap.' },
   { name: 'KB_LOG_MAX_FILES', kind: 'integer', default: '5', min: 1, description: 'Retained rotated LOG_FILE generations when KB_LOG_MAX_BYTES enables rotation.' },
-  { name: 'KB_LOG_VERBOSE', kind: 'boolean', default: 'off', description: 'Emits extra verbose debug logging in MCP server request handlers when set to 1.' },
+  { name: 'KB_LOG_VERBOSE', kind: 'boolean', default: '0', booleanValues: ['1', '0'], truthyValues: ['1'], description: 'Emits extra verbose debug logging in MCP server request handlers when set to 1.' },
   { name: 'KB_SLOW_QUERY_MS', kind: 'duration', min: 1, description: 'Latency threshold above which query canonical-log events are flagged slow and upgraded to warn.' },
   { name: 'KB_METRICS_EXPORT', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Exposes the OpenMetrics text endpoint on the loopback HTTP daemon.' },
   { name: 'KB_FLAT_SEARCH_P95_ADVISORY_MS', kind: 'duration', default: String(DEFAULT_FLAT_SEARCH_P95_ADVISORY_MS), min: 1, description: 'Advisory p95 latency bound for flat-index search; kb stats and kb doctor warn when it is exceeded.' },
@@ -472,6 +472,12 @@ function validateSpec(
     case 'url':
       return validateUrl(spec, value, displayValue, source);
     case 'csv':
+      if (
+        spec.name === 'MCP_ALLOWED_ORIGINS'
+        && value.split(',').map((entry) => entry.trim()).includes('*')
+      ) {
+        return finding(spec.name, 'error', spec.kind, source, displayValue, "wildcard '*' is rejected; list explicit origins");
+      }
       return finding(spec.name, 'ok', spec.kind, source, displayValue, 'valid comma-separated list');
     case 'path':
       return finding(spec.name, value === '' ? 'warn' : 'ok', spec.kind, source, displayValue, value === '' ? 'empty path' : 'valid path string');
@@ -576,6 +582,19 @@ function validateDependencies(
       String(chunkOverlap),
       'KB_CHUNK_OVERLAP must be less than KB_CHUNK_SIZE ' +
         `(expected KB_CHUNK_OVERLAP < KB_CHUNK_SIZE; received KB_CHUNK_OVERLAP=${chunkOverlap}, KB_CHUNK_SIZE=${chunkSize})`,
+    ));
+  }
+  const hnswM = effectiveIntegerValue(env, 'KB_HNSW_M');
+  const hnswEfConstruction = effectiveIntegerValue(env, 'KB_HNSW_EF_CONSTRUCTION');
+  if (hnswM !== null && hnswM >= 2 && hnswEfConstruction !== null && hnswEfConstruction >= 1 && hnswEfConstruction < hnswM) {
+    findings.push(finding(
+      'KB_HNSW_EF_CONSTRUCTION',
+      'error',
+      'dependency',
+      source,
+      String(hnswEfConstruction),
+      'KB_HNSW_EF_CONSTRUCTION must be >= KB_HNSW_M ' +
+        `(expected KB_HNSW_EF_CONSTRUCTION >= KB_HNSW_M; received KB_HNSW_EF_CONSTRUCTION=${hnswEfConstruction}, KB_HNSW_M=${hnswM})`,
     ));
   }
   if (isOn('KB_RERANK', env.KB_RERANK) && !isNonEmpty(env.KB_RERANK_MODEL)) {
@@ -786,7 +805,12 @@ function normalizeSpecValue(spec: ConfigSpec, value: string | undefined): string
 }
 
 function usesDefaultForEmpty(spec: ConfigSpec): boolean {
-  return spec.emptyUsesDefault === true || (spec.kind !== 'string' && spec.kind !== 'secret');
+  if (spec.emptyUsesDefault === true) return true;
+  if (spec.kind === 'string' || spec.kind === 'secret') return false;
+  if (spec.kind === 'path') {
+    return spec.default !== undefined || spec.defaultValue !== undefined;
+  }
+  return true;
 }
 
 function lowercase(value: string): string {

@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { parseFiniteNumberFlag } from './cli-shared.js';
 import {
   applyExtractionCachePrune,
   planExtractionCachePrune,
@@ -187,8 +188,8 @@ export function parseCacheArgs(rest: string[]): CacheArgs {
 
 function parseNonNegativeNumber(raw: string, flag: string): number {
   const value = raw.slice(`${flag}=`.length);
-  if (value === '') throw new Error(`empty ${flag} value`);
-  const parsed = Number(value);
+  if (value.trim() === '') throw new Error(`empty ${flag} value`);
+  const parsed = parseFiniteNumberFlag(value);
   if (!Number.isFinite(parsed) || parsed < 0) {
     throw new Error(`invalid ${flag}: ${raw}`);
   }
