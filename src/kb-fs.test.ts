@@ -154,6 +154,51 @@ describe('describeKnowledgeBase', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  const itSymlink = process.platform === 'win32' ? it.skip : it;
+
+  itSymlink('returns empty string when README.md or shelf symlink escapes the KB boundary', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-fs-describe-symlink-'));
+    const rootDir = path.join(tempDir, 'kbs');
+    const outsideDir = path.join(tempDir, 'outside');
+    try {
+      await fsp.mkdir(path.join(rootDir, 'alpha', 'docs'), { recursive: true });
+      await fsp.mkdir(path.join(rootDir, 'beta'), { recursive: true });
+      await fsp.mkdir(outsideDir, { recursive: true });
+
+      const hostSecret = path.join(outsideDir, 'secret.txt');
+      await fsp.writeFile(hostSecret, '# TOP SECRET HOST FILE\n', 'utf-8');
+      await fsp.writeFile(path.join(outsideDir, 'README.md'), '# OUTSIDE SHELF SECRET\n', 'utf-8');
+      await fsp.writeFile(path.join(rootDir, 'beta', 'private.md'), '# SIBLING KB SECRET\n', 'utf-8');
+      await fsp.writeFile(path.join(rootDir, 'alpha', 'docs', 'overview.md'), '# Safe In-KB Overview\n', 'utf-8');
+
+      // Escaping README.md symlink -> arbitrary host file
+      await fsp.mkdir(path.join(rootDir, 'leak-host'), { recursive: true });
+      await fsp.symlink(hostSecret, path.join(rootDir, 'leak-host', 'README.md'));
+      expect(await describeKnowledgeBase(rootDir, 'leak-host')).toBe('');
+
+      // Cross-KB README.md symlink -> sibling KB file
+      await fsp.mkdir(path.join(rootDir, 'leak-sibling'), { recursive: true });
+      await fsp.symlink(
+        path.join(rootDir, 'beta', 'private.md'),
+        path.join(rootDir, 'leak-sibling', 'README.md'),
+      );
+      expect(await describeKnowledgeBase(rootDir, 'leak-sibling')).toBe('');
+
+      // Escaping top-level shelf symlink -> outside directory with README.md
+      await fsp.symlink(outsideDir, path.join(rootDir, 'evil-shelf'), 'dir');
+      expect(await describeKnowledgeBase(rootDir, 'evil-shelf')).toBe('');
+
+      // Legitimate in-KB README.md symlink still resolves inside the same KB
+      await fsp.symlink(
+        path.join(rootDir, 'alpha', 'docs', 'overview.md'),
+        path.join(rootDir, 'alpha', 'README.md'),
+      );
+      expect(await describeKnowledgeBase(rootDir, 'alpha')).toBe('Safe In-KB Overview');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('listResolvableKnowledgeBases (#1167)', () => {

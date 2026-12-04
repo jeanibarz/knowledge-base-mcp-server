@@ -137,15 +137,33 @@ describe('citation-core formatting', () => {
     );
   });
 
-  it('treats a malformed empty DOI as absent in RIS (no bare DO tag, TY=GEN)', () => {
-    // normalizeDoi reduces "doi:" to "", which must not surface as a valueless
-    // `DO  - ` line nor promote the reference type to JOUR.
-    const entry = citationEntryFromFrontmatter({ doi: 'doi:' }, 'notes/plain-note.md');
+  it('normalizes prefix-only DOIs to undefined across all citation formats', () => {
+    for (const rawDoi of ['doi:', 'doi:   ', 'https://doi.org/', 'https://dx.doi.org/  ']) {
+      const entry = citationEntryFromFrontmatter({ doi: rawDoi }, 'notes/plain-note.md');
 
-    expect(entry.doi).toBe('');
-    expect(formatCitation(entry, 'ris')).toBe(
-      ['TY  - GEN', 'N1  - KB note: notes/plain-note.md', 'ER  - '].join('\n'),
-    );
+      expect(entry.doi).toBeUndefined();
+      expect(formatCitation(entry, 'ris')).toBe(
+        ['TY  - GEN', 'N1  - KB note: notes/plain-note.md', 'ER  - '].join('\n'),
+      );
+      expect(formatCitation(entry, 'bibtex')).toBe(`@misc{plainnote-nd-plainnote,
+  note = {KB note: notes/plain-note.md},
+}`);
+      expect(JSON.parse(formatCitation(entry, 'csl-json'))).toEqual([
+        {
+          id: 'plainnote-nd-plainnote',
+          type: 'article',
+          note: 'KB note: notes/plain-note.md',
+        },
+      ]);
+      expect(formatCitation(entry, 'text')).toBe(
+        '[plainnote-nd-plainnote] KB note: notes/plain-note.md',
+      );
+    }
+
+    // RIS formatter also defends against a hand-constructed entry with empty doi.
+    expect(
+      formatCitation({ key: 'plainnote-nd-plainnote', notePath: 'notes/plain-note.md', authors: [], doi: '' }, 'ris'),
+    ).toBe(['TY  - GEN', 'N1  - KB note: notes/plain-note.md', 'ER  - '].join('\n'));
   });
 
   it('degrades gracefully when citation frontmatter is missing', () => {

@@ -49,9 +49,110 @@ function policyShapeError(policyPath: string): KBError {
   );
 }
 
-function isPolicyTarget(kbDir: string, targetPath: string): boolean {
-  const relative = path.relative(path.resolve(kbDir), path.resolve(targetPath));
-  return relative.split(path.sep).join('/') === KB_WRITE_POLICY_FILENAME;
+async function realpathIfExists(target: string): Promise<string | null> {
+  try {
+    return await fsp.realpath(target);
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function readSymlinkTargetIfLink(target: string): Promise<string | null> {
+  try {
+    const stat = await fsp.lstat(target);
+    if (!stat.isSymbolicLink()) {
+      return null;
+    }
+    const linkTarget = await fsp.readlink(target);
+    const baseDir = (await realpathIfExists(path.dirname(target))) ?? path.dirname(target);
+    return path.resolve(baseDir, linkTarget);
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+const MAX_CANONICAL_SYMLINK_DEPTH = 16;
+
+async function resolveCanonicalPath(targetPath: string, depth = 0): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const directReal = await realpathIfExists(resolved);
+  if (directReal !== null) {
+    return directReal;
+  }
+
+  const leafLinkTarget = await readSymlinkTargetIfLink(resolved);
+  if (leafLinkTarget !== null) {
+    if (depth >= MAX_CANONICAL_SYMLINK_DEPTH) {
+      throw new KBError(
+        'VALIDATION',
+        'too many symlink indirections while resolving mutation target path',
+      );
+    }
+    return resolveCanonicalPath(leafLinkTarget, depth + 1);
+  }
+
+  const tail: string[] = [];
+  let current = resolved;
+  while (true) {
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return resolved;
+    }
+    tail.unshift(path.basename(current));
+    current = parent;
+    const ancestorReal = await realpathIfExists(current);
+    if (ancestorReal !== null) {
+      return path.join(ancestorReal, ...tail);
+    }
+    const ancestorLinkTarget = await readSymlinkTargetIfLink(current);
+    if (ancestorLinkTarget !== null) {
+      if (depth >= MAX_CANONICAL_SYMLINK_DEPTH) {
+        throw new KBError(
+          'VALIDATION',
+          'too many symlink indirections while resolving mutation target path',
+        );
+      }
+      return resolveCanonicalPath(path.join(ancestorLinkTarget, ...tail), depth + 1);
+    }
+  }
+}
+
+function normalizeRelativePosix(baseDir: string, targetPath: string): string {
+  return path.relative(baseDir, targetPath).split(path.sep).join('/');
+}
+
+function isOutsideBase(relativePosix: string): boolean {
+  return (
+    relativePosix === '..'
+    || relativePosix.startsWith('../')
+    || path.isAbsolute(relativePosix)
+  );
+}
+
+function isPolicyRelativePath(relativePosix: string): boolean {
+  return relativePosix.toLowerCase() === KB_WRITE_POLICY_FILENAME;
+}
+
+function isIndexInternalRelativePath(relativePosix: string): boolean {
+  if (relativePosix.length === 0 || isOutsideBase(relativePosix)) {
+    return false;
+  }
+  return relativePosix.split('/')[0].toLowerCase() === '.index';
+}
+
+function hasProtectedDotSegment(relativePosix: string): boolean {
+  if (relativePosix.length === 0 || isOutsideBase(relativePosix)) {
+    return false;
+  }
+  return relativePosix.split('/').some((segment) => segment.startsWith('.'));
 }
 
 function formatReasonSuffix(reason: string | undefined): string {
@@ -219,11 +320,39 @@ export async function assertKbWritePolicyAllowsMutation(
   targetPath: string,
   context: KbMutationContext = {},
 ): Promise<void> {
-  if (isPolicyTarget(kbDir, targetPath)) {
+  const lexicalRel = normalizeRelativePosix(path.resolve(kbDir), path.resolve(targetPath));
+  const [kbCanonical, targetCanonical] = await Promise.all([
+    resolveCanonicalPath(kbDir),
+    resolveCanonicalPath(targetPath),
+  ]);
+  const canonicalRel = normalizeRelativePosix(kbCanonical, targetCanonical);
+
+  if (isPolicyRelativePath(lexicalRel) || isPolicyRelativePath(canonicalRel)) {
     throw new KBError(
       'PERMISSION_DENIED',
       `managed mutation surfaces cannot modify ${KB_WRITE_POLICY_FILENAME}; ` +
         'edit the policy file directly on disk',
+    );
+  }
+
+  if (lexicalRel.length === 0 || canonicalRel.length === 0) {
+    throw new KBError(
+      'VALIDATION',
+      'managed mutation target must be a file inside the knowledge base, not the KB root directory',
+    );
+  }
+
+  if (isIndexInternalRelativePath(lexicalRel) || isIndexInternalRelativePath(canonicalRel)) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      'managed mutation surfaces cannot modify internal .index/ files',
+    );
+  }
+
+  if (hasProtectedDotSegment(lexicalRel) || hasProtectedDotSegment(canonicalRel)) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      'managed mutation surfaces cannot modify hidden or dot-prefixed paths inside a knowledge base',
     );
   }
 

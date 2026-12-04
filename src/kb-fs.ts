@@ -492,7 +492,18 @@ export async function describeKnowledgeBase(
   if (name.length === 0 || name.startsWith('.') || hasPathSeparator(name)) {
     return '';
   }
-  const readmePath = path.join(rootDir, name, 'README.md');
+  let readmePath: string;
+  try {
+    readmePath = await resolveKbPath(rootDir, name, 'README.md', { mustExist: true });
+  } catch (error: unknown) {
+    if (
+      isUnaddressableKbError(error)
+      || (error instanceof Error && error.message.startsWith('path not found:'))
+    ) {
+      return '';
+    }
+    throw error;
+  }
   let content: string;
   try {
     content = await fsp.readFile(readmePath, 'utf-8');

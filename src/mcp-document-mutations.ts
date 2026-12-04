@@ -12,6 +12,7 @@ import {
   mcpErrorContent,
 } from './mcp-error-content.js';
 import { resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
+import { KNOWN_INDEX_LEDGER_FILES } from './index-ledger-files.js';
 import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
 import { logger } from './logger.js';
 import { withWriteLock } from './write-lock.js';
@@ -84,6 +85,24 @@ function addDocumentRollbackErrorContent(error: AddDocumentRollbackError): TextC
 function isMissingPathError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function isDirectoryPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EISDIR' || code === 'ERR_FS_EISDIR';
+}
+
+function isTopLevelIndexLedgerCollision(relativePath: string): boolean {
+  if (path.dirname(relativePath) !== '.') {
+    return false;
+  }
+  const baseLower = path.basename(relativePath).toLowerCase();
+  for (const ledger of KNOWN_INDEX_LEDGER_FILES) {
+    if (ledger.toLowerCase() === baseLower) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function snapshotDocumentForRollback(documentPath: string): Promise<AddDocumentSnapshot> {
@@ -402,14 +421,34 @@ export async function handleDeleteDocument(
           operation: 'delete',
         });
         const relativePath = path.relative(kbDir, documentPath);
-        sidecarPath = path.join(
-          kbDir,
-          '.index',
-          path.dirname(relativePath),
-          path.basename(relativePath),
-        );
-        await fsp.rm(documentPath);
-        await fsp.rm(sidecarPath, { force: true });
+        sidecarPath = isTopLevelIndexLedgerCollision(relativePath)
+          ? ''
+          : path.join(
+            kbDir,
+            '.index',
+            path.dirname(relativePath),
+            path.basename(relativePath),
+          );
+        try {
+          await fsp.rm(documentPath);
+        } catch (rmError: unknown) {
+          if (isMissingPathError(rmError)) {
+            throw new KBError(
+              'VALIDATION',
+              `Document not found in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+            );
+          }
+          if (isDirectoryPathError(rmError)) {
+            throw new KBError(
+              'VALIDATION',
+              `Path is a directory, not a document in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+            );
+          }
+          throw rmError;
+        }
+        if (sidecarPath !== '') {
+          await fsp.rm(sidecarPath, { force: true });
+        }
         writePerformed = true;
       });
 
@@ -421,7 +460,7 @@ export async function handleDeleteDocument(
             knowledge_base_name: args.knowledge_base_name,
             path: args.path,
             absolute_path: documentPath,
-            sidecar_path: sidecarPath,
+            sidecar_path: sidecarPath === '' ? null : sidecarPath,
             deleted: true,
             faiss_orphan_vectors: 'Orphan vectors may persist until a full reindex_knowledge_base rebuild.',
           }, null, 2),

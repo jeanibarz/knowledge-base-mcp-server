@@ -30,11 +30,26 @@ export interface CitationEntry {
   arxivId?: string;
 }
 
+export interface CitationBeforeReadContext {
+  rootDir: string;
+  knowledgeBase: string;
+  kbRelativePath: string;
+  absolutePath: string;
+  displayPath: string;
+}
+
+export interface CitationAfterReadContext extends CitationBeforeReadContext {
+  content: string;
+}
+
 // Filesystem/IO dependencies for the index-independent selector→entry core.
-// The CLI wraps these with stdout/stderr sinks; the MCP tool uses them alone.
+// The CLI wraps these with stdout/stderr sinks; the MCP tool uses them alone
+// and injects resource-read policy / ingest-filter / quarantine guards.
 export interface CitationResolutionDeps {
   rootDir: string;
   readFile: (filePath: string) => Promise<string>;
+  beforeRead?: (ctx: CitationBeforeReadContext) => Promise<void> | void;
+  afterRead?: (ctx: CitationAfterReadContext) => Promise<void> | void;
 }
 
 // A note whose path resolved but whose bytes could not be read (CLI exit 1).
@@ -93,12 +108,26 @@ export async function resolveCitationEntry(
     { mustExist: true },
   );
 
+  const guardContext: CitationBeforeReadContext = {
+    rootDir: deps.rootDir,
+    knowledgeBase: reference.knowledgeBase,
+    kbRelativePath: reference.kbRelativePath,
+    absolutePath,
+    displayPath: reference.displayPath,
+  };
+  await deps.beforeRead?.(guardContext);
+
   let content: string;
   try {
     content = await deps.readFile(absolutePath);
   } catch (err) {
     throw new CitationReadError(reference.displayPath, err);
   }
+
+  await deps.afterRead?.({
+    ...guardContext,
+    content,
+  });
 
   const parsed = parseFrontmatter(content);
   return citationEntryFromFrontmatter(parsed.frontmatter, reference.displayPath);
@@ -296,8 +325,8 @@ function formatRis(entry: CitationEntry): string {
 }
 
 // Collapse whitespace and treat an empty result as absent, so RIS never emits a
-// tag with no value (e.g. a malformed `doi: "doi:"` that normalizeDoi reduces to
-// "" must not surface as a bare `DO  - ` line or promote the type to JOUR).
+// tag with no value (e.g. a hand-constructed entry with `doi: ""` must not
+// surface as a bare `DO  - ` line or promote the type to JOUR).
 function nonEmptyCollapsed(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const collapsed = collapseWhitespace(value);
@@ -324,10 +353,11 @@ function optionalString(value: unknown): string | undefined {
 
 function normalizeDoi(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
-  return value
+  const normalized = value
     .replace(/^doi:\s*/i, '')
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
     .trim();
+  return normalized.length === 0 ? undefined : normalized;
 }
 
 function parseDateParts(value: string): number[] | undefined {
