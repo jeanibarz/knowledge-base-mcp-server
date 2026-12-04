@@ -60,6 +60,8 @@ describe('kb cache extracted-text', () => {
       dryRun: true,
       format: 'json',
     });
+    expect(() => parseCacheArgs(['extracted-text', '--max-age-days=   '])).toThrow(/empty --max-age-days/);
+    expect(() => parseCacheArgs(['extracted-text', '--max-size-mb=   '])).toThrow(/empty --max-size-mb/);
   });
 
   it('rejects apply mode without an explicit pruning limit', () => {

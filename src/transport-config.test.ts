@@ -104,3 +104,34 @@ describe('loadTransportConfig — allowedHosts', () => {
     expect(config.allowedHosts).toEqual([]);
   });
 });
+
+describe('loadTransportConfig — whitespace backoff & CSV wildcard origins (#1352)', () => {
+  it('treats whitespace-only MCP_AUTH_BACKOFF_* and MCP_MAX_SESSIONS as unset defaults instead of 0', () => {
+    const config = loadTransportConfig({
+      MCP_TRANSPORT: 'stdio',
+      MCP_PORT: '   ',
+      MCP_MAX_SESSIONS: '   ',
+      MCP_AUTH_BACKOFF_THRESHOLD: '   ',
+      MCP_AUTH_BACKOFF_MS: '\t ',
+      MCP_AUTH_BACKOFF_MAX_ENTRIES: '  ',
+    });
+    expect(config.port).toBe(8765);
+    expect(config.maxSessions).toBe(0);
+    expect(config.authBackoff).toEqual({
+      failureThreshold: 5,
+      backoffMs: 30_000,
+      maxEntries: 1024,
+    });
+  });
+
+  it('rejects wildcard * when combined with explicit origins in MCP_ALLOWED_ORIGINS', () => {
+    expect(() => loadTransportConfig({
+      MCP_TRANSPORT: 'stdio',
+      MCP_ALLOWED_ORIGINS: 'https://app.example.com, *',
+    })).toThrow(/MCP_ALLOWED_ORIGINS='\*' is rejected/);
+    expect(() => loadTransportConfig({
+      MCP_TRANSPORT: 'stdio',
+      MCP_ALLOWED_ORIGINS: '*,https://app.example.com',
+    })).toThrow(/MCP_ALLOWED_ORIGINS='\*' is rejected/);
+  });
+});

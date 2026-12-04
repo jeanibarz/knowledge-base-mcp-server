@@ -100,7 +100,7 @@ function parseTransport(raw: string | undefined): McpTransport {
 }
 
 function parsePort(raw: string | undefined): number {
-  if (raw === undefined || raw === '') {
+  if (raw === undefined || raw.trim() === '') {
     return DEFAULT_MCP_PORT;
   }
   const port = Number(raw);
@@ -117,7 +117,7 @@ function parseNonNegativeInteger(
   raw: string | undefined,
   defaultValue: number,
 ): number {
-  if (raw === undefined || raw === '') {
+  if (raw === undefined || raw.trim() === '') {
     return defaultValue;
   }
   const value = Number(raw);
@@ -134,7 +134,7 @@ function parsePositiveInteger(
   raw: string | undefined,
   defaultValue: number,
 ): number {
-  if (raw === undefined || raw === '') {
+  if (raw === undefined || raw.trim() === '') {
     return defaultValue;
   }
   const value = Number(raw);
@@ -173,16 +173,16 @@ function parseAllowedOrigins(raw: string | undefined): string[] {
   if (raw === undefined || raw.trim() === '') {
     return [];
   }
-  if (raw.trim() === '*') {
+  const entries = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.includes('*')) {
     throw new TransportConfigError(
       "MCP_ALLOWED_ORIGINS='*' is rejected; list explicit origins (see RFC 008 §6.4 / §7.6)",
     );
   }
-  return raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .map((entry) => normalizeOrigin(entry));
+  return entries.map((entry) => normalizeOrigin(entry));
 }
 
 function resolveAuthToken(env: NodeJS.ProcessEnv): string | undefined {

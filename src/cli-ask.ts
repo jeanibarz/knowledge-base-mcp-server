@@ -488,7 +488,7 @@ export function parseAskArgs(rest: string[]): AskArgs {
     if (raw.startsWith('--title=')) { out.title = raw.slice('--title='.length); continue; }
     if (raw === '--title') {
       const next = args[i + 1];
-      if (next === undefined) throw new Error('--title requires a value');
+      if (next === undefined || next.startsWith('--')) throw new Error('--title requires a value');
       out.title = next;
       i++;
       continue;

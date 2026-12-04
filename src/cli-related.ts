@@ -9,7 +9,7 @@ import {
 } from './config/retrieval.js';
 import { formatRetrievalAsMarkdown } from './formatter.js';
 import { classifyKbSearchError, exitCodeForFailure, formatKbSearchFailureJson, formatKbSearchFailureStderr } from './search-errors-core.js';
-import { loadManagerForModel, loadWithJsonRetry } from './cli-shared.js';
+import { loadManagerForModel, loadWithJsonRetry, parseFiniteNumberFlag } from './cli-shared.js';
 // Issue #1133 / #405 — the command-independent related core lives in
 // `related-core.ts` so the MCP `find_related` tool can reuse it without
 // importing this CLI adapter (see `non-cli-import-boundary.test.ts`).
@@ -157,7 +157,7 @@ export function parseRelatedArgs(rest: string[]): RelatedArgs {
       continue;
     }
     if (raw.startsWith('--threshold=')) {
-      const n = Number(raw.slice('--threshold='.length));
+      const n = parseFiniteNumberFlag(raw.slice('--threshold='.length));
       if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
       out.threshold = n;
       continue;

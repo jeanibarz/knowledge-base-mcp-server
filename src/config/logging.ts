@@ -23,7 +23,8 @@ export function parseKBSlowQueryMs(raw: string | undefined): number | undefined 
   if (raw === undefined || raw.trim() === '') return undefined;
   const value = Number(raw.trim());
   if (!Number.isFinite(value) || value <= 0) return undefined;
-  return Math.round(value);
+  const rounded = Math.round(value);
+  return rounded < 1 ? undefined : rounded;
 }
 
 export function readKBSlowQueryMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
@@ -46,7 +47,7 @@ export const DEFAULT_KB_LOG_MAX_FILES = 5;
 export function parseKBLogMaxBytes(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   const value = Number(raw.trim());
-  if (!Number.isFinite(value) || value <= 0) return undefined;
+  if (!Number.isFinite(value) || value < 1) return undefined;
   return Math.floor(value);
 }
 

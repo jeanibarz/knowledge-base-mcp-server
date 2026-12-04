@@ -182,7 +182,7 @@ export function resolveFlatSearchP95AdvisoryMs(
 ): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_FLAT_SEARCH_P95_ADVISORY_MS;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_FLAT_SEARCH_P95_ADVISORY_MS;
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_FLAT_SEARCH_P95_ADVISORY_MS;
   return Math.floor(parsed);
 }
 
@@ -204,13 +204,13 @@ const DEFAULT_CHUNK_OVERLAP = 200;
  * (chunkSize=1000 -> overlap=200) holds at the default.
  */
 export function resolveChunkSize(): { chunkSize: number; chunkOverlap: number } {
-  const sizeRaw = process.env.KB_CHUNK_SIZE;
-  const overlapRaw = process.env.KB_CHUNK_OVERLAP;
-  const sizeParsed = sizeRaw ? Number(sizeRaw) : Number.NaN;
-  const chunkSize = Number.isFinite(sizeParsed) && sizeParsed > 0
+  const sizeTrimmed = process.env.KB_CHUNK_SIZE?.trim();
+  const overlapTrimmed = process.env.KB_CHUNK_OVERLAP?.trim();
+  const sizeParsed = sizeTrimmed ? Number(sizeTrimmed) : Number.NaN;
+  const chunkSize = Number.isFinite(sizeParsed) && sizeParsed >= 1
     ? Math.floor(sizeParsed)
     : DEFAULT_CHUNK_SIZE;
-  const overlapParsed = overlapRaw ? Number(overlapRaw) : Number.NaN;
+  const overlapParsed = overlapTrimmed ? Number(overlapTrimmed) : Number.NaN;
   const chunkOverlap = Number.isFinite(overlapParsed) && overlapParsed >= 0
     ? Math.floor(overlapParsed)
     : (chunkSize === DEFAULT_CHUNK_SIZE ? DEFAULT_CHUNK_OVERLAP : Math.floor(chunkSize / 5));

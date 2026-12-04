@@ -49,6 +49,8 @@ import {
   formatKnowledgeBaseSuggestions,
   loadManagerForModel,
   loadWithJsonRetry,
+  parseFiniteNumberFlag,
+  parseNonNegativeIntFlag,
   type Verbosity,
 } from './cli-shared.js';
 import {
@@ -815,6 +817,7 @@ export async function runSearch(
             ? Number.POSITIVE_INFINITY
             : parsed.threshold ?? 2,
           scopedKb: parsed.kb,
+          filters: searchFiltersFromArgs(parsed),
           noCache: parsed.noCache,
           staleness,
         })
@@ -961,6 +964,7 @@ async function gatherExplainEmptyDiagnostics(input: {
   query: string;
   threshold: number;
   scopedKb: string | undefined;
+  filters?: SimilaritySearchFilters;
   noCache: boolean;
   staleness: Staleness | null;
 }): Promise<ExplainEmptyDiagnostics> {
@@ -973,6 +977,7 @@ async function gatherExplainEmptyDiagnostics(input: {
     allKbs,
     staleness: input.staleness,
     kbRoot: KNOWLEDGE_BASES_ROOT_DIR,
+    filters: input.filters,
   });
 }
 
@@ -1222,7 +1227,7 @@ export function parseSearchArgs(rest: string[]): SearchArgs {
     if (raw.startsWith('--threshold=')) {
       const v = raw.slice('--threshold='.length);
       if (v === 'auto') { out.thresholdAuto = true; continue; }
-      const n = Number(v);
+      const n = parseFiniteNumberFlag(v);
       if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
       out.threshold = n; continue;
     }
@@ -1478,8 +1483,8 @@ function warnIfRerankIgnored(parsed: SearchArgs, effectiveMode: EffectiveSearchM
 }
 
 function parseNeighborContextCount(raw: string, prefix: string): number {
-  const n = Number(raw.slice(prefix.length));
-  if (!Number.isInteger(n) || n < 0 || n > MAX_NEIGHBOR_CONTEXT_WINDOW) {
+  const n = parseNonNegativeIntFlag(raw.slice(prefix.length));
+  if (!Number.isInteger(n) || n > MAX_NEIGHBOR_CONTEXT_WINDOW) {
     throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw} (expected integer 0-${MAX_NEIGHBOR_CONTEXT_WINDOW})`);
   }
   return n;
@@ -2315,6 +2320,7 @@ async function runBatchJsonlSearch(
               query,
               threshold: row.thresholdAuto ? Number.POSITIVE_INFINITY : row.threshold ?? 2,
               scopedKb: row.kb,
+              filters: searchFiltersFromArgs(row),
               noCache: row.noCache,
               staleness,
             })

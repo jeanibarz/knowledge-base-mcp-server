@@ -380,6 +380,15 @@ describe('parseSearchArgs --explain-empty (#328)', () => {
       explainEmpty: true,
     });
   });
+
+  it('rejects empty or whitespace-only --threshold and --context-* flags instead of coercing to 0 (#1352)', () => {
+    expect(() => parseSearchArgs(['query', '--threshold='])).toThrow(/invalid --threshold/);
+    expect(() => parseSearchArgs(['query', '--threshold=   '])).toThrow(/invalid --threshold/);
+    expect(() => parseSearchArgs(['query', '--context-window='])).toThrow(/invalid --context-window/);
+    expect(() => parseSearchArgs(['query', '--context-window=   '])).toThrow(/invalid --context-window/);
+    expect(() => parseSearchArgs(['query', '--context-before='])).toThrow(/invalid --context-before/);
+    expect(() => parseSearchArgs(['query', '--context-after=   '])).toThrow(/invalid --context-after/);
+  });
 });
 
 describe('parseSearchArgs --explain (RFC 018 M0c)', () => {
@@ -3655,6 +3664,64 @@ describe('--explain-empty output integration (#328)', () => {
     expect(filter_drops.threshold).toBeGreaterThanOrEqual(0);
     expect(filter_drops.kb_scope + filter_drops.threshold + candidates_post_filter)
       .toBe(candidates_pre_filter);
+  });
+
+  it('runSearch --explain-empty forwards metadata filters so dropped candidates are attributed (#1352)', async () => {
+    const sourceFor = (kb: string, file: string) =>
+      path.join(KNOWLEDGE_BASES_ROOT_DIR, kb, file);
+    const manager = {
+      similaritySearch: jest.fn(async (...args: unknown[]) => {
+        const threshold = args[2] as number;
+        const scopedKb = args[3] as string | undefined;
+        if (scopedKb === undefined && threshold === Number.POSITIVE_INFINITY) {
+          return [
+            {
+              pageContent: '',
+              metadata: {
+                source: sourceFor('work', 'note.md'),
+                relativePath: 'work/note.md',
+                extension: '.md',
+                tags: ['other'],
+              },
+              score: 0.25,
+            },
+          ];
+        }
+        return [];
+      }),
+    } as unknown as FaissIndexManager & { similaritySearch: jest.Mock };
+
+    const deps: RunSearchDeps = {
+      bootstrapLayout: jest.fn(async () => {}),
+      resolveActiveModel: jest.fn(async () => 'ollama__nomic-embed-text-latest'),
+      loadManagerForModel: jest.fn(async () => manager),
+      loadWithJsonRetry: jest.fn(async () => {}),
+    };
+
+    const stdoutChunks: string[] = [];
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((c) => {
+      stdoutChunks.push(String(c));
+      return true;
+    });
+    try {
+      const code = await runSearch(
+        ['auth flow', '--kb=work', '--tag=prod', '--explain-empty', '--format=json', '--no-freshness'],
+        deps,
+      );
+      expect(code).toBe(0);
+    } finally {
+      stdoutSpy.mockRestore();
+    }
+
+    const payload = JSON.parse(stdoutChunks.join(''));
+    expect(payload.empty_result_diagnostics).toMatchObject({
+      candidates_pre_filter: 1,
+      candidates_post_filter: 0,
+      filter_drops: { kb_scope: 0, threshold: 0, metadata: 1 },
+      nearest_candidates: [
+        expect.objectContaining({ dropped_by: 'metadata' }),
+      ],
+    });
   });
 
   it('runSearch skips the diagnostic probe when results are non-empty (regression: no extra cost)', async () => {

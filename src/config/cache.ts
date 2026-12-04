@@ -22,7 +22,8 @@ export function resolveQueryCacheDiskMaxBytes(
 ): number {
   const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return 64 * 1024 * 1024;
-  return Math.floor(parsed * 1024 * 1024);
+  const bytes = Math.floor(parsed * 1024 * 1024);
+  return bytes < 1 ? 64 * 1024 * 1024 : bytes;
 }
 
 // Opt-in (default OFF): single-flight coalescing merges concurrent identical
@@ -56,7 +57,8 @@ export function resolveAskCacheDiskMaxBytes(
 ): number {
   const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return 64 * 1024 * 1024;
-  return Math.floor(parsed * 1024 * 1024);
+  const bytes = Math.floor(parsed * 1024 * 1024);
+  return bytes < 1 ? 64 * 1024 * 1024 : bytes;
 }
 
 export const KB_ASK_CACHE_ENABLED = isAskCacheEnabled();

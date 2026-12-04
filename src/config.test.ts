@@ -1,9 +1,14 @@
 import {
+  resolveAskCacheDiskMaxBytes,
+  resolveQueryCacheDiskMaxBytes,
+} from './config/cache.js';
+import {
   parseKbLargeFilePolicy,
   parseKbMaxExtractedTextBytes,
   parseKbMaxFileBytes,
 } from './config/ingest.js';
 import {
+  resolveFlatSearchP95AdvisoryMs,
   resolveHnswIndexConfig,
   resolveFaissIndexType,
   resolveIndexType,
@@ -13,10 +18,13 @@ import {
 } from './config/indexing.js';
 import {
   parseKBLogFormat,
+  parseKBLogMaxBytes,
+  parseKBSlowQueryMs,
 } from './config/logging.js';
 import {
   isKnownEmbeddingProvider,
   KNOWN_EMBEDDING_PROVIDERS,
+  MAX_SETTIMEOUT_MS,
   parseEmbeddingProvider,
   parseEmbeddingTaskPrefixes,
   parseKbEmbedTimeoutMs,
@@ -25,7 +33,16 @@ import {
   UnknownEmbeddingProviderError,
 } from './config/provider.js';
 import {
+  MAX_GATE_LLM_TIMEOUT_MS,
+  resolveRelevanceGateConfig,
+} from './config/relevance-gate.js';
+import {
+  DEFAULT_RERANK_CACHE_DISK_MAX_BYTES,
+  resolveRerankCacheDiskMaxBytes,
+} from './config/reranker.js';
+import {
   DEFAULT_HYBRID_RRF_WEIGHT,
+  parseFrontmatterExtrasWireVisible,
   parseKBEditorUri,
   parseHybridRrfWeight,
   resolveHybridRrfWeights,
@@ -559,5 +576,61 @@ describe('parseEmbeddingTaskPrefixes (#567 — KB_EMBEDDING_TASK_PREFIXES)', () 
     expect(parseEmbeddingTaskPrefixes('on')).toBe(true);
     expect(parseEmbeddingTaskPrefixes('1')).toBe(true);
     expect(parseEmbeddingTaskPrefixes('yes')).toBe(true);
+  });
+});
+
+describe('32-bit setTimeout ceiling & fractional (0, 1) config parsers (#1352)', () => {
+  it('clamps embed, ready, and gate LLM timeouts to the 32-bit setTimeout max and rejects (0, 1)', () => {
+    expect(MAX_SETTIMEOUT_MS).toBe(2_147_483_647);
+    expect(MAX_GATE_LLM_TIMEOUT_MS).toBe(2_147_483_647);
+
+    expect(parseKbEmbedTimeoutMs('2147483648')).toBe(MAX_SETTIMEOUT_MS);
+    expect(parseKbEmbedTimeoutMs('999999999999')).toBe(MAX_SETTIMEOUT_MS);
+    expect(parseKbEmbedTimeoutMs('0.5')).toBe(120_000);
+
+    expect(parseKbReadyTimeoutMs('2147483648')).toBe(MAX_SETTIMEOUT_MS);
+    expect(parseKbReadyTimeoutMs('999999999999')).toBe(MAX_SETTIMEOUT_MS);
+    expect(parseKbReadyTimeoutMs('0.5')).toBe(5_000);
+
+    expect(resolveRelevanceGateConfig({ KB_GATE_LLM_TIMEOUT_MS: '2147483648' }).judgeTimeoutMs)
+      .toBe(MAX_GATE_LLM_TIMEOUT_MS);
+    expect(resolveRelevanceGateConfig({ KB_GATE_LLM_TIMEOUT_MS: '0.5' }).judgeTimeoutMs)
+      .toBe(8_000);
+  });
+
+  it('rejects fractional values in (0, 1) instead of flooring to 0 across byte/ms config parsers', () => {
+    expect(parseKBLogMaxBytes('0.5')).toBeUndefined();
+    expect(parseKBLogMaxBytes('0.99')).toBeUndefined();
+    expect(parseKBSlowQueryMs('0.4')).toBeUndefined();
+    expect(resolveFlatSearchP95AdvisoryMs('0.5')).toBe(50);
+    expect(parseKbMaxFileBytes('0.5')).toBe(100 * 1024 * 1024);
+    expect(parseKbMaxExtractedTextBytes('0.5')).toBe(16 * 1024 * 1024);
+    expect(resolveRerankCacheDiskMaxBytes('0.5')).toBe(DEFAULT_RERANK_CACHE_DISK_MAX_BYTES);
+    expect(resolveQueryCacheDiskMaxBytes('1e-9')).toBe(64 * 1024 * 1024);
+    expect(resolveAskCacheDiskMaxBytes('1e-9')).toBe(64 * 1024 * 1024);
+  });
+
+  it('ignores whitespace-only KB_CHUNK_OVERLAP and fractional (0, 1) KB_CHUNK_SIZE', () => {
+    const prevSize = process.env.KB_CHUNK_SIZE;
+    const prevOverlap = process.env.KB_CHUNK_OVERLAP;
+    try {
+      process.env.KB_CHUNK_SIZE = '0.5';
+      process.env.KB_CHUNK_OVERLAP = '   ';
+      expect(resolveChunkSize()).toEqual({ chunkSize: 1000, chunkOverlap: 200 });
+    } finally {
+      if (prevSize === undefined) delete process.env.KB_CHUNK_SIZE;
+      else process.env.KB_CHUNK_SIZE = prevSize;
+      if (prevOverlap === undefined) delete process.env.KB_CHUNK_OVERLAP;
+      else process.env.KB_CHUNK_OVERLAP = prevOverlap;
+    }
+  });
+
+  it('matches schema semantics for FRONTMATTER_EXTRAS_WIRE_VISIBLE', () => {
+    expect(parseFrontmatterExtrasWireVisible('true')).toBe(true);
+    expect(parseFrontmatterExtrasWireVisible(' TRUE ')).toBe(true);
+    expect(parseFrontmatterExtrasWireVisible('false')).toBe(false);
+    expect(parseFrontmatterExtrasWireVisible('1')).toBe(false);
+    expect(parseFrontmatterExtrasWireVisible('on')).toBe(false);
+    expect(parseFrontmatterExtrasWireVisible(undefined)).toBe(false);
   });
 });

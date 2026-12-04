@@ -26,6 +26,11 @@ import {
   type KbFilesystemEnumerationFailure,
 } from './kb-fs.js';
 import { KBError } from './errors.js';
+import {
+  createSimilaritySearchFilterMatcher,
+  type SimilaritySearchFilterMatcher,
+  type SimilaritySearchFilters,
+} from './search-filters.js';
 
 // -- Search mode -------------------------------------------------------------
 
@@ -473,7 +478,7 @@ function formatScopedFreshnessFooter(s: Staleness, refreshed: boolean): string {
 //   - 1-3 nearest non-matching candidates (with their similarity score) —
 //     scored from the FAISS top-K we pulled with threshold=+Inf.
 
-export type ExplainEmptyDropReason = 'kb_scope' | 'threshold' | 'none';
+export type ExplainEmptyDropReason = 'kb_scope' | 'threshold' | 'metadata' | 'recency' | 'none';
 
 export interface ExplainEmptyDiagnosticsCandidate {
   score: number;
@@ -502,6 +507,8 @@ export interface ExplainEmptyDiagnostics {
   filterDrops: {
     kbScope: number;
     threshold: number;
+    metadata?: number;
+    recency?: number;
   };
   scope: ExplainEmptyDiagnosticsScope;
   freshness: ExplainEmptyDiagnosticsFreshness;
@@ -515,6 +522,10 @@ export interface BuildExplainEmptyDiagnosticsInput {
   allKbs: readonly string[];
   staleness: Staleness | null;
   kbRoot: string;
+  /** Optional metadata/recency filters active on the main search. */
+  filters?: SimilaritySearchFilters;
+  /** Clock override for recency bounds (primarily for deterministic tests). */
+  recencyNowMs?: number;
   /** Maximum number of nearest-candidate rows to emit. Defaults to 3. */
   nearestCount?: number;
 }
@@ -523,6 +534,10 @@ export function buildExplainEmptyDiagnostics(
   input: BuildExplainEmptyDiagnosticsInput,
 ): ExplainEmptyDiagnostics {
   const nearestCount = input.nearestCount ?? 3;
+  const filterMatcher = createSimilaritySearchFilterMatcher({
+    filters: input.filters,
+    recencyNowMs: input.recencyNowMs,
+  });
   const classified = input.rawCandidates.map((c) => {
     const source = extractSourceString(c.metadata);
     const kb = source !== null ? extractKbNameFromSource(source, input.kbRoot) : null;
@@ -531,12 +546,18 @@ export function buildExplainEmptyDiagnostics(
       score: c.score,
       threshold: input.threshold,
       scopedKb: input.scopedKb,
+      metadata: (c.metadata && typeof c.metadata === 'object')
+        ? (c.metadata as Record<string, unknown>)
+        : undefined,
+      filterMatcher,
     });
     return { score: c.score, source, kb, droppedBy };
   });
 
   const kbScopeDrops = classified.filter((c) => c.droppedBy === 'kb_scope').length;
   const thresholdDrops = classified.filter((c) => c.droppedBy === 'threshold').length;
+  const metadataDrops = classified.filter((c) => c.droppedBy === 'metadata').length;
+  const recencyDrops = classified.filter((c) => c.droppedBy === 'recency').length;
   const kept = classified.filter((c) => c.droppedBy === 'none').length;
 
   const kbsSearched = input.scopedKb ? [input.scopedKb] : [...input.allKbs];
@@ -569,11 +590,18 @@ export function buildExplainEmptyDiagnostics(
         },
       };
 
+  const filterDrops: ExplainEmptyDiagnostics['filterDrops'] = {
+    kbScope: kbScopeDrops,
+    threshold: thresholdDrops,
+    ...(filterMatcher.hasMetadataFilter || metadataDrops > 0 ? { metadata: metadataDrops } : {}),
+    ...(filterMatcher.hasRecencyFilter || recencyDrops > 0 ? { recency: recencyDrops } : {}),
+  };
+
   return {
     threshold: input.threshold,
     candidatesPreFilter: input.rawCandidates.length,
     candidatesPostFilter: kept,
-    filterDrops: { kbScope: kbScopeDrops, threshold: thresholdDrops },
+    filterDrops,
     scope: {
       requestedKb: input.scopedKb ?? null,
       kbsSearched,
@@ -589,16 +617,24 @@ function classifyDropReason(input: {
   score: number;
   threshold: number;
   scopedKb: string | undefined;
+  metadata: Record<string, unknown> | undefined;
+  filterMatcher: SimilaritySearchFilterMatcher;
 }): ExplainEmptyDropReason {
-  // Order matters: scope first, then threshold. This mirrors the structural
-  // partitioning of similaritySearch's post-filter (scope is a hard
-  // boundary; threshold is a score cutoff applied within scope) and keeps
-  // drops mutually exclusive so per-filter counts sum to pre-filter total.
+  // Order matters: scope first, then threshold, then metadata/recency filters.
+  // This mirrors similaritySearch's post-filter and keeps drops mutually
+  // exclusive so per-filter counts sum to pre-filter total.
   if (input.scopedKb !== undefined && input.kb !== input.scopedKb) {
     return 'kb_scope';
   }
   if (input.score > input.threshold) {
     return 'threshold';
+  }
+  const filterDrop = input.filterMatcher.classifyMetadataOrRecencyDrop(input.metadata);
+  if (filterDrop === 'recency') {
+    return 'recency';
+  }
+  if (filterDrop !== null) {
+    return 'metadata';
   }
   return 'none';
 }
@@ -622,7 +658,12 @@ export interface ExplainEmptyDiagnosticsJson {
   threshold: number;
   candidates_pre_filter: number;
   candidates_post_filter: number;
-  filter_drops: { kb_scope: number; threshold: number };
+  filter_drops: {
+    kb_scope: number;
+    threshold: number;
+    metadata?: number;
+    recency?: number;
+  };
   scope: {
     requested_kb: string | null;
     kbs_searched: string[];
@@ -652,6 +693,8 @@ export function explainEmptyDiagnosticsToJson(
     filter_drops: {
       kb_scope: d.filterDrops.kbScope,
       threshold: d.filterDrops.threshold,
+      ...(d.filterDrops.metadata !== undefined ? { metadata: d.filterDrops.metadata } : {}),
+      ...(d.filterDrops.recency !== undefined ? { recency: d.filterDrops.recency } : {}),
     },
     scope: {
       requested_kb: d.scope.requestedKb,
@@ -685,8 +728,18 @@ export function formatExplainEmptyDiagnosticsMarkdown(d: ExplainEmptyDiagnostics
   const lines: string[] = ['### Diagnostics', ''];
   lines.push(`- Candidates inspected: ${d.candidatesPreFilter} (FAISS top-K, no filters)`);
   lines.push(`- Candidates kept after filters: ${d.candidatesPostFilter}`);
+  const dropParts = [
+    `kb_scope=${d.filterDrops.kbScope}`,
+    `threshold=${d.filterDrops.threshold}`,
+  ];
+  if (d.filterDrops.metadata !== undefined) {
+    dropParts.push(`metadata=${d.filterDrops.metadata}`);
+  }
+  if (d.filterDrops.recency !== undefined) {
+    dropParts.push(`recency=${d.filterDrops.recency}`);
+  }
   lines.push(
-    `- Per-filter drops: kb_scope=${d.filterDrops.kbScope}, threshold=${d.filterDrops.threshold}` +
+    `- Per-filter drops: ${dropParts.join(', ')}` +
       ` (threshold=${formatThresholdForDiagnostics(d.threshold)})`,
   );
   lines.push(formatScopeLine(d.scope));

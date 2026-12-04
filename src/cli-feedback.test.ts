@@ -62,6 +62,16 @@ describe('parseFeedbackArgs', () => {
       '--fixture=eval.yml',
     ])).toThrow('--fixture=<path> requires --yes');
   });
+
+  it('rejects whitespace-only --relevance instead of coercing to 0 (#1352)', () => {
+    expect(() => parseFeedbackArgs([
+      'add',
+      '--kb=ops',
+      '--query=rollback',
+      '--source=runbooks/deploy.md',
+      '--relevance=   ',
+    ])).toThrow(/invalid --relevance/);
+  });
 });
 
 describe('kb feedback summary', () => {

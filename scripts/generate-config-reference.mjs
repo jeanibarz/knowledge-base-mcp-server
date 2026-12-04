@@ -65,7 +65,11 @@ function constraintsForSpec(spec) {
 }
 
 function emptyValueForSpec(spec) {
-  if (spec.emptyUsesDefault === true || (spec.kind !== 'string' && spec.kind !== 'secret')) {
+  if (
+    spec.emptyUsesDefault === true
+    || (spec.kind !== 'string' && spec.kind !== 'secret' && spec.kind !== 'path')
+    || (spec.kind === 'path' && (spec.default !== undefined || spec.defaultValue !== undefined))
+  ) {
     return 'uses default';
   }
   return spec.default === undefined ? 'kept as set' : 'kept as empty';

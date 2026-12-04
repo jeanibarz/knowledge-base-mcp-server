@@ -393,6 +393,70 @@ describe('buildExplainEmptyDiagnostics (#328)', () => {
     expect(d.freshness.indexMtime).toBeNull();
     expect(d.freshness.scoped).toBeNull();
   });
+
+  it('attributes metadata and recency filter drops and preserves the sum invariant (#1352)', () => {
+    const raw = [
+      {
+        score: 0.2,
+        metadata: {
+          source: `${KB_ROOT}/work/wrong-ext.txt`,
+          relativePath: 'work/wrong-ext.txt',
+          extension: '.txt',
+          tags: ['prod'],
+        },
+      },
+      {
+        score: 0.3,
+        metadata: {
+          source: `${KB_ROOT}/work/missing-tag.md`,
+          relativePath: 'work/missing-tag.md',
+          extension: '.md',
+          tags: ['staging'],
+        },
+      },
+      {
+        score: 0.4,
+        metadata: {
+          source: `${KB_ROOT}/work/missing-file-for-recency.md`,
+          relativePath: 'work/missing-file-for-recency.md',
+          extension: '.md',
+          tags: ['prod'],
+        },
+      },
+    ];
+    const d = buildExplainEmptyDiagnostics({
+      rawCandidates: raw,
+      threshold: 0.5,
+      scopedKb: 'work',
+      allKbs: ['work'],
+      staleness: null,
+      kbRoot: KB_ROOT,
+      filters: {
+        extensions: ['.md'],
+        tags: ['prod'],
+        since: '2026-06-01',
+      },
+      recencyNowMs: Date.UTC(2026, 5, 13, 12, 0, 0),
+    });
+
+    expect(d.candidatesPreFilter).toBe(3);
+    expect(d.candidatesPostFilter).toBe(0);
+    expect(d.filterDrops).toEqual({
+      kbScope: 0,
+      threshold: 0,
+      metadata: 2,
+      recency: 1,
+    });
+    expect(d.nearestCandidates.map((c) => c.droppedBy)).toEqual([
+      'metadata',
+      'metadata',
+      'recency',
+    ]);
+    const md = formatExplainEmptyDiagnosticsMarkdown(d);
+    expect(md).toContain('Per-filter drops: kb_scope=0, threshold=0, metadata=2, recency=1');
+    expect(md).toContain('dropped by metadata');
+    expect(md).toContain('dropped by recency');
+  });
 });
 
 describe('formatExplainEmptyDiagnosticsMarkdown (#328)', () => {
