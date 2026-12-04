@@ -324,4 +324,60 @@ describe('runQueryDecomposition', () => {
       ],
     });
   });
+
+  it('compares against post-dedupe subquery count before reporting max_subqueries', async () => {
+    // Provider returns the original query again plus one distinct subquery:
+    // deduped list has length 2, matching maxSubqueries=2 — nothing was truncated.
+    const exhausted = await runQueryDecomposition({
+      query: 'alpha topic',
+      k: 5,
+      budget: defaultQueryDecompositionBudget({ maxSubqueries: 2, maxIterations: 5, maxTotalCandidates: 10 }),
+      provider: {
+        name: 'test',
+        decompose: async () => ['alpha topic', 'beta detail'],
+        judgeSufficiency: async () => ({ sufficient: false, missingAspects: ['gamma'] }),
+      },
+      retrieveSubquery: async (q) => [chunk(`${q}.md`, 0, q)],
+    });
+    expect(exhausted.trace.stopReason).toBe('exhausted_subqueries');
+
+    // When deduped subqueries genuinely exceed maxSubqueries, report max_subqueries.
+    const capped = await runQueryDecomposition({
+      query: 'alpha topic',
+      k: 5,
+      budget: defaultQueryDecompositionBudget({ maxSubqueries: 2, maxIterations: 5, maxTotalCandidates: 10 }),
+      provider: {
+        name: 'test',
+        decompose: async () => ['alpha topic', 'beta detail', 'gamma extra'],
+        judgeSufficiency: async () => ({ sufficient: false, missingAspects: ['gamma'] }),
+      },
+      retrieveSubquery: async (q) => [chunk(`${q}.md`, 0, q)],
+    });
+    expect(capped.trace.stopReason).toBe('max_subqueries');
+  });
+
+  it('normalizes originalQuery before deprioritizing original-only evidence', async () => {
+    const result = await runQueryDecomposition({
+      query: '  original   broad  question  ',
+      k: 2,
+      budget: defaultQueryDecompositionBudget({ maxSubqueries: 3, maxIterations: 3, maxTotalCandidates: 6 }),
+      provider: {
+        name: 'test',
+        decompose: async () => ['focused hop'],
+        judgeSufficiency: async (_q, evidence) => ({
+          sufficient: evidence.some((entry) => entry.content.includes('focused evidence')),
+          missingAspects: [],
+        }),
+      },
+      retrieveSubquery: async (query) => {
+        if (query === 'focused hop') return [chunk('focused.md', 0, 'focused evidence')];
+        return [
+          chunk('broad.md', 0, 'broad filler 0'),
+          chunk('broad.md', 1, 'broad filler 1'),
+        ];
+      },
+    });
+
+    expect(result.results.map((hit) => hit.metadata.source)).toEqual(['focused.md', 'broad.md']);
+  });
 });

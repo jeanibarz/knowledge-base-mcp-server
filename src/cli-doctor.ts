@@ -869,7 +869,8 @@ async function readConfiguredGateLlmEndpointHealth(
   const gateConfig = resolveRelevanceGateConfig();
   const gateEnabled = gateConfig.enabled;
   const fakeLlmEnabled = isFakeLlmEnabled();
-  const endpoint = process.env.KB_GATE_LLM_ENDPOINT?.trim();
+  const endpoint = gateConfig.judgeEndpoint?.trim();
+  const endpointEnvVar = process.env.KB_GATE_LLM_ENDPOINT?.trim() ? 'KB_GATE_LLM_ENDPOINT' : 'KB_LLM_ENDPOINT';
   if (!gateEnabled || !endpoint || fakeLlmEnabled) {
     return {
       name: 'gate_llm_endpoint',
@@ -882,7 +883,7 @@ async function readConfiguredGateLlmEndpointHealth(
         ? 'KB_LLM_FAKE is enabled; the gate uses the in-process fake judge'
         : !gateEnabled
           ? 'KB_RELEVANCE_GATE is not enabled'
-          : 'KB_GATE_LLM_ENDPOINT is not configured',
+          : 'KB_GATE_LLM_ENDPOINT (and KB_LLM_ENDPOINT fallback) is not configured',
     };
   }
 
@@ -897,7 +898,7 @@ async function readConfiguredGateLlmEndpointHealth(
       configured: true,
       target: endpoint,
       source: 'invalid',
-      detail: `KB_GATE_LLM_ENDPOINT configuration is invalid: ${(err as Error).message}`,
+      detail: `${endpointEnvVar} configuration is invalid: ${(err as Error).message}`,
     };
   }
 

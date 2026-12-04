@@ -53,7 +53,7 @@ index first. It then runs:
 - a dense FAISS leg against the selected model;
 - a lexical BM25 leg over the same KB scope;
 - metadata filters (`extensions`, `path_glob`, `tags`, `since`, and `until`)
-  applied by `runLexicalLeg` (`src/hybrid-retrieval.ts:308-365`) to lexical
+  applied by `runLexicalLeg` (`src/hybrid-retrieval.ts::runLexicalLeg`) to lexical
   candidates before fusion after refreshing filtered lexical indexes; the
   similarity threshold is not applied in hybrid mode because both legs are
   over-fetched for fusion;
@@ -69,7 +69,7 @@ shared by `retrieve_knowledge` and `ask_knowledge`
 persisted modification time and size remain unchanged
 (`src/lexical-index-cache.ts:41-72`, `src/lexical-index-cache.ts:132-151`).
 Refreshes mutate a separate uncached snapshot and invalidate the cached reader
-only after persistence succeeds (`src/hybrid-retrieval.ts:331-343`,
+only after persistence succeeds (`src/hybrid-retrieval.ts:367-378`,
 `src/lexical-index-cache.ts:74-88`).
 
 Hybrid currently rejects neighbor-context expansion because context expansion is

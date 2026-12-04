@@ -1303,6 +1303,59 @@ describe('kb doctor', () => {
     }
   });
 
+  it('probes gate_llm_endpoint via KB_LLM_ENDPOINT fallback when KB_GATE_LLM_ENDPOINT is unset', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-gate-fallback-'));
+    try {
+      const { rootDir, faissDir } = await seedDoctorBase(tempDir);
+      const { buildDoctorReport } = await freshDoctor({
+        KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+        FAISS_INDEX_PATH: faissDir,
+        EMBEDDING_PROVIDER: 'huggingface',
+        HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        HUGGINGFACE_API_KEY: 'test-key',
+        KB_LLM_CONFIG_DIR: path.join(tempDir, 'llm-config'),
+        KB_LLM_STATE_DIR: path.join(tempDir, 'llm-state'),
+        KB_LLM_ENDPOINT: 'http://127.0.0.1:8080',
+        KB_LLM_PROVIDER: 'local',
+        KB_LLM_FAKE: 'off',
+        KB_RELEVANCE_GATE: 'on',
+        KB_GATE_LLM_ENDPOINT: '',
+      });
+      const probed: string[] = [];
+      const report = await buildDoctorReport({
+        backendHealthCheck: async () => ({ healthy: true, detail: 'backend ok' }),
+        packageRoot: tempDir,
+        invokedPath: null,
+        packageVersion: '9.9.9',
+        llmEndpointProbe: async (endpoint) => {
+          probed.push(endpoint);
+          return {
+            endpoint,
+            health_url: endpoint.replace(/\/v1\/chat\/completions$/, '/health'),
+            health_ok: true,
+            chat_ok: true,
+            detail: 'health and chat completion succeeded',
+          };
+        },
+      });
+
+      expect(probed).toEqual([
+        'http://127.0.0.1:8080/v1/chat/completions',
+        'http://127.0.0.1:8080/v1/chat/completions',
+      ]);
+      expect(report.gate_llm_endpoint).toMatchObject({
+        name: 'gate_llm_endpoint',
+        kind: 'http',
+        status: 'ok',
+        configured: true,
+        target: 'http://127.0.0.1:8080/v1/chat/completions',
+        source: 'env',
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   describe('LLM chat probe is opt-in (issue #966)', () => {
     async function seedLlmGateDoctor(tempDir: string) {
       const { rootDir, faissDir } = await seedDoctorBase(tempDir);
@@ -2315,7 +2368,7 @@ describe('kb doctor', () => {
     }
   });
 
-  it('skips an unset gate endpoint while retaining an explicitly configured ask endpoint', async () => {
+  it('probes gate_llm_endpoint via KB_LLM_ENDPOINT fallback in endpoint readiness when KB_GATE_LLM_ENDPOINT is unset', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-gate-endpoint-ask-configured-'));
     try {
       const probe = jest.fn(healthyLlmProbe);
@@ -2343,9 +2396,10 @@ describe('kb doctor', () => {
         }),
         expect.objectContaining({
           name: 'gate_llm_endpoint',
-          status: 'skipped',
-          configured: false,
-          target: null,
+          status: 'ok',
+          configured: true,
+          source: 'env',
+          target: 'http://127.0.0.1:8080/v1/chat/completions',
         }),
       ]));
     } finally {

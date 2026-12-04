@@ -1720,6 +1720,118 @@ describe('kb ask --interactive routing', () => {
     expect(opts.seedQuestion).toBe('first question');
   });
 
+  it('wires REPL /save into KB_MUTATION_AUDIT_LOG matching --save-transcript', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-repl-audit-'));
+    const auditLog = path.join(root, 'mutations.jsonl');
+    const previousAuditLog = process.env.KB_MUTATION_AUDIT_LOG;
+    try {
+      process.env.KB_MUTATION_AUDIT_LOG = auditLog;
+      await fsp.mkdir(path.join(root, 'ops'), { recursive: true });
+      const { deps, runRepl } = makeInteractiveDeps({
+        stdinIsTty: () => true,
+        knowledgeBasesRootDir: root,
+      });
+
+      const code = await runAsk(['-i', '--kb=ops', '--k=5'], deps);
+      expect(code).toBe(0);
+      const replOpts = runRepl.mock.calls[0]![0] as {
+        saveTranscript?: (input: {
+          result: {
+            answer: string;
+            citations: Array<{ knowledge_base: string; path: string; chunk_id: string; score: number; snippet: string }>;
+            llm: { profile: string; mode: string; source: string; endpoint: string; model: string };
+            retrieval: { embedding_model: string; mode: string; k: number; context_budget_tokens: number };
+          };
+          question: string;
+          kb: string;
+          title?: string;
+        }) => Promise<{ kb: string; path: string }>;
+      };
+      expect(replOpts.saveTranscript).toBeDefined();
+
+      const sampleResult = {
+        answer: 'Rollback requires on-call signoff.',
+        citations: [
+          {
+            knowledge_base: 'ops',
+            path: 'rollback.md',
+            chunk_id: '0',
+            score: 0.1,
+            snippet: 'Rollback needs the release lead.',
+          },
+        ],
+        llm: {
+          profile: 'default',
+          mode: 'external',
+          source: 'env',
+          endpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+          model: 'qwen3',
+        },
+        retrieval: {
+          embedding_model: 'ollama__nomic-embed-text-latest',
+          mode: 'dense',
+          k: 5,
+          context_budget_tokens: DEFAULT_ASK_CONTEXT_BUDGET_TOKENS,
+        },
+      };
+
+      const saved = await replOpts.saveTranscript!({
+        result: sampleResult,
+        question: 'Who approves rollback?',
+        kb: 'ops',
+        title: 'REPL rollback note',
+      });
+      expect(saved).toEqual({ kb: 'ops', path: 'repl-rollback-note.md' });
+
+      // Also verify failed writes are audited before rethrowing.
+      await fsp.writeFile(
+        path.join(root, 'ops', KB_WRITE_POLICY_FILENAME),
+        '{"mutations":"deny"}\n',
+        'utf-8',
+      );
+      await expect(replOpts.saveTranscript!({
+        result: sampleResult,
+        question: 'Who approves rollback?',
+        kb: 'ops',
+        title: 'Blocked REPL note',
+      })).rejects.toThrow(/denies mutations/i);
+
+      const lines = (await fsp.readFile(auditLog, 'utf-8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatchObject({
+        surface: 'cli.kb-ask',
+        operation: 'ask-transcript',
+        kb: 'ops',
+        relative_path: 'repl-rollback-note.md',
+        write_performed: true,
+        decision_flags: {
+          citation_count: 1,
+          llm_profile: 'default',
+          llm_mode: 'external',
+          llm_source: 'env',
+          retrieval_model: 'ollama__nomic-embed-text-latest',
+          k: 5,
+        },
+      });
+      expect(typeof lines[0]!.after_sha256).toBe('string');
+      expect(lines[1]).toMatchObject({
+        surface: 'cli.kb-ask',
+        operation: 'ask-transcript',
+        kb: 'ops',
+        relative_path: null,
+        write_performed: false,
+        error: expect.stringContaining('denies mutations'),
+      });
+    } finally {
+      if (previousAuditLog === undefined) delete process.env.KB_MUTATION_AUDIT_LOG;
+      else process.env.KB_MUTATION_AUDIT_LOG = previousAuditLog;
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('falls back to one-shot when stdin is not a TTY', async () => {
     const previousEndpoint = process.env.KB_LLM_ENDPOINT;
     process.env.KB_LLM_ENDPOINT = 'http://127.0.0.1:8080/v1/chat/completions';
