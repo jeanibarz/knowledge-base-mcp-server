@@ -112,6 +112,45 @@ describe('computeStaleness', () => {
     }
   }, 30_000);
 
+  it('detects staleness for an HNSW model backed by hnsw.index (#1351)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-search-stale-hnsw-'));
+    try {
+      const kbRoot = path.join(tempDir, 'kbs');
+      const faissDir = path.join(tempDir, '.faiss');
+      const modelId = 'ollama__hnsw-stale-test';
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+      process.env.FAISS_INDEX_PATH = faissDir;
+
+      const modelRoot = path.join(faissDir, 'models', modelId);
+      const versionDir = path.join(modelRoot, 'index.v0');
+      await fsp.mkdir(versionDir, { recursive: true });
+      await fsp.writeFile(path.join(modelRoot, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      const hnswBinaryPath = path.join(versionDir, 'hnsw.index');
+      await fsp.writeFile(hnswBinaryPath, 'hnsw-bytes', 'utf-8');
+      await fsp.symlink('index.v0', path.join(modelRoot, 'index'));
+
+      const notePath = path.join(kbRoot, 'alpha', 'updated.md');
+      await fsp.mkdir(path.dirname(notePath), { recursive: true });
+      await fsp.writeFile(notePath, '# Updated\n', 'utf-8');
+
+      const indexTime = new Date('2026-05-03T15:30:00.000Z');
+      const afterIndex = new Date('2026-05-03T16:00:00.000Z');
+      await fsp.utimes(hnswBinaryPath, indexTime, indexTime);
+      await fsp.utimes(notePath, afterIndex, afterIndex);
+
+      jest.resetModules();
+      const { computeStaleness } = await import('./search-core.js');
+
+      await expect(computeStaleness(modelId)).resolves.toMatchObject({
+        indexMtime: indexTime.toISOString(),
+        modifiedFiles: 1,
+        newFiles: 1,
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('uses a valid freshness manifest without walking the KB tree', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-search-manifest-'));
     try {

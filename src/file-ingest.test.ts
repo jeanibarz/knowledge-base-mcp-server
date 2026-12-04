@@ -572,3 +572,68 @@ describe('buildChunkDocuments → boundary-split secret quarantine (#1125)', () 
     expect(detectSecretsInText(content)).toEqual([]);
   });
 });
+
+describe('buildChunkDocuments → .markdown parity with .md (#1351)', () => {
+  const envBackup: Record<string, string | undefined> = {};
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    for (const key of ['KNOWLEDGE_BASES_ROOT_DIR', 'KB_CHUNK_SIZE', 'KB_CHUNK_OVERLAP']) {
+      envBackup[key] = process.env[key];
+    }
+    tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-markdown-parity-'));
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = tempRoot;
+    process.env.KB_CHUNK_SIZE = '60';
+    process.env.KB_CHUNK_OVERLAP = '0';
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(envBackup)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    jest.resetModules();
+    await fsp.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('uses MarkdownTextSplitter and detects sibling PDFs for .markdown files', async () => {
+    const kbName = 'papers';
+    const notesDir = path.join(tempRoot, kbName, 'notes');
+    const pdfsDir = path.join(tempRoot, kbName, 'pdfs');
+    await fsp.mkdir(notesDir, { recursive: true });
+    await fsp.mkdir(pdfsDir, { recursive: true });
+    await fsp.writeFile(path.join(pdfsDir, '2501.00001.pdf'), '%PDF-1.4\n', 'utf-8');
+
+    const content = [
+      '## First Heading',
+      'Alpha paragraph with enough words to fill a chunk cleanly.',
+      '## Second Heading',
+      'Beta paragraph with enough words to fill a second chunk cleanly.',
+    ].join('\n');
+    const mdPath = path.join(notesDir, '2501.00001.md');
+    const markdownPath = path.join(notesDir, '2501.00001.markdown');
+    await fsp.writeFile(mdPath, content, 'utf-8');
+    await fsp.writeFile(markdownPath, content, 'utf-8');
+
+    jest.resetModules();
+    const { buildChunkDocuments: buildIsolated } = await import('./file-ingest.js');
+
+    const mdDocs = await buildIsolated(mdPath, content, kbName, {
+      generateContextualPrefaces: false,
+      enforceSecretScan: false,
+    });
+    const markdownDocs = await buildIsolated(markdownPath, content, kbName, {
+      generateContextualPrefaces: false,
+      enforceSecretScan: false,
+    });
+
+    expect(markdownDocs.map((d) => d.pageContent)).toEqual(mdDocs.map((d) => d.pageContent));
+    expect(markdownDocs.length).toBeGreaterThan(1);
+    // MarkdownTextSplitter with keepSeparator: false splits on "## " and strips
+    // the heading separator on the split boundary, unlike RecursiveCharacterTextSplitter.
+    expect(markdownDocs.some((d) => d.pageContent.startsWith('Second Heading'))).toBe(true);
+    for (const doc of markdownDocs) {
+      expect(doc.metadata.pdf_path).toBe('pdfs/2501.00001.pdf');
+    }
+  });
+});

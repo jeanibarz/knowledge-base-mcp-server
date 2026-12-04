@@ -13,6 +13,7 @@ import {
   type FilesystemEnumerationDiagnostics,
 } from './file-utils.js';
 import { filterIngestablePaths } from './ingest-filter.js';
+import { isValidKbName } from './kb-paths.js';
 import { logger } from './logger.js';
 import { formatKnowledgeBaseSuggestions } from './suggestion-core.js';
 
@@ -749,10 +750,10 @@ export class KnowledgeBaseExistsError extends Error {
 
 /**
  * Create a new, empty knowledge-base directory under `rootDir` and return its
- * absolute path. Companion to `resolveKnowledgeBaseDir`: it applies the same
- * addressability guards (empty / dot-prefixed / null-byte / absolute /
- * path-separator names are rejected) so a shelf created here is one the ingest
- * and read surfaces can immediately address.
+ * absolute path. Companion to `resolveKnowledgeBaseDir`: it validates names
+ * with `isValidKbName` (`^[a-z0-9][a-z0-9._-]*$`, 1-64 chars) plus path
+ * separator/absolute guards so a shelf created here is one every ingest, list,
+ * and MCP resource surface can immediately address.
  *
  * The KB root is created if it does not exist yet, so bootstrapping the very
  * first shelf on a fresh install works without a manual `mkdir`. The KB
@@ -766,16 +767,14 @@ export async function createKnowledgeBase(
   knowledgeBaseName: string,
 ): Promise<string> {
   if (
-    knowledgeBaseName.length === 0 ||
-    knowledgeBaseName.startsWith('.') ||
-    knowledgeBaseName.includes('\0') ||
+    !isValidKbName(knowledgeBaseName) ||
     path.isAbsolute(knowledgeBaseName) ||
     hasPathSeparator(knowledgeBaseName)
   ) {
     throw new KBError(
       'VALIDATION',
-      `Invalid knowledge base name ${JSON.stringify(knowledgeBaseName)}: names must not be empty, ` +
-        'start with ".", contain a path separator, or be an absolute path.',
+      `Invalid knowledge base name ${JSON.stringify(knowledgeBaseName)}: names must be 1-64 characters ` +
+        'matching ^[a-z0-9][a-z0-9._-]*$ (lowercase letters, digits, ".", "_", or "-", starting with a lowercase letter or digit).',
     );
   }
 

@@ -209,6 +209,31 @@ describe('CSV/TSV loader — header-context row groups', () => {
     expect(text).toContain('row 1: a=1 | b= | column_3=');
     expect(text).toContain('row 2: a=2 | b=three | column_3=extra');
   });
+
+  it('does not collide extraction cache entries across identical-content CSV/TSV files with different basenames (#1351)', async () => {
+    const firstCsv = path.join(tempDir, 'first.csv');
+    const secondCsv = path.join(tempDir, 'second.csv');
+    const csvBytes = 'id,name\n1,Ada\n';
+    await fsp.writeFile(firstCsv, csvBytes);
+    await fsp.writeFile(secondCsv, csvBytes);
+
+    const firstOut = await loadFile(firstCsv);
+    const secondOut = await loadFile(secondCsv);
+    expect(firstOut).toContain('source_path: first.csv');
+    expect(secondOut).toContain('source_path: second.csv');
+    expect(secondOut).not.toContain('source_path: first.csv');
+
+    const firstTsv = path.join(tempDir, 'alpha.tsv');
+    const secondTsv = path.join(tempDir, 'beta.tsv');
+    const tsvBytes = 'id\tname\n1\tAda\n';
+    await fsp.writeFile(firstTsv, tsvBytes);
+    await fsp.writeFile(secondTsv, tsvBytes);
+
+    expect(await loadFile(firstTsv)).toContain('source_path: alpha.tsv');
+    const secondTsvOut = await loadFile(secondTsv);
+    expect(secondTsvOut).toContain('source_path: beta.tsv');
+    expect(secondTsvOut).not.toContain('source_path: alpha.tsv');
+  });
 });
 
 describe('PDF loader (pdf-parse) — routing + dispatch (pdf-parse is mocked)', () => {

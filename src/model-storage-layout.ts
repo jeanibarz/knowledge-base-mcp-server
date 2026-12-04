@@ -20,9 +20,10 @@ import { pathExists, writeFileAtomicDurable } from './file-utils.js';
 import { EmbeddingProvider, isValidModelId, parseModelId } from './model-id.js';
 import {
   parseIndexVersionDirName,
+  resolveActiveIndexFilePath,
   resolveIndexVersionRetention,
 } from './faiss-store-layout.js';
-import { resolveIndexType, type SearchIndexType } from './config/indexing.js';
+import { backendForIndexType, resolveIndexType, type SearchIndexType } from './config/indexing.js';
 
 const ACTIVE_FILE = path.join(FAISS_INDEX_PATH, 'active.txt');
 const MODELS_DIR = path.join(FAISS_INDEX_PATH, 'models');
@@ -48,9 +49,10 @@ export function modelDir(modelId: string): string {
 }
 
 /**
- * RFC 014 — return the path to the FAISS binary file for staleness checks,
- * preferring the versioned layout (`index → index.vN/faiss.index`) when
- * present and falling back to the legacy path. Returns null if neither
+ * RFC 014 — return the path to the active dense index binary file (`faiss.index`
+ * or `hnsw.index`) for staleness checks and diagnostics, preferring the backend
+ * recorded in `index-type.txt` and falling back to the alternate backend (and
+ * legacy `faiss.index/faiss.index` layout) when present. Returns null if no
  * layout has data.
  *
  * Async because we follow the symlink with `realpath` to get a stable path
@@ -60,23 +62,24 @@ export function modelDir(modelId: string): string {
  */
 export async function resolveFaissIndexBinaryPath(modelId: string): Promise<string | null> {
   const dir = modelDir(modelId);
-  const symlinkPath = path.join(dir, 'index');
-  // lstat-guard before realpath: if `index` exists as something OTHER than a
-  // symlink (operator surgery — replaced symlink with a regular file or
-  // directory), realpath would still return its absolute path but the
-  // returned faiss.index inside it likely doesn't exist. Fall back to
-  // legacy in that case rather than returning a doomed path.
-  try {
-    const st = await fsp.lstat(symlinkPath);
-    if (st.isSymbolicLink()) {
-      const resolved = await fsp.realpath(symlinkPath);
-      return path.join(resolved, 'faiss.index');
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
-  const legacy = path.join(dir, 'faiss.index', 'faiss.index');
-  return (await pathExists(legacy)) ? legacy : null;
+  const preferredBackend = backendForIndexType(await readStoredIndexType(modelId));
+  const fallbackBackend = preferredBackend === 'hnsw' ? 'faiss' : 'hnsw';
+
+  // Probe the active versioned `index` symlink for both backends before
+  // falling back to legacy `faiss.index/faiss.index`, so a stale legacy
+  // directory left behind by an RFC 014 upgrade never shadows an active
+  // HNSW version when `index-type.txt` is absent or stale.
+  const preferredVersioned = await resolveActiveIndexFilePath(dir, preferredBackend, {
+    allowLegacyFallback: false,
+  });
+  if (preferredVersioned !== null) return preferredVersioned;
+
+  const fallbackVersioned = await resolveActiveIndexFilePath(dir, fallbackBackend, {
+    allowLegacyFallback: false,
+  });
+  if (fallbackVersioned !== null) return fallbackVersioned;
+
+  return resolveActiveIndexFilePath(dir, 'faiss', { allowLegacyFallback: true });
 }
 
 export interface ModelIndexVersionStorage {

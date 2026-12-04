@@ -2,7 +2,11 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as properLockfile from 'proper-lockfile';
 import { FAISS_INDEX_PATH } from './config/paths.js';
-import { writeActiveModelAtomic } from './model-storage-layout.js';
+import {
+  modelNameFilePath,
+  readActiveRaw,
+  writeActiveModelAtomic,
+} from './model-storage-layout.js';
 import { pathExists } from './file-utils.js';
 import { logger } from './logger.js';
 import { deriveModelId, type EmbeddingProvider } from './model-id.js';
@@ -35,7 +39,13 @@ export class MigrationRefusedError extends Error {
  * MISSING (pre-RFC-012 indexes), refuse — round-1 failure F5: silently
  * deriving an id under the wrong provider creates permanent on-disk-shape bugs.
  */
-async function maybeMigrateLayout(): Promise<void> {
+async function hasCompletedMigrationTarget(): Promise<boolean> {
+  const active = await readActiveRaw();
+  if (active.kind !== 'valid' || !active.modelId) return false;
+  return pathExists(modelNameFilePath(active.modelId));
+}
+
+async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
   const oldIndexDir = path.join(FAISS_INDEX_PATH, 'faiss.index');
   const oldModelFile = path.join(FAISS_INDEX_PATH, 'model_name.txt');
   const newModelsDir = path.join(FAISS_INDEX_PATH, 'models');
@@ -44,8 +54,15 @@ async function maybeMigrateLayout(): Promise<void> {
   const hasNewModels = await pathExists(newModelsDir);
   if (!hasOldIndex || hasNewModels) {
     // Cleanup: stray model_name.txt at root after a previous migration's
-    // crash recovery (pseudo-code in §4.8).
-    if (hasNewModels && (await pathExists(oldModelFile))) {
+    // crash recovery (pseudo-code in §4.8). Only remove while holding the
+    // migration lock and after verifying active.txt + target model_name.txt
+    // exist so a lock-fallthrough peer cannot delete model_name.txt mid-migration.
+    if (
+      holdsMigrationLock &&
+      hasNewModels &&
+      (await pathExists(oldModelFile)) &&
+      (await hasCompletedMigrationTarget())
+    ) {
       logger.info(`Removing straggler ${oldModelFile} from a previous migration`);
       await fsp.unlink(oldModelFile).catch(() => {});
     }
@@ -106,7 +123,7 @@ async function renameIfPresent(src: string, dst: string): Promise<void> {
  */
 export async function bootstrapLayout(): Promise<void> {
   if (bootstrapPromise) return bootstrapPromise;
-  bootstrapPromise = (async () => {
+  const pending = (async () => {
     // Cross-process serializer: short-lived migration lock at
     // ${FAISS_INDEX_PATH}/.kb-migration.lock. Pre-RFC-014 the MCP server
     // would piggyback on the single-instance advisory it held for its
@@ -128,18 +145,27 @@ export async function bootstrapLayout(): Promise<void> {
       // `mkdir({recursive:true})` BEFORE the renames, so a loser arriving
       // mid-migration sees `pathExists(models/)` and early-returns; the
       // winner's renames complete unaffected. The renames also use
-      // `renameIfPresent` which swallows ENOENT.
+      // `renameIfPresent` which swallows ENOENT, and straggler cleanup is
+      // gated on holding the migration lock.
       logger.warn(`Could not acquire migration lock; assuming peer migration: ${(err as Error).message}`);
     }
     try {
-      await maybeMigrateLayout();
+      await maybeMigrateLayout(release !== null);
     } finally {
       if (release) {
         try { await release(); } catch { /* best-effort */ }
       }
     }
   })();
-  return bootstrapPromise;
+  bootstrapPromise = pending;
+  try {
+    await pending;
+  } catch (err) {
+    if (bootstrapPromise === pending) {
+      bootstrapPromise = null;
+    }
+    throw err;
+  }
 }
 
 /* @internal */

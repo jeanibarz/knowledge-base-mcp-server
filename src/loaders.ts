@@ -408,6 +408,7 @@ async function loadDelimitedTable(
       chunkSize,
     ),
     writeOnMiss: options.writeExtractionCacheOnMiss,
+    includeBasenameInKey: true,
   });
   return applyExtractedTextLimit(filePath, text);
 }
@@ -425,7 +426,7 @@ function loadTsv(filePath: string, options?: LoadFileOptions): Promise<string> {
 // rather than letting the file ride the default text loader as one opaque JSON
 // blob. Mirrors the delimited-table loader's large-file handling and gates the
 // parse behind the content-addressed extraction cache (#279).
-async function loadIpynb(filePath: string): Promise<string> {
+async function loadIpynb(filePath: string, options: LoadFileOptions = {}): Promise<string> {
   const limits = resolveLargeFileLimits();
   const size = await statSize(filePath);
 
@@ -446,6 +447,8 @@ async function loadIpynb(filePath: string): Promise<string> {
     loaderName: IPYNB_LOADER_NAME,
     loaderVersion: IPYNB_LOADER_VERSION,
     parse: async (buffer) => safeFormatNotebook(buffer.toString('utf-8'), filePath),
+    writeOnMiss: options.writeExtractionCacheOnMiss,
+    includeBasenameInKey: true,
   });
   return applyExtractedTextLimit(filePath, text);
 }

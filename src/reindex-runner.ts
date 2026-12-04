@@ -263,6 +263,19 @@ async function readRunState(): Promise<RunStateFile | null> {
   }
 }
 
+function buildRunState(kbs: readonly string[]): RunStateFile {
+  return {
+    schema_version: REINDEX_RUN_SCHEMA_VERSION,
+    pid: process.pid,
+    started_at: new Date().toISOString(),
+    kbs_in_scope: [...kbs],
+    // Issue #906 — record the host so a run-state on a shared/NFS index dir
+    // can be reclaimed from another host, and a false-alive recycled PID on
+    // the same host is caught by the age bound in `checkReindexRunState`.
+    hostname: os.hostname(),
+  };
+}
+
 async function deleteRunState(): Promise<void> {
   try {
     await fsp.unlink(runStateFilePath());
@@ -272,6 +285,20 @@ async function deleteRunState(): Promise<void> {
       logger.warn(`RFC 017 M0b: failed to remove run-state file: ${(err as Error).message}`);
     }
   }
+}
+
+async function deleteRunStateIfOwned(
+  owner: Pick<RunStateFile, 'pid' | 'started_at'>,
+): Promise<void> {
+  const current = await readRunState();
+  if (
+    current === null ||
+    current.pid !== owner.pid ||
+    current.started_at !== owner.started_at
+  ) {
+    return;
+  }
+  await deleteRunState();
 }
 
 /**
@@ -350,7 +377,7 @@ async function reclaimRunState(state: RunStateFile, reason: string): Promise<voi
     took_ms: 0,
     top_sources: [reason, String(state.pid), state.hostname ?? 'unknown', state.started_at],
   });
-  await deleteRunState();
+  await deleteRunStateIfOwned(state);
 }
 
 // ---------------------------------------------------------------------------
@@ -643,26 +670,14 @@ export async function runReindex(options: ReindexOptions): Promise<ReindexResult
     };
   }
 
-  // 4. Write the run-state file. The trigger watcher consults this
-  //    before attempting `updateIndex`, deferring its own work.
-  const state: RunStateFile = {
-    schema_version: REINDEX_RUN_SCHEMA_VERSION,
-    pid: process.pid,
-    started_at: new Date().toISOString(),
-    kbs_in_scope: [...kbs],
-    // Issue #906 — record the host so a run-state on a shared/NFS index dir
-    // can be reclaimed from another host, and a false-alive recycled PID on
-    // the same host is caught by the age bound in `checkReindexRunState`.
-    hostname: os.hostname(),
-  };
-  await writeRunState(state);
-
-  // 5. Run the actual refresh via `updateIndex`. Cold contextual-preface
-  //    chunks mean this is still a backfill: force a global rebuild so
-  //    all existing vectors are rewritten with contextual embedding
-  //    inputs. Once the sidecar cache is warm, use the normal
-  //    incremental path; it embeds only changed/appended chunks and
-  //    falls back to a full rebuild when FAISS deletion limits require it.
+  // 4 & 5. Acquire the per-model write lock BEFORE writing `.reindex.run.json`
+  //    so a contending `kb reindex` cannot overwrite or delete a live peer's
+  //    run-state file when it fails with `WriteLockContentionError`. Cold
+  //    contextual-preface chunks mean this is still a backfill: force a global
+  //    rebuild so all existing vectors are rewritten with contextual embedding
+  //    inputs. Once the sidecar cache is warm, use the normal incremental path;
+  //    it embeds only changed/appended chunks and falls back to a full rebuild
+  //    when FAISS deletion limits require it.
   const shouldForceRebuild = estimate.cold_chunks > 0;
   let summary: IndexUpdateSummary;
   try {
@@ -671,23 +686,71 @@ export async function runReindex(options: ReindexOptions): Promise<ReindexResult
       // and initialization entirely. A real manager resolves the embedding
       // provider during `initialize()`, which throws when no provider key is
       // configured (e.g. in CI) even when `updateIndex` is mocked here.
-      summary = await options.runUpdateIndex({ force: shouldForceRebuild });
+      const state = buildRunState(kbs);
+      await writeRunState(state);
+      try {
+        summary = await options.runUpdateIndex({ force: shouldForceRebuild });
+      } finally {
+        await deleteRunStateIfOwned(state);
+      }
     } else {
       // `resolvedManager` is always set on this branch: it is either the
       // injected test manager or the active-model manager built above.
       const manager = resolvedManager!;
-      summary = await withWriteLock(manager.modelDir, async () => {
-        // Initialization can recover a pending sidecar commit and repair the
-        // persisted index, so keep it under the same lock as updateIndex.
-        // The lock primitive is re-entrant for this async flow. Only the
-        // manager we constructed needs initialize(); an injected one is
-        // assumed ready (preserves the pre-#1043 `options.manager` contract).
-        if (managerNeedsInit) await manager.initialize({ allowRebuild: true });
-        return runManagerUpdateIndex(manager, { force: shouldForceRebuild });
+      const lockedResult = await withWriteLock(manager.modelDir, async () => {
+        // Re-check under the write lock so a peer that started after the
+        // pre-lock check (e.g. targeting another model) is not overwritten.
+        const lockedRunState = await checkReindexRunState();
+        if (lockedRunState.alive && lockedRunState.state !== null) {
+          const reason = `Another reindex is in progress (PID ${lockedRunState.state.pid}, started at ${lockedRunState.state.started_at}).`;
+          logger.warn(`RFC 017 M0b: ${reason}`);
+          return { kind: 'lock_held' as const, reason };
+        }
+        // Write the run-state file only after holding the write lock. The
+        // trigger watcher consults this before attempting `updateIndex`.
+        const state = buildRunState(kbs);
+        await writeRunState(state);
+        try {
+          // Initialization can recover a pending sidecar commit and repair the
+          // persisted index, so keep it under the same lock as updateIndex.
+          // The lock primitive is re-entrant for this async flow. Only the
+          // manager we constructed needs initialize(); an injected one is
+          // assumed ready (preserves the pre-#1043 `options.manager` contract).
+          if (managerNeedsInit) await manager.initialize({ allowRebuild: true });
+          return {
+            kind: 'done' as const,
+            summary: await runManagerUpdateIndex(manager, { force: shouldForceRebuild }),
+          };
+        } finally {
+          // Always verify PID + started_at ownership before unlinking so a
+          // peer's run-state file is never deleted.
+          await deleteRunStateIfOwned(state);
+        }
       });
+      if (lockedResult.kind === 'lock_held') {
+        emitCanonicalLog({
+          process: 'cli',
+          cmd: 'reindex.exit',
+          took_ms: Date.now() - startedAtMs,
+          result_count: 0,
+          k: kbs.length,
+          error: { code: 'REINDEX_LOCK_HELD', category: 'lock' },
+        });
+        return {
+          outcome: 'lock_held',
+          kbs_attempted: kbs.length,
+          total_chunks_estimate: totalChunks,
+          estimated_seconds: estimatedSeconds,
+          contextual_estimate: estimate,
+          took_ms: Date.now() - startedAtMs,
+          reason: lockedResult.reason,
+          summary: null,
+          contextual: null,
+        };
+      }
+      summary = lockedResult.summary;
     }
   } catch (err) {
-    await deleteRunState();
     if (err instanceof WriteLockContentionError) {
       emitCanonicalLog({
         process: 'cli',
@@ -728,12 +791,6 @@ export async function runReindex(options: ReindexOptions): Promise<ReindexResult
       summary: null,
       contextual: null,
     };
-  } finally {
-    // Always remove the run-state file on exit. The trigger watcher's
-    // `checkReindexRunState` would also clean it up via PID-liveness
-    // detection later, but clearing it here is the happy-path signal
-    // that no work remains in flight.
-    await deleteRunState();
   }
 
   const outcome: ReindexResult['outcome'] = summary.status === 'success'

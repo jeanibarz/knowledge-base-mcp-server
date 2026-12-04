@@ -11,7 +11,7 @@
 //   - loadWithExtractionCache: content change ⇒ new key ⇒ parser invoked again.
 //   - loadWithExtractionCache: loaderVersion bump ⇒ miss against the previous entry.
 
-import * as fsp from 'fs/promises';
+import fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -83,6 +83,13 @@ describe('computeExtractionCacheKey', () => {
   it('is case-insensitive on extension (`.PDF` and `.pdf` share an entry)', () => {
     const upper = { ...base, ext: '.PDF' };
     expect(computeExtractionCacheKey(base)).toBe(computeExtractionCacheKey(upper));
+  });
+
+  it('changes when basename differs when provided (#1351)', () => {
+    const a = { ...base, basename: 'first.csv' };
+    const b = { ...base, basename: 'second.csv' };
+    expect(computeExtractionCacheKey(a)).not.toBe(computeExtractionCacheKey(b));
+    expect(computeExtractionCacheKey(a)).not.toBe(computeExtractionCacheKey(base));
   });
 
   it('declares a schema version so storage-layout changes can force a global invalidate', () => {
@@ -188,6 +195,22 @@ describe('writeCachedExtraction', () => {
     await fsp.writeFile(bogusFile, 'sentinel');
     const collision = path.join(bogusFile, 'sub');
     await expect(writeCachedExtraction(collision, 'k', 'v')).resolves.toBeUndefined();
+  });
+
+  it('cleans up temporary files when writeFile or sync fails (#1351)', async () => {
+    const realOpen = fsp.open.bind(fsp);
+    const openSpy = jest.spyOn(fsp, 'open').mockImplementation(async (target, flags, mode) => {
+      const handle = await realOpen(target, flags, mode);
+      jest.spyOn(handle, 'sync').mockRejectedValueOnce(new Error('synthetic EIO on sync'));
+      return handle;
+    });
+    try {
+      await expect(writeCachedExtraction(cacheDir, 'leak-check', 'body')).resolves.toBeUndefined();
+    } finally {
+      openSpy.mockRestore();
+    }
+    const entries = await fsp.readdir(cacheDir);
+    expect(entries).toEqual([]);
   });
 });
 
@@ -388,6 +411,33 @@ describe('loadWithExtractionCache', () => {
 
     expect(text).toBe('cold-path text');
     expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates cache entries by basename when includeBasenameInKey is true (#1351)', async () => {
+    const firstPath = path.join(tempDir, 'alpha.csv');
+    const secondPath = path.join(tempDir, 'beta.csv');
+    await fsp.writeFile(firstPath, Buffer.from('a,b\n1,2\n'));
+    await fsp.writeFile(secondPath, Buffer.from('a,b\n1,2\n'));
+
+    const first = await loadWithExtractionCache({
+      filePath: firstPath,
+      loaderName: 'delimited-table:1000',
+      loaderVersion: 1,
+      includeBasenameInKey: true,
+      parse: async () => `source_path: ${path.basename(firstPath)}`,
+      cacheDir,
+    });
+    const second = await loadWithExtractionCache({
+      filePath: secondPath,
+      loaderName: 'delimited-table:1000',
+      loaderVersion: 1,
+      includeBasenameInKey: true,
+      parse: async () => `source_path: ${path.basename(secondPath)}`,
+      cacheDir,
+    });
+
+    expect(first).toBe('source_path: alpha.csv');
+    expect(second).toBe('source_path: beta.csv');
   });
 });
 

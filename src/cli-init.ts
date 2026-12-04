@@ -18,9 +18,10 @@ The shelf is left empty — no index is built and no files are added — so the
 first write behaves exactly as it would for any existing KB (least surprise).
 
 The name is validated with the same rules the read and write surfaces use to
-address a KB: it must not be empty, start with ".", contain a path separator
-(\`/\` or \`\\\`), or be an absolute path. Re-running with a name that already
-exists errors instead of clobbering the existing shelf.
+address a KB: it must be 1-64 characters matching \`^[a-z0-9][a-z0-9._-]*$\`
+(lowercase letters, digits, \`.\`, \`_\`, or \`-\`, starting with a lowercase letter
+or digit). Re-running with a name that already exists errors instead of
+clobbering the existing shelf.
 
 Options:
   --format=md|json      Output format (default: md). \`md\` prints the created
@@ -131,7 +132,7 @@ export function nextStepCommands(name: string): {
   };
 }
 
-function renderNextSteps(name: string, kbDir: string): string {
+export function renderNextSteps(name: string, kbDir: string): string {
   const cmd = nextStepCommands(name);
   const kb = (argv: string[]): string => ['kb', ...argv.map(shellQuote)].join(' ');
   const otherClients = SUPPORTED_CLIENTS.filter((c) => c !== HINT_CLIENT).join(', ');

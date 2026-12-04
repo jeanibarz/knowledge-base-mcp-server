@@ -155,6 +155,48 @@ describe('formatNotebook — per-cell structure-aware blocks', () => {
     const text = formatNotebook('{"hello": "world"}', '/kb/config.ipynb');
     expect(text).toBe('source_path: config.ipynb');
   });
+
+  it('handles JSON null, primitive, array, and malformed cell/output fields without crashing (#1351)', () => {
+    expect(formatNotebook('null', '/kb/null.ipynb')).toBe('source_path: null.ipynb');
+    expect(formatNotebook('42', '/kb/num.ipynb')).toBe('source_path: num.ipynb');
+    expect(formatNotebook('[]', '/kb/arr.ipynb')).toBe('source_path: arr.ipynb');
+
+    const malformedNotebook = JSON.stringify({
+      nbformat: 4,
+      cells: [
+        null,
+        'not-an-object',
+        {
+          cell_type: 'code',
+          source: 12345,
+          outputs: 'not-an-array',
+        },
+        {
+          cell_type: 'code',
+          source: ['print("ok")', null, 99],
+          outputs: [
+            null,
+            { output_type: 'stream', text: null },
+            { output_type: 'display_data', data: null },
+            { output_type: 'execute_result', data: { 'image/png': 'BASE64_SHOULD_NOT_LEAK', 'text/plain': '42' } },
+            { output_type: 'error', ename: 123, evalue: { bad: true } },
+          ],
+        },
+      ],
+    });
+    const text = formatNotebook(malformedNotebook, '/kb/weird.ipynb');
+    expect(text).toContain('source_path: weird.ipynb');
+    expect(text).toContain('print("ok")');
+    expect(text).toContain('42');
+    expect(text).toContain('Error');
+    expect(text).not.toContain('BASE64_SHOULD_NOT_LEAK');
+
+    const malformedV3 = JSON.stringify({
+      nbformat: 3,
+      worksheets: [null, { cells: 'bad' }, { cells: [null, { cell_type: 'markdown', source: 'v3 ok' }] }],
+    });
+    expect(formatNotebook(malformedV3, '/kb/v3.ipynb')).toContain('v3 ok');
+  });
 });
 
 describe('loadFile dispatch — `.ipynb` routing', () => {
@@ -197,5 +239,62 @@ describe('loadFile dispatch — `.ipynb` routing', () => {
     await fsp.writeFile(filePath, '{ this is not valid json');
 
     await expect(loadFile(filePath)).resolves.toBe('{ this is not valid json');
+  });
+
+  it('does not collide extraction cache entries across identical-content notebooks with different basenames (#1351)', async () => {
+    const firstPath = path.join(tempDir, 'first.ipynb');
+    const secondPath = path.join(tempDir, 'second.ipynb');
+    const content = sampleNotebookV4();
+    await fsp.writeFile(firstPath, content);
+    await fsp.writeFile(secondPath, content);
+
+    const first = await loadFile(firstPath);
+    const second = await loadFile(secondPath);
+    expect(first).toContain('source_path: first.ipynb');
+    expect(second).toContain('source_path: second.ipynb');
+    expect(second).not.toContain('source_path: first.ipynb');
+  });
+
+  it('honors writeExtractionCacheOnMiss: false so read-only callers do not write cache files (#1351)', async () => {
+    const filePath = path.join(tempDir, 'readonly.ipynb');
+    await fsp.writeFile(filePath, sampleNotebookV4());
+    const cacheDir = process.env.EXTRACTION_TEXT_CACHE_DIR as string;
+
+    const text = await loadFile(filePath, { writeExtractionCacheOnMiss: false });
+    expect(text).toContain('source_path: readonly.ipynb');
+    expect(text).toContain('# Sales analysis');
+    await expect(fsp.readdir(cacheDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not fall back to raw JSON with base64 images when a notebook has null/malformed cells (#1351)', async () => {
+    const filePath = path.join(tempDir, 'partial.ipynb');
+    await fsp.writeFile(
+      filePath,
+      JSON.stringify({
+        nbformat: 4,
+        cells: [
+          null,
+          {
+            cell_type: 'code',
+            source: ['plot()'],
+            outputs: [
+              null,
+              {
+                output_type: 'display_data',
+                data: {
+                  'image/png': 'iVBORw0KGgoSECRETBASE64IMAGE',
+                  'text/plain': 'Figure(640x480)',
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const text = await loadFile(filePath);
+    expect(text).toContain('source_path: partial.ipynb');
+    expect(text).toContain('Figure(640x480)');
+    expect(text).not.toContain('iVBORw0KGgoSECRETBASE64IMAGE');
   });
 });

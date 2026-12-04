@@ -36,38 +36,25 @@ import * as path from 'path';
 /** Max characters of textual output folded into a single code cell's block. */
 const MAX_CELL_OUTPUT_CHARS = 1200;
 
-interface NotebookOutput {
-  output_type?: string;
-  name?: string;
-  text?: string | string[];
-  data?: Record<string, unknown>;
-  ename?: string;
-  evalue?: string;
-  traceback?: string[];
-}
-
 interface NotebookCell {
-  cell_type?: string;
-  source?: string | string[];
+  cell_type?: unknown;
+  source?: unknown;
   /** nbformat v3 code cells store their source under `input`. */
-  input?: string | string[];
-  outputs?: NotebookOutput[];
+  input?: unknown;
+  outputs?: unknown;
 }
 
-interface NotebookWorksheet {
-  cells?: NotebookCell[];
-}
-
-interface Notebook {
-  cells?: NotebookCell[];
-  worksheets?: NotebookWorksheet[];
-  nbformat?: number;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Notebook `source`/`text` fields are either a string or a string[] of lines. */
-function joinMultiline(value: string | string[] | undefined): string {
-  if (value === undefined) return '';
-  return Array.isArray(value) ? value.join('') : value;
+function joinMultiline(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string').join('');
+  }
+  return '';
 }
 
 /** Collapse a value to a printable string for `text/plain` MIME bundles. */
@@ -80,20 +67,23 @@ function stringifyTextPlain(value: unknown): string {
 /**
  * Extract the embeddable text from a single output, dropping binary/rich MIME
  * bundles. Returns an empty string when the output carries no textual payload
- * (e.g. an image-only `display_data`).
+ * (e.g. an image-only `display_data`) or when the output record is malformed.
  */
-function formatOutput(output: NotebookOutput): string {
+function formatOutput(output: unknown): string {
+  if (!isRecord(output)) return '';
   switch (output.output_type) {
     case 'stream':
       return joinMultiline(output.text);
     case 'execute_result':
     case 'display_data': {
-      const data = output.data ?? {};
-      return stringifyTextPlain(data['text/plain']);
+      if (!isRecord(output.data)) return '';
+      return stringifyTextPlain(output.data['text/plain']);
     }
     case 'error': {
-      const ename = output.ename ?? 'Error';
-      const evalue = output.evalue ?? '';
+      const ename = typeof output.ename === 'string' && output.ename.length > 0
+        ? output.ename
+        : 'Error';
+      const evalue = typeof output.evalue === 'string' ? output.evalue : '';
       return evalue ? `${ename}: ${evalue}` : ename;
     }
     default:
@@ -102,8 +92,8 @@ function formatOutput(output: NotebookOutput): string {
 }
 
 /** Join the textual outputs of a code cell, truncating runaway output. */
-function formatCellOutputs(outputs: NotebookOutput[] | undefined): string {
-  if (!outputs || outputs.length === 0) return '';
+function formatCellOutputs(outputs: unknown): string {
+  if (!Array.isArray(outputs) || outputs.length === 0) return '';
   const parts = outputs
     .map(formatOutput)
     .map((part) => part.trimEnd())
@@ -115,10 +105,17 @@ function formatCellOutputs(outputs: NotebookOutput[] | undefined): string {
 }
 
 /** Flatten a notebook's cells across nbformat v4 (`cells`) and v3 (`worksheets`). */
-function collectCells(notebook: Notebook): NotebookCell[] {
-  if (Array.isArray(notebook.cells)) return notebook.cells;
+function collectCells(notebook: unknown): NotebookCell[] {
+  if (!isRecord(notebook)) return [];
+  if (Array.isArray(notebook.cells)) {
+    return notebook.cells.filter(isRecord) as NotebookCell[];
+  }
   if (Array.isArray(notebook.worksheets)) {
-    return notebook.worksheets.flatMap((sheet) => sheet.cells ?? []);
+    return notebook.worksheets.flatMap((sheet) => (
+      isRecord(sheet) && Array.isArray(sheet.cells)
+        ? (sheet.cells.filter(isRecord) as NotebookCell[])
+        : []
+    ));
   }
   return [];
 }
@@ -153,11 +150,12 @@ function formatCell(
  *
  * Throws `SyntaxError` on malformed JSON (the caller surfaces it as a parse
  * failure, consistent with the {@link Loader} contract). A well-formed JSON
- * document that is not notebook-shaped (no `cells`/`worksheets`) yields just
- * the header, which is harmless and keeps the file ingestable.
+ * document that is not notebook-shaped (e.g. `null`, primitive, array, or an
+ * object with no `cells`/`worksheets`) yields just the header, which is
+ * harmless and keeps the file ingestable without dumping raw JSON.
  */
 export function formatNotebook(raw: string, filePath: string): string {
-  const notebook = JSON.parse(raw) as Notebook;
+  const notebook: unknown = JSON.parse(raw);
   const cells = collectCells(notebook);
   const header = `source_path: ${path.basename(filePath)}`;
   if (cells.length === 0) return header;

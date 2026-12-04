@@ -178,3 +178,83 @@ describe('model-storage-layout: .adding sentinel + classifyIncompleteModelState'
       .resolves.toMatchObject({ status: 'unknown', pid: null, recovery_command: null });
   });
 });
+
+describe('model-storage-layout: resolveFaissIndexBinaryPath (HNSW-aware, #1351)', () => {
+  let faissDir: string;
+  beforeEach(async () => {
+    faissDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bin-path-'));
+    process.env.FAISS_INDEX_PATH = faissDir;
+  });
+
+  afterEach(async () => {
+    await fsp.rm(faissDir, { recursive: true, force: true });
+  });
+
+  it('resolves index.vN/hnsw.index for an HNSW model with index-type.txt=hnsw', async () => {
+    jest.resetModules();
+    const { resolveFaissIndexBinaryPath, writeIndexTypeAtomic } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir);
+    await writeIndexTypeAtomic(REGISTERED_ID, 'hnsw');
+
+    const modelRoot = path.join(faissDir, 'models', REGISTERED_ID);
+    const versionDir = path.join(modelRoot, 'index.v0');
+    await fsp.mkdir(versionDir, { recursive: true });
+    await fsp.writeFile(path.join(versionDir, 'hnsw.index'), 'hnsw-bytes');
+    await fsp.symlink('index.v0', path.join(modelRoot, 'index'));
+
+    const expected = path.join(await fsp.realpath(versionDir), 'hnsw.index');
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
+  });
+
+  it('falls back to hnsw.index when index-type.txt is absent', async () => {
+    jest.resetModules();
+    const { resolveFaissIndexBinaryPath } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir);
+
+    const modelRoot = path.join(faissDir, 'models', REGISTERED_ID);
+    const versionDir = path.join(modelRoot, 'index.v1');
+    await fsp.mkdir(versionDir, { recursive: true });
+    await fsp.writeFile(path.join(versionDir, 'hnsw.index'), 'hnsw-bytes');
+    await fsp.symlink('index.v1', path.join(modelRoot, 'index'));
+
+    const expected = path.join(await fsp.realpath(versionDir), 'hnsw.index');
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
+  });
+
+  it('prefers versioned index -> index.vN/hnsw.index over stale legacy faiss.index/faiss.index when index-type.txt is absent (#1351)', async () => {
+    jest.resetModules();
+    const { resolveFaissIndexBinaryPath } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir);
+
+    const modelRoot = path.join(faissDir, 'models', REGISTERED_ID);
+    const legacyDir = path.join(modelRoot, 'faiss.index');
+    await fsp.mkdir(legacyDir, { recursive: true });
+    await fsp.writeFile(path.join(legacyDir, 'faiss.index'), 'stale-legacy-bytes');
+
+    const versionDir = path.join(modelRoot, 'index.v2');
+    await fsp.mkdir(versionDir, { recursive: true });
+    await fsp.writeFile(path.join(versionDir, 'hnsw.index'), 'active-hnsw-bytes');
+    await fsp.symlink('index.v2', path.join(modelRoot, 'index'));
+
+    const expected = path.join(await fsp.realpath(versionDir), 'hnsw.index');
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
+  });
+
+  it('resolves index.vN/faiss.index for a FAISS model and returns null when empty', async () => {
+    jest.resetModules();
+    const { resolveFaissIndexBinaryPath } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir);
+
+    const modelRoot = path.join(faissDir, 'models', REGISTERED_ID);
+    const versionDir = path.join(modelRoot, 'index.v0');
+    await fsp.mkdir(versionDir, { recursive: true });
+    await fsp.symlink('index.v0', path.join(modelRoot, 'index'));
+
+    // Empty version dir: neither faiss.index nor hnsw.index exists.
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBeNull();
+
+    await fsp.writeFile(path.join(versionDir, 'faiss.index'), 'faiss-bytes');
+    const expected = path.join(await fsp.realpath(versionDir), 'faiss.index');
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
+  });
+});

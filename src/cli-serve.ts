@@ -54,7 +54,7 @@ import { LexicalIndexCache } from './lexical-index-cache.js';
 import type { LexicalIndex } from './lexical-index.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import { resolveActiveModel } from './model-resolution.js';
-import { modelDir, resolveFaissIndexBinaryPath } from './model-storage-layout.js';
+import { resolveFaissIndexBinaryPath } from './model-storage-layout.js';
 import { listKnowledgeBases } from './kb-fs.js';
 import { logger } from './logger.js';
 
@@ -1063,8 +1063,6 @@ export function createDaemonCommandHandlers(options: DaemonCommandHandlerOptions
 }
 
 async function readCurrentDenseIndexMetadata(modelId: string): Promise<DenseIndexMetadata> {
-  const activeVersionMetadata = await readActiveVersionIndexMetadata(modelId);
-  if (activeVersionMetadata !== null) return activeVersionMetadata;
   const indexPath = await resolveFaissIndexBinaryPath(modelId);
   if (indexPath === null) return { path: null, mtimeMs: 0, size: 0 };
   try {
@@ -1075,32 +1073,6 @@ async function readCurrentDenseIndexMetadata(modelId: string): Promise<DenseInde
     if (code === 'ENOENT' || code === 'ENOTDIR') return { path: null, mtimeMs: 0, size: 0 };
     throw err;
   }
-}
-
-async function readActiveVersionIndexMetadata(modelId: string): Promise<DenseIndexMetadata | null> {
-  const symlinkPath = path.join(modelDir(modelId), 'index');
-  let resolvedDir: string;
-  try {
-    const st = await fsp.lstat(symlinkPath);
-    if (!st.isSymbolicLink()) return null;
-    resolvedDir = await fsp.realpath(symlinkPath);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw err;
-  }
-
-  for (const filename of ['faiss.index', 'hnsw.index']) {
-    const indexPath = path.join(resolvedDir, filename);
-    try {
-      const stat = await fsp.stat(indexPath);
-      return { path: indexPath, mtimeMs: stat.mtimeMs, size: stat.size };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
-    }
-  }
-  return null;
 }
 
 function sameDenseIndexMetadata(a: DenseIndexMetadata, b: DenseIndexMetadata): boolean {
