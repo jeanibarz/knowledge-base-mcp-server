@@ -105,13 +105,19 @@ not restrict CLI commands or direct filesystem writes.
 
 Per-KB write policy is an additional guardrail for over-permissioned MCP or CLI
 clients. A shelf may contain `<kb>/.kb-policy.json` with
-`{"mutations":"deny"}` to make managed mutation handlers refuse writes to that
-shelf. Missing policy files and omitted `mutations` default to `allow`; invalid
-policy JSON fails closed for writes until fixed or removed. The managed
-surfaces also refuse to modify or delete `.kb-policy.json` itself, so operators
-change that file directly on disk. This is not protection from a local
-filesystem attacker: anyone who can edit files under `$KNOWLEDGE_BASES_ROOT_DIR`
-can edit or remove the policy file outside the server.
+`{"mutations":"allow"|"deny"|"append-only"}`, an optional human-readable
+`"reason"` string (surfaced in denial errors and discovery outputs), and
+optional per-surface overrides (`"surfaces": {"mcp"?: ..., "cli"?: ...}`).
+In `"append-only"` mode, creating new notes and appending are permitted while
+in-place rewrites and deletes are denied. Missing policy files and omitted
+`mutations` default to `allow`; invalid policy JSON or unknown keys fail closed
+for writes until fixed or removed. CLI write commands check the policy up front
+(before similarity preflight, command capture, URL fetch, or LLM generation) and
+re-check atomically at write time. The managed surfaces also refuse to modify or
+delete `.kb-policy.json` itself, so operators change that file directly on disk.
+This is not protection from a local filesystem attacker: anyone who can edit
+files under `$KNOWLEDGE_BASES_ROOT_DIR` can edit or remove the policy file
+outside the server.
 
 `KB_INGEST_ENABLED=false` remains the stronger MCP-wide switch: it prevents the
 ingest tools from being registered regardless of any per-KB `allow` policy.

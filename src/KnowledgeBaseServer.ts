@@ -136,6 +136,10 @@ import {
   type AddDocumentArgs,
   type DeleteDocumentArgs,
 } from './mcp-document-mutations.js';
+import {
+  readKbWritePolicySummary,
+  resolveEffectiveMutationPolicy,
+} from './kb-write-policy.js';
 import { withWriteLock } from './write-lock.js';
 import { logger, closeLogFile } from './logger.js';
 import { toError } from './error-utils.js';
@@ -797,13 +801,28 @@ export class KnowledgeBaseServer {
       for (const document of documents) {
         counts.set(document.kbName, (counts.get(document.kbName) ?? 0) + 1);
       }
+      const items = await Promise.all(
+        knowledgeBases.map(async (name) => {
+          const policy = await readKbWritePolicySummary(
+            path.join(KNOWLEDGE_BASES_ROOT_DIR, name),
+          );
+          const writePolicy = policy.present
+            ? {
+                mutations: policy.mutations,
+                ...(policy.reason !== undefined ? { reason: policy.reason } : {}),
+                ...(policy.surfaces !== undefined ? { surfaces: policy.surfaces } : {}),
+              }
+            : undefined;
+          return {
+            name,
+            document_count: counts.get(name) ?? 0,
+            ...(writePolicy !== undefined ? { write_policy: writePolicy } : {}),
+          };
+        }),
+      );
       const content: TextContent = {
         type: 'text',
-        text: JSON.stringify(
-          knowledgeBases.map((name) => ({ name, document_count: counts.get(name) ?? 0 })),
-          null,
-          2,
-        ),
+        text: JSON.stringify(items, null, 2),
       };
       return { content: [content] };
     } catch (error: unknown) {
@@ -1166,6 +1185,22 @@ export class KnowledgeBaseServer {
           Number.POSITIVE_INFINITY,
         );
         const decision = decideWhere(results, confidenceThreshold);
+        if (decision !== null) {
+          const policy = await readKbWritePolicySummary(
+            path.join(KNOWLEDGE_BASES_ROOT_DIR, decision.recommendedKb),
+          );
+          const effectiveMcp =
+            policy.mutations === 'invalid'
+              ? 'invalid'
+              : resolveEffectiveMutationPolicy(policy, 'mcp');
+          if (effectiveMcp !== 'allow') {
+            decision.writePolicy = {
+              mutations: effectiveMcp,
+              ...(policy.reason !== undefined ? { reason: policy.reason } : {}),
+              ...(policy.surfaces !== undefined ? { surfaces: policy.surfaces } : {}),
+            };
+          }
+        }
         const payload = buildRecommendKbPayload(decision);
         return {
           content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],

@@ -3,6 +3,8 @@ import * as path from 'path';
 import { FaissIndexManager } from './FaissIndexManager.js';
 import { resolveActiveModel } from './model-resolution.js';
 import { createFileAtomically } from './file-mutation.js';
+import { assertKbWritePolicyAllowsShelf } from './kb-write-policy.js';
+import { KBError } from './errors.js';
 import {
   auditEnabled,
   recordMutation,
@@ -211,6 +213,33 @@ export async function runAsk(rest: string[], deps: RunAskDeps = defaultRunAskDep
   if (args.question === null || args.question.trim() === '') {
     const failure = classifyKbAskError(new Error('missing <question> (or use --stdin)'), 'argument');
     return reportAskFailure(args.format, failure);
+  }
+
+  // Fail fast on KB write policy before retrieval / LLM generation when
+  // --save-transcript is requested. Re-checked atomically at write time.
+  if (args.saveTranscript) {
+    let kbDir: string | null = null;
+    try {
+      kbDir = await resolveKnowledgeBaseDir(deps.knowledgeBasesRootDir, args.kb!);
+    } catch (err) {
+      // Allow tests with mocked createTranscriptNote (or non-existent KB root)
+      // to proceed to the transcript step; only policy errors short-circuit here.
+      if (err instanceof KBError && err.code !== 'KB_NOT_FOUND') {
+        const failure = classifyKbAskError(err, 'transcript');
+        return reportAskFailure(args.format, failure);
+      }
+    }
+    if (kbDir !== null) {
+      try {
+        await assertKbWritePolicyAllowsShelf(kbDir, {
+          surface: 'cli',
+          operation: 'create',
+        });
+      } catch (err) {
+        const failure = classifyKbAskError(err, 'transcript');
+        return reportAskFailure(args.format, failure);
+      }
+    }
   }
 
   let result: AskKnowledgeResult;
@@ -581,7 +610,11 @@ export async function createAskTranscriptNote(
   const documentPath = await resolveKbPath(rootDir, kbName, relativePath, { mustExist: false });
   const kbDir = await resolveKnowledgeBaseDir(rootDir, kbName);
   try {
-    await createFileAtomically(documentPath, content, { kbDir });
+    await createFileAtomically(documentPath, content, {
+      kbDir,
+      surface: 'cli',
+      operation: 'create',
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(`refusing to overwrite existing transcript: ${relativePath}`);

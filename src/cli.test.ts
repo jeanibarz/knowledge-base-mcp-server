@@ -2282,6 +2282,46 @@ describe('kb list --describe (#140)', () => {
     }
   });
 
+  it('--describe surfaces non-default .kb-policy.json in text and JSON outputs', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-cli-list-policy-'));
+    try {
+      const locked = path.join(tempDir, 'locked');
+      const open = path.join(tempDir, 'open');
+      await fsp.mkdir(locked);
+      await fsp.mkdir(open);
+      await fsp.writeFile(path.join(locked, 'README.md'), '# Locked shelf\n');
+      await fsp.writeFile(
+        path.join(locked, '.kb-policy.json'),
+        JSON.stringify({ mutations: 'deny', reason: 'cron managed' }),
+        'utf-8',
+      );
+
+      const env = {
+        KNOWLEDGE_BASES_ROOT_DIR: tempDir,
+        FAISS_INDEX_PATH: path.join(tempDir, '.faiss'),
+      };
+      const textRes = runCli(['list', '--describe'], env);
+      expect(textRes.code).toBe(0);
+      expect(textRes.stdout).toContain('Locked shelf [read-only] (cron managed)');
+
+      const jsonRes = runCli(['list', '--describe', '--format=json'], env);
+      expect(jsonRes.code).toBe(0);
+      const items = JSON.parse(jsonRes.stdout) as Array<Record<string, unknown>>;
+      const byName = new Map(items.map((item) => [item.name as string, item]));
+      expect(byName.get('locked')).toEqual({
+        name: 'locked',
+        description: 'Locked shelf',
+        write_policy: { mutations: 'deny', reason: 'cron managed' },
+      });
+      expect(byName.get('open')).toEqual({
+        name: 'open',
+        description: '',
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects unknown options with exit code 2', () => {
     const r = runCli(['list', '--bogus'], {
       KNOWLEDGE_BASES_ROOT_DIR: '/tmp',

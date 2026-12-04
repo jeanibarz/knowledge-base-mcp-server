@@ -189,8 +189,12 @@ describe('runImportUrl', () => {
     }
   });
 
-  it('rejects new notes when the target KB policy denies mutations', async () => {
-    const h = await makeHarness(fixedFetcher(snapshotOf('<title>Denied</title><p>x</p>', 'text/html')));
+  it('rejects new notes before fetching when the target KB policy denies mutations', async () => {
+    let fetched = false;
+    const h = await makeHarness(async () => {
+      fetched = true;
+      return snapshotOf('<title>Denied</title><p>x</p>', 'text/html');
+    });
     try {
       await fsp.writeFile(
         path.join(h.rootDir, 'research', KB_WRITE_POLICY_FILENAME),
@@ -200,6 +204,7 @@ describe('runImportUrl', () => {
 
       const code = await runImportUrl(['--kb=research', 'https://example.com/denied'], h.deps);
       expect(code).toBe(1);
+      expect(fetched).toBe(false);
       expect(h.stderr()).toMatch(/KB write policy denies mutations/);
       await expect(fsp.stat(path.join(h.rootDir, 'research', 'denied.md')))
         .rejects.toMatchObject({ code: 'ENOENT' });

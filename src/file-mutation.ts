@@ -3,7 +3,11 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as properLockfile from 'proper-lockfile';
 import { writeFileAtomicDurable } from './file-utils.js';
-import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
+import {
+  assertKbWritePolicyAllowsMutation,
+  type KbMutationOperation,
+  type KbMutationSurface,
+} from './kb-write-policy.js';
 
 interface AtomicWriteHooks {
   rename?: (oldPath: string, newPath: string) => Promise<void>;
@@ -11,6 +15,8 @@ interface AtomicWriteHooks {
 
 interface FileMutationOptions {
   kbDir: string;
+  surface?: KbMutationSurface;
+  operation?: KbMutationOperation;
 }
 
 const FILE_MUTATION_LOCK_OPTS: Omit<properLockfile.LockOptions, 'lockfilePath'> = {
@@ -23,7 +29,10 @@ export async function appendFileAtomically(
   content: string,
   options: FileMutationOptions,
 ): Promise<void> {
-  await rewriteFileAtomically(targetPath, (original) => `${original}${content}`, options);
+  await rewriteFileAtomically(targetPath, (original) => `${original}${content}`, {
+    ...options,
+    operation: options.operation ?? 'append',
+  });
 }
 
 export async function rewriteFileAtomically(
@@ -31,11 +40,15 @@ export async function rewriteFileAtomically(
   rewrite: (original: string) => string | Promise<string>,
   options: FileMutationOptions,
 ): Promise<void> {
-  await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath);
+  const policyContext = {
+    surface: options.surface,
+    operation: options.operation ?? 'rewrite',
+  };
+  await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath, policyContext);
   await withFileMutationLock(targetPath, async () => {
     // Re-check after acquiring the file lock so a policy changed while this
     // operation was waiting cannot be bypassed by the initial preflight.
-    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath);
+    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath, policyContext);
     const stat = await fsp.stat(targetPath);
     if (!stat.isFile()) {
       throw new Error(`append target is not a file: ${JSON.stringify(path.basename(targetPath))}`);
@@ -45,7 +58,7 @@ export async function rewriteFileAtomically(
     const nextContent = await rewrite(original);
     // Re-check after content generation and immediately before publishing so
     // a policy change during an expensive rewrite cannot be bypassed.
-    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath);
+    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath, policyContext);
     await atomicWriteFile(targetPath, nextContent, stat.mode);
   });
 }
@@ -62,7 +75,11 @@ export async function createFileAtomically(
   data: string,
   options: FileMutationOptions,
 ): Promise<void> {
-  await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath);
+  const policyContext = {
+    surface: options.surface,
+    operation: options.operation ?? 'create',
+  };
+  await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath, policyContext);
   try {
     await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   } catch (error: unknown) {
@@ -87,7 +104,7 @@ export async function createFileAtomically(
     // Re-check immediately before publishing the complete note. A policy can
     // be edited directly while extraction or LLM work is still in progress;
     // in that case discard the staged file instead of linking it into the KB.
-    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath);
+    await assertKbWritePolicyAllowsMutation(options.kbDir, targetPath, policyContext);
     // A hard link gives the create operation no-overwrite semantics while
     // making the complete file visible in one filesystem operation.
     await fsp.link(tempPath, targetPath);

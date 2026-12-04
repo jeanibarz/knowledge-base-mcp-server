@@ -342,6 +342,38 @@ describe('KnowledgeBaseServer handlers', () => {
     // needed to prove the { name, document_count } object shape.
   });
 
+  it('handleListKnowledgeBases with include_counts=true surfaces write_policy when .kb-policy.json is present', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-server-counts-policy-'));
+    await fsp.mkdir(path.join(tempDir, 'locked'));
+    await fsp.writeFile(
+      path.join(tempDir, 'locked', '.kb-policy.json'),
+      JSON.stringify({ mutations: 'deny', reason: 'managed externally' }),
+      'utf-8',
+    );
+    await fsp.mkdir(path.join(tempDir, 'open'));
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = tempDir;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    const server = await freshServer();
+    const result = await server['handleListKnowledgeBases']({ include_counts: true });
+
+    expect(result.isError).toBeUndefined();
+    const parsed = JSON.parse(result.content[0].text) as Array<Record<string, unknown>>;
+    const byName = new Map(parsed.map((entry) => [entry.name as string, entry]));
+    expect(byName.get('locked')).toEqual({
+      name: 'locked',
+      document_count: 0,
+      write_policy: { mutations: 'deny', reason: 'managed externally' },
+    });
+    expect(byName.get('open')).toEqual({
+      name: 'open',
+      document_count: 0,
+    });
+  });
+
   // --- handleListModels (RFC 013 M3 §4.5) ----------------------------------
 
   it('handleListModels returns registered models with active marker', async () => {
@@ -2442,6 +2474,34 @@ describe('KnowledgeBaseServer handlers', () => {
     // The CLI-only copy-paste is never on the MCP wire.
     expect(result.content[0].text).not.toContain('suggested_invocation');
     expect(result.content[0].text).not.toContain('kb remember');
+  });
+
+  it('handleRecommendKnowledgeBase attaches write_policy when the recommended shelf denies MCP writes', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-server-recommend-policy-'));
+    await fsp.mkdir(path.join(tempDir, 'locked'), { recursive: true });
+    await fsp.writeFile(
+      path.join(tempDir, 'locked', '.kb-policy.json'),
+      JSON.stringify({ mutations: 'allow', surfaces: { mcp: 'deny' }, reason: 'CLI-only shelf' }),
+      'utf-8',
+    );
+    await setRetrieveEnv();
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = tempDir;
+    similaritySearchMock.mockResolvedValue([
+      { pageContent: 'a', metadata: { knowledgeBase: 'locked', relativePath: 'locked/a.md' }, score: 0.30 },
+    ]);
+
+    const server = await freshServer();
+    const result = await server['handleRecommendKnowledgeBase']({ topic: 'locked topic' });
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+      schema_version: 'kb.recommend.v1',
+      recommended_kb: 'locked',
+      write_policy: {
+        mutations: 'deny',
+        reason: 'CLI-only shelf',
+        surfaces: { mcp: 'deny' },
+      },
+    });
   });
 
   it('handleRecommendKnowledgeBase withholds the existing_target (confident=false) when the closest file is above the threshold', async () => {

@@ -287,7 +287,17 @@ export async function handleAddDocument(
           knowledgeBasesRootDir,
           args.knowledge_base_name,
         );
-        await assertKbWritePolicyAllowsMutation(kbDir, documentPath);
+        let documentExists = false;
+        try {
+          await fsp.access(documentPath);
+          documentExists = true;
+        } catch (accessErr: unknown) {
+          if (!isMissingPathError(accessErr)) throw accessErr;
+        }
+        await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+          surface: 'mcp',
+          operation: documentExists ? 'rewrite' : 'create',
+        });
         const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
         const snapshot = await snapshotDocumentForRollback(documentPath);
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
@@ -396,7 +406,10 @@ export async function handleDeleteDocument(
         if (auditing) {
           beforeHash = await sha256OfFileOrNull(documentPath);
         }
-        await assertKbWritePolicyAllowsMutation(kbDir, documentPath);
+        await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+          surface: 'mcp',
+          operation: 'delete',
+        });
         const relativePath = path.relative(kbDir, documentPath);
         sidecarPath = path.join(
           kbDir,

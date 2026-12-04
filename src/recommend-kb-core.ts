@@ -15,17 +15,25 @@
 // existing importers keep working.
 
 import type { ScoredDocument } from './formatter.js';
+import type { KbMutationPolicy, KbMutationSurface } from './kb-write-policy.js';
 
 /** The confidence cutoff shared by `kb where` and `recommend_knowledge_base`. */
 export const DEFAULT_CONFIDENCE_THRESHOLD = 1.0;
 /** The default top-K considered when grouping cross-KB hits. */
 export const DEFAULT_K = 20;
 
+export interface WhereWritePolicy {
+  mutations: KbMutationPolicy | 'invalid';
+  reason?: string;
+  surfaces?: Partial<Record<KbMutationSurface, KbMutationPolicy>>;
+}
+
 export interface WhereDecision {
   recommendedKb: string;
   existingTarget: string | null;
   confidence: number;
   suggestedInvocation: string;
+  writePolicy?: WhereWritePolicy;
 }
 
 /**
@@ -114,6 +122,7 @@ export function toWhereJsonShape(d: WhereDecision): Record<string, unknown> {
     existing_target: d.existingTarget,
     confidence: d.confidence,
     suggested_invocation: d.suggestedInvocation,
+    ...(d.writePolicy !== undefined ? { write_policy: d.writePolicy } : {}),
   };
 }
 
@@ -137,6 +146,7 @@ export interface RecommendKbPayload {
   existing_target: string | null;
   confidence: number | null;
   confident: boolean;
+  write_policy?: WhereWritePolicy;
 }
 
 /**
@@ -161,5 +171,6 @@ export function buildRecommendKbPayload(decision: WhereDecision | null): Recomme
     existing_target: decision.existingTarget,
     confidence: decision.confidence,
     confident: decision.existingTarget !== null,
+    ...(decision.writePolicy !== undefined ? { write_policy: decision.writePolicy } : {}),
   };
 }

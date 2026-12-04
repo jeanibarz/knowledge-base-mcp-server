@@ -24,19 +24,20 @@ function runCli(args: string[], env: Record<string, string>): {
 }
 
 describe('kb capture write policy', () => {
-  it('runs the command but refuses to append when shelf mutations are denied', async () => {
+  it('refuses to append and skips running the command when shelf mutations are denied', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-cli-capture-policy-deny-'));
     try {
       const rootDir = path.join(tempDir, 'kbs');
       const faissDir = path.join(tempDir, '.faiss');
       const kbDir = path.join(rootDir, 'project');
       const notePath = path.join(kbDir, 'snapshots.md');
+      const markerPath = path.join(tempDir, 'side-effect.txt');
       await fsp.mkdir(kbDir, { recursive: true });
       await fsp.writeFile(notePath, '# Snapshots\n', 'utf-8');
       await fsp.writeFile(path.join(kbDir, '.kb-policy.json'), '{"mutations":"deny"}\n', 'utf-8');
 
       const r = runCli(
-        ['capture', '--kb=project', '--append=snapshots.md', '--', 'printf', 'captured'],
+        ['capture', '--kb=project', '--append=snapshots.md', '--', 'sh', '-c', `touch "${markerPath}" && printf captured`],
         { KNOWLEDGE_BASES_ROOT_DIR: rootDir, FAISS_INDEX_PATH: faissDir },
       );
 
@@ -44,6 +45,7 @@ describe('kb capture write policy', () => {
       expect(r.stdout).toBe('');
       expect(r.stderr).toContain('KB write policy denies mutations');
       await expect(fsp.readFile(notePath, 'utf-8')).resolves.toBe('# Snapshots\n');
+      await expect(fsp.stat(markerPath)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }

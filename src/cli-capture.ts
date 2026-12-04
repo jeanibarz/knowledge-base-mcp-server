@@ -107,10 +107,22 @@ export async function runCapture(rest: string[]): Promise<number> {
     return 2;
   }
 
-  // Reject traversal/absolute --append paths before spawning the command —
-  // an obviously bogus target shouldn't have side effects.
+  // Reject traversal/absolute --append paths and denied write policies before
+  // spawning the command — an obviously bogus or read-only target shouldn't
+  // trigger command side effects.
   try {
     assertNoTraversal(parsed.append!);
+    const kbDir = await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, parsed.kb!);
+    const documentPath = await resolveKbPath(
+      KNOWLEDGE_BASES_ROOT_DIR,
+      parsed.kb!,
+      parsed.append!,
+      { mustExist: false },
+    );
+    await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+      surface: 'cli',
+      operation: 'append',
+    });
   } catch (err) {
     process.stderr.write(`kb capture: ${(err as Error).message}\n`);
     return 1;
@@ -408,12 +420,19 @@ async function appendToNote(kbName: string, relativePath: string, content: strin
   assertNoTraversal(relativePath);
   const documentPath = await resolveKbPath(KNOWLEDGE_BASES_ROOT_DIR, kbName, relativePath, { mustExist: false });
   const kbDir = await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, kbName);
-  await assertKbWritePolicyAllowsMutation(kbDir, documentPath);
+  await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+    surface: 'cli',
+    operation: 'append',
+  });
   const stat = await fsp.stat(documentPath);
   if (!stat.isFile()) {
     throw new Error(`append target is not a file: ${JSON.stringify(relativePath)}`);
   }
-  await appendFileAtomically(documentPath, content, { kbDir });
+  await appendFileAtomically(documentPath, content, {
+    kbDir,
+    surface: 'cli',
+    operation: 'append',
+  });
   return path.relative(kbDir, documentPath).split(path.sep).join('/');
 }
 
