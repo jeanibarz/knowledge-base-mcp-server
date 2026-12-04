@@ -25,14 +25,11 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { logger } from '../logger.js';
 import {
   BaseHttpHost,
-  type BaseHttpHostOptions,
   respond,
 } from './base-http-host.js';
 
 const SSE_ENDPOINT = '/sse';
 const MESSAGES_ENDPOINT = '/messages';
-
-export type SseHostOptions = BaseHttpHostOptions;
 
 export class SseHost extends BaseHttpHost<SSEServerTransport> {
   protected get logPrefix(): string {

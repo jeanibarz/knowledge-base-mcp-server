@@ -9,16 +9,10 @@
 // `import type` (and the type-only half of a mixed import, e.g.
 // `import { foo, type Bar } from './x.js'`, which still contributes a
 // value edge for `foo`) is erased by the TypeScript compiler and never
-// participates in a runtime load, so a cycle built only from type-only
-// edges is harmless and is deliberately NOT flagged here (it can still
-// show up in a `madge --circular` scan, which does not distinguish
-// `import type`; that's expected and tracked separately from this guard).
-// Likewise, a dynamic `await import(...)` call deliberately defers the
-// load past module-init time (see `cli-bug-report.ts`'s lazy load of
-// `cli-doctor.ts`, which exists specifically to avoid a static cycle) and
-// is intentionally excluded from the static edge graph below — flagging
-// it would re-introduce the exact coupling the lazy load was written to
-// avoid.
+// participates in a runtime load. The runtime-edge check keeps that
+// distinction explicit, while the issue #1354 full-graph check below
+// additionally enforces zero cycles across all static, type-only, and
+// dynamic `import(...)` edges combined.
 //
 // Definitions used by the scan mirror `non-cli-import-boundary.test.ts`:
 //   * "production module" — any `.ts` file under `src/` that is not a
@@ -82,6 +76,7 @@ function stripComments(source: string): string {
 const FROM_STATEMENT = /(?:import|export)\s+([^;]*?)\bfrom\s*['"]([^'"]+)['"]/gs;
 // Bare side-effect import: `import './foo.js';`.
 const BARE_IMPORT = /\bimport\s*['"]([^'"]+)['"]/g;
+const DYNAMIC_IMPORT = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const REQUIRE_CALL = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 /**
@@ -119,6 +114,30 @@ function runtimeImportSpecifiers(source: string): string[] {
   return found;
 }
 
+/** Every module specifier reached by any static, type-only, or dynamic edge. */
+function allImportSpecifiers(source: string): string[] {
+  const found: string[] = [];
+  const clean = stripComments(source);
+  for (const match of clean.matchAll(FROM_STATEMENT)) found.push(match[2]);
+  for (const match of clean.matchAll(BARE_IMPORT)) found.push(match[1]);
+  for (const match of clean.matchAll(DYNAMIC_IMPORT)) found.push(match[1]);
+  for (const match of clean.matchAll(REQUIRE_CALL)) found.push(match[1]);
+  return found;
+}
+
+/** Collect every `.ts` file under `dir` (production, tests, and fixtures). */
+function collectAllTsFiles(dir: string, acc: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectAllTsFiles(full, acc);
+    } else if (entry.name.endsWith('.ts')) {
+      acc.push(full);
+    }
+  }
+  return acc;
+}
+
 /** Resolve a relative specifier to an on-disk production `.ts` file, if any. */
 function resolveSpecifier(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null; // package import, out of scope
@@ -127,13 +146,16 @@ function resolveSpecifier(fromFile: string, specifier: string): string | null {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Build the directed runtime-edge graph and run DFS cycle detection. */
-function findRuntimeImportCycles(files: readonly string[]): string[][] {
+/** Build a directed import graph with `extractEdges` and run DFS cycle detection. */
+function findImportCycles(
+  files: readonly string[],
+  extractEdges: (source: string) => string[],
+): string[][] {
   const graph = new Map<string, Set<string>>();
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf-8');
     const edges = new Set<string>();
-    for (const specifier of runtimeImportSpecifiers(source)) {
+    for (const specifier of extractEdges(source)) {
       const resolved = resolveSpecifier(file, specifier);
       if (resolved && resolved !== file) edges.add(resolved);
     }
@@ -168,6 +190,10 @@ function findRuntimeImportCycles(files: readonly string[]): string[][] {
   return cycles;
 }
 
+function findRuntimeImportCycles(files: readonly string[]): string[][] {
+  return findImportCycles(files, runtimeImportSpecifiers);
+}
+
 describe('issue #1006 runtime import-cycle guard: detector', () => {
   it('treats import type and fully-typed named clauses as contributing no edge', () => {
     expect(isClauseTypeOnly('type { Foo, Bar }')).toBe(true);
@@ -190,6 +216,25 @@ describe('issue #1006 runtime import-cycle guard: detector', () => {
       ["./errors.js", './baz.js', './side-effect.js'].sort(),
     );
   });
+
+  it('extracts static, type-only, and dynamic import() edges in allImportSpecifiers', () => {
+    const source = [
+      "import { KBError, type KBErrorCode } from './errors.js';",
+      "import type { Foo } from './foo-types.js';",
+      "export type { Bar } from './bar-types.js';",
+      "export { Baz } from './baz.js';",
+      "import './side-effect.js';",
+      "const mod = await import('./lazy.js');",
+    ].join('\n');
+    expect(allImportSpecifiers(source).sort()).toEqual([
+      './bar-types.js',
+      './baz.js',
+      './errors.js',
+      './foo-types.js',
+      './lazy.js',
+      './side-effect.js',
+    ]);
+  });
 });
 
 describe('issue #1006: production modules do not form a runtime import cycle', () => {
@@ -208,5 +253,24 @@ describe('issue #1006: production modules do not form a runtime import cycle', (
     // Extract the shared type/class into a `*-types.ts` leaf module
     // instead of adding an exception — see the module doc comment above.
     expect(described).toEqual([]);
+  });
+
+  it('has zero cycles across all static, type-only, and dynamic imports (issue #1354)', () => {
+    const cycles = findImportCycles(productionFiles, allImportSpecifiers);
+    const described = cycles.map((cycle) =>
+      cycle.map((f) => path.relative(SRC_DIR, f)).join(' -> '),
+    );
+    expect(described).toEqual([]);
+  });
+
+  it('contains zero raw NUL (0x00) bytes across src/**/*.ts (issue #1354)', () => {
+    const offending: string[] = [];
+    for (const file of collectAllTsFiles(SRC_DIR)) {
+      const offset = fs.readFileSync(file).indexOf(0);
+      if (offset !== -1) {
+        offending.push(`${path.relative(SRC_DIR, file)}@${offset}`);
+      }
+    }
+    expect(offending).toEqual([]);
   });
 });

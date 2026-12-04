@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from 'crypto';
 import { isCanonicalLoggingEnabled, logger } from './logger.js';
-import { KBError, ActiveModelResolutionError, type KBErrorCode } from './errors.js';
+import {
+  ActiveModelResolutionError,
+  KB_ERROR_CODES,
+  KBError,
+  WriteLockContentionError,
+  type KBErrorCode,
+} from './errors.js';
 import type { QueryCacheOutcome, QueryCacheTelemetry } from './query-cache.js';
 import { readKBSlowQueryMs } from './config/logging.js';
 import type { DenseDegradationReason } from './search-types.js';
@@ -328,13 +334,16 @@ export function classifyCanonicalError(error: unknown): CanonicalError {
   if (error instanceof ActiveModelResolutionError) {
     return { code: 'ACTIVE_MODEL_UNRESOLVED', category: 'configuration' };
   }
+  if (error instanceof WriteLockContentionError) {
+    return { code: error.code, category: 'lock' };
+  }
   if (error instanceof KBError) {
     return { code: error.code, category: categoryForKBError(error.code) };
   }
   const code = typeof (error as { code?: unknown } | undefined)?.code === 'string'
     ? String((error as { code: string }).code)
     : 'INTERNAL';
-  return { code, category: 'unknown' };
+  return { code, category: categoryForCode(code) };
 }
 
 export function canonicalErrorFromToolResult(result: {
@@ -357,6 +366,8 @@ export function canonicalErrorFromToolResult(result: {
 }
 
 function categoryForCode(code: string): CanonicalErrorCategory {
+  if (code === 'ACTIVE_MODEL_UNRESOLVED') return 'configuration';
+  if (code === 'REFRESH_LOCK_BUSY') return 'lock';
   return isKBErrorCode(code) ? categoryForKBError(code) : 'unknown';
 }
 
@@ -397,25 +408,10 @@ function categoryForKBError(code: KBErrorCode): CanonicalErrorCategory {
   }
 }
 
+const KB_ERROR_CODE_SET: ReadonlySet<string> = new Set(KB_ERROR_CODES);
+
 function isKBErrorCode(code: string): code is KBErrorCode {
-  return [
-    'INDEX_NOT_INITIALIZED',
-    'PROVIDER_UNAVAILABLE',
-    'PROVIDER_TIMEOUT',
-    'PROVIDER_AUTH',
-    'KB_NOT_FOUND',
-    'PERMISSION_DENIED',
-    'CORRUPT_INDEX',
-    'VALIDATION',
-    'INTERNAL',
-    'PREFACE_LLM_FAILURE',
-    'PREFACE_SIDECAR_CORRUPT',
-    'REINDEX_LOCK_HELD',
-    'REINDEX_BUDGET_EXCEEDED',
-    'INSUFFICIENT_DISK_SPACE',
-    'INDEX_CONFIG_MISMATCH',
-    'INDEX_POINTER_MISSING',
-  ].includes(code);
+  return KB_ERROR_CODE_SET.has(code);
 }
 
 function normalizeErrorCategory(raw: string): CanonicalErrorCategory {

@@ -29,6 +29,7 @@ import * as path from 'path';
 import { minimatch } from 'minimatch';
 import type { Document } from '@langchain/core/documents';
 import { handleFsOperationError } from './error-utils.js';
+import { writeFileAtomicDurable } from './file-utils.js';
 import { logger } from './logger.js';
 import type { SimilaritySearchFilters } from './search-filters.js';
 
@@ -316,7 +317,6 @@ export async function writeMetadataSidecar(opts: {
     total_chunks: rows.length,
   };
 
-  const tmpPath = `${sidecarPath}.${process.pid}.${process.hrtime.bigint()}.tmp`;
   const lines: string[] = [JSON.stringify(header)];
   for (const row of rows) {
     lines.push(JSON.stringify(row));
@@ -325,14 +325,8 @@ export async function writeMetadataSidecar(opts: {
 
   try {
     await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
-    await fsp.writeFile(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
-    await fsp.rename(tmpPath, sidecarPath);
+    await writeFileAtomicDurable(sidecarPath, payload, { mode: 0o600 });
   } catch (err) {
-    try {
-      await fsp.unlink(tmpPath);
-    } catch {
-      // best-effort cleanup; original error is what matters
-    }
     handleFsOperationError('write metadata sidecar to', sidecarPath, err);
   }
 }

@@ -4,7 +4,7 @@ import type {
   ChatCompletionOptions,
   ChatCompletionResult,
   LlmChatMessage,
-} from './llm-client.js';
+} from './llm-types.js';
 
 export const FAKE_LLM_ENDPOINT = 'mock://kb-llm-fake/v1/chat/completions';
 const FAKE_LLM_MODEL = 'kb-fake-llm';

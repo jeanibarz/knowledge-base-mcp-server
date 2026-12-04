@@ -15,6 +15,7 @@ import type { LookupAddress, LookupOptions } from 'node:dns';
 import type { AgentOptions as HttpAgentOptions } from 'node:http';
 import type { AgentOptions as HttpsAgentOptions } from 'node:https';
 import * as yaml from 'js-yaml';
+import { slugifyTitle } from './slug.js';
 
 /** Raised for any URL-snapshot failure the operator should see verbatim. */
 export class UrlSnapshotError extends Error {
@@ -337,14 +338,7 @@ export function deriveTitleFromUrl(rawUrl: string): string {
 
 /** Lowercased, dash-joined, length-capped filename slug. */
 export function slugifyForFilename(text: string): string {
-  const slug = text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')  // NOSONAR typescript:S8786 — dash trim
-    .replace(/-{2,}/g, '-');
-  return slug.length > 0 ? slug.slice(0, 80).replace(/-+$/, '') : 'snapshot';  // NOSONAR typescript:S8786 — dash trim
+  return slugifyTitle(text, { fallback: 'snapshot', maxLength: 80, hashFallback: false });
 }
 
 // ----- snapshot note builder -----------------------------------------------

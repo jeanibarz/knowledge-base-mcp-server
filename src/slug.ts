@@ -3,6 +3,8 @@ import { createHash } from 'crypto';
 export interface SlugifyTitleOptions {
   fallback?: string;
   maxLength?: number;
+  /** When false, return bare `fallback` instead of `${fallback}-<8-hex>` on empty slugs. Default: true. */
+  hashFallback?: boolean;
 }
 
 /** Short, stable fingerprint so empty Latin slugs still differ by title. */
@@ -24,6 +26,7 @@ function shortTitleHash(title: string): string {
 export function slugifyTitle(title: string, options: SlugifyTitleOptions = {}): string {
   const maxLength = options.maxLength ?? 80;
   const fallback = options.fallback ?? 'note';
+  const hashFallback = options.hashFallback ?? true;
   const slug = title
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -34,5 +37,5 @@ export function slugifyTitle(title: string, options: SlugifyTitleOptions = {}): 
   if (slug.length > 0) {
     return slug.slice(0, maxLength).replace(/-+$/g, '');  // NOSONAR typescript:S8786 — trim on bounded slug
   }
-  return `${fallback}-${shortTitleHash(title)}`;
+  return hashFallback ? `${fallback}-${shortTitleHash(title)}` : fallback;
 }

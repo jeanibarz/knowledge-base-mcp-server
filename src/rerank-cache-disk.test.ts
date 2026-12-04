@@ -100,13 +100,19 @@ describe('DiskTieredRerankScoreCache (#646)', () => {
     const readdirSpy = jest.spyOn(fs, 'readdirSync');
     try {
       const cache = new DiskTieredRerankScoreCache({ indexPath, enabled: true });
-      const scansAfterConstruction = readdirSpy.mock.calls.length;
+      // Construction is lazy — no eager directory scan at import/init time (#1354).
+      expect(readdirSpy.mock.calls.length).toBe(0);
+
+      // The first write performs the single lazy disk-size initialization scan.
+      cache.set(MODEL, 'query-init', 'candidate-init', 0.5);
+      const scansAfterFirstWrite = readdirSpy.mock.calls.length;
+      expect(scansAfterFirstWrite).toBeGreaterThan(0);
 
       for (let index = 0; index < 40; index += 1) {
         cache.set(MODEL, `query-${index}`, `candidate-${index}`, index / 100);
       }
 
-      expect(readdirSpy.mock.calls.length).toBe(scansAfterConstruction);
+      expect(readdirSpy.mock.calls.length).toBe(scansAfterFirstWrite);
     } finally {
       readdirSpy.mockRestore();
       fs.rmSync(indexPath, { recursive: true, force: true });

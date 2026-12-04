@@ -3,8 +3,18 @@ import type { EmbeddingsInterface } from '@langchain/core/embeddings';
 import type { Document } from '@langchain/core/documents';
 import { embeddingText } from './contextual-preface.js';
 import { resolveFaissIndexType, type FaissIndexType } from './config/indexing.js';
-import type { QueryCacheLookupStatus, QueryCacheTelemetry } from './query-cache.js';
-import type { SearchIndexAdapter } from './search-index-adapter.js';
+import type {
+  EmbeddedDocumentsBatch,
+  FaissSearchTimingSink,
+  QueryEmbeddingLookup,
+  SearchIndexAdapter,
+} from './search-index-adapter.js';
+
+export type {
+  EmbeddedDocumentsBatch,
+  FaissSearchTimingSink,
+  QueryEmbeddingLookup,
+} from './search-index-adapter.js';
 
 type ScoredFaissDocument = [Document, number];
 
@@ -133,25 +143,6 @@ function getVectorSearch(store: FaissStore): FaissStoreWithVectorSearch['similar
   return typeof vectorSearch === 'function'
     ? vectorSearch as FaissStoreWithVectorSearch['similaritySearchVectorWithScore']
     : null;
-}
-
-export interface FaissSearchTimingSink {
-  embed_query_ms?: number;
-  query_cache?: QueryCacheLookupStatus | 'unavailable';
-  query_cache_telemetry?: QueryCacheTelemetry;
-  faiss_search_ms?: number;
-  query_search_ms?: number;
-}
-
-export interface QueryEmbeddingLookup {
-  embedding: number[];
-  status: QueryCacheLookupStatus;
-  telemetry: QueryCacheTelemetry;
-}
-
-export interface EmbeddedDocumentsBatch {
-  documents: readonly Document[];
-  vectors: number[][];
 }
 
 /**

@@ -654,13 +654,6 @@ function compactPreview(content: string): string {
     .trim();
 }
 
-function formatCompactScore(score: number): string {
-  if (!Number.isFinite(score)) return String(score);
-  if (Math.abs(score) >= 100) return score.toFixed(1);
-  if (Math.abs(score) >= 10) return score.toFixed(2);
-  return score.toFixed(3);
-}
-
 function formatMarkdownRelevance(doc: ScoredDocument): string {
   if (doc.rerankScore !== undefined) {
     return `**Rerank score:** ${doc.rerankScore.toFixed(2)} (higher = better)\n\n`;

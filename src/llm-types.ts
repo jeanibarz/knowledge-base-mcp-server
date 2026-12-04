@@ -1,0 +1,90 @@
+import type { LlmProviderKind } from './config/llm-provider.js';
+import type { LlmCallOperation } from './llm-taxonomy.js';
+
+export interface LlmChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface ChatCompletionStreamOptions {
+  onToken: (token: string) => void | Promise<void>;
+  onFirstToken?: () => void;
+}
+
+export interface ChatCompletionUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+export interface ChatCompletionResult {
+  content: string;
+  model: string | null;
+  raw: unknown;
+  usage?: ChatCompletionUsage;
+}
+
+export interface LlmRetryOptions {
+  /** Additional attempts after the initial request. Defaults to KB_LLM_MAX_RETRIES or 2. */
+  maxRetries?: number;
+  /** Base exponential backoff delay before jitter. */
+  baseDelayMs?: number;
+  /** Per-retry cap before jitter. */
+  maxDelayMs?: number;
+  /** Cap across all retry sleeps for one chat completion call. */
+  maxTotalDelayMs?: number;
+  /** Injectable for deterministic tests. Defaults to Math.random. */
+  random?: () => number;
+  /** Injectable for deterministic tests. Defaults to setTimeout-backed sleep. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ChatCompletionOptions {
+  endpoint: string;
+  model?: string;
+  /** Bounded observability label; null suppresses metrics for readiness probes. */
+  operation?: LlmCallOperation | null;
+  messages: LlmChatMessage[];
+  temperature?: number;
+  timeoutMs?: number;
+  stream?: ChatCompletionStreamOptions;
+  /** Retry policy for transient provider/network failures. Set to false to disable. */
+  retry?: false | LlmRetryOptions;
+  /** Optional response validator; transient validation failures consume retries. */
+  validateResponse?: (result: ChatCompletionResult) => void;
+  /**
+   * Guard invoked immediately before each provider attempt, including retries.
+   * Callers that protect prompt content can throw to abort without retrying.
+   */
+  beforeAttempt?: () => void | Promise<void>;
+  /**
+   * Bearer API key for hosted providers (e.g. OpenRouter). When omitted it is
+   * resolved from the environment via {@link resolveLlmProvider}. Sent as
+   * `Authorization: Bearer <key>` and never logged.
+   */
+  apiKey?: string;
+  /** OpenRouter `X-Title` attribution header (only sent when an apiKey is set). */
+  appTitle?: string;
+  /** OpenRouter `HTTP-Referer` attribution header (only sent when an apiKey is set). */
+  httpReferer?: string;
+}
+
+export interface LlmProbeResult {
+  endpoint: string;
+  health_url: string;
+  health_ok: boolean;
+  chat_ok: boolean;
+  detail: string;
+  /** Provider selected for the probe; optional for injected legacy test probes. */
+  provider?: LlmProviderKind | 'fake';
+  /** Configured/requested model, or the response model when no model was configured. */
+  model?: string | null;
+  /** Present when the environment contains a likely provider-configuration drift. */
+  warning?: string;
+}
+
+export interface LlmProbeOptions {
+  /** Model to use for the probe when the endpoint has a feature-specific model. */
+  model?: string;
+  healthTimeoutMs?: number;
+  chatTimeoutMs?: number;
+}

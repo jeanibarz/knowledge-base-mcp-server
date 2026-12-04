@@ -122,30 +122,6 @@ export interface ExpectedGateVerdict {
   verification?: 'verified' | 'unverified';
 }
 
-export interface RetrievalEvalCaseInput {
-  name?: string;
-  query: string;
-  kb?: string;
-  k?: number;
-  threshold?: number;
-  mode?: SearchMode;
-  retrieval_views?: string;
-  retrievalViews?: string;
-  gate?: boolean;
-  required_sources?: string[];
-  forbidden_sources?: string[];
-  relevant_sources?: Array<string | { source?: unknown; relevance?: unknown }>;
-  judgments?: Record<string, unknown> | Array<string | { source?: unknown; relevance?: unknown }>;
-  expected_metadata?: Record<string, unknown> | Array<Record<string, unknown>>;
-  expected_gate_verdict?: string | {
-    state?: unknown;
-    provenance?: unknown;
-    verification?: unknown;
-  };
-  max_duplicate_groups?: number;
-  stale_policy?: StalePolicy | { expect?: StalePolicy };
-}
-
 export interface RetrievalEvalFixture {
   gate: boolean;
   mode?: SearchMode;

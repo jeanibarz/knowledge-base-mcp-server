@@ -1,11 +1,26 @@
 import type { Document } from '@langchain/core/documents';
-import type {
-  EmbeddedDocumentsBatch,
-  FaissSearchTimingSink,
-  QueryEmbeddingLookup,
-} from './faiss-store-adapter.js';
+import type { QueryCacheLookupStatus, QueryCacheTelemetry } from './query-cache.js';
 
 export type ScoredIndexDocument = [Document, number];
+
+export interface FaissSearchTimingSink {
+  embed_query_ms?: number;
+  query_cache?: QueryCacheLookupStatus | 'unavailable';
+  query_cache_telemetry?: QueryCacheTelemetry;
+  faiss_search_ms?: number;
+  query_search_ms?: number;
+}
+
+export interface QueryEmbeddingLookup {
+  embedding: number[];
+  status: QueryCacheLookupStatus;
+  telemetry: QueryCacheTelemetry;
+}
+
+export interface EmbeddedDocumentsBatch {
+  documents: readonly Document[];
+  vectors: number[][];
+}
 
 export interface SearchIndexAdapter {
   addEmbeddedDocuments(embedded: EmbeddedDocumentsBatch): Promise<void>;

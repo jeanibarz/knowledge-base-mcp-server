@@ -807,12 +807,3 @@ function finalizeGuardBlocked(
     contextual: null,
   };
 }
-
-/** Test seams — exposed for unit tests. */
-export const _testing = {
-  isInsideGuardWindow,
-  wouldCrossLraWindow,
-  readRunState,
-  writeRunState,
-  deleteRunState,
-};

@@ -9,6 +9,7 @@ import {
   probeLlmEndpoint,
 } from './llm-client.js';
 import { llmCallMetrics } from './metrics-recording.js';
+import type { LlmChatMessage } from './llm-types.js';
 import { providerBreakerRegistry } from './provider-breaker.js';
 
 describe('llm-client', () => {
@@ -42,9 +43,10 @@ describe('llm-client', () => {
       choices: [{ message: { content: ' answer ' } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
 
+    const messages: LlmChatMessage[] = [{ role: 'user', content: 'q' }];
     const result = await callChatCompletion({
       endpoint: 'http://127.0.0.1:8080',
-      messages: [{ role: 'user', content: 'q' }],
+      messages,
     }, fetchMock as unknown as typeof fetch);
 
     expect(result.content).toBe('answer');

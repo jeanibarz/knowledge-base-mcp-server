@@ -75,7 +75,7 @@ import {
 import { llmCallMetrics, type LlmCallMetrics } from './metrics-recording.js';
 import {
   excludesLlmContext,
-  normalizeKbSensitivityPolicy,
+  hydrateSensitivityPoliciesFromSource,
   readLlmContextPolicy,
 } from './sensitivity-policy.js';
 import { withSpan } from './otel-trace.js';
@@ -1008,83 +1008,6 @@ export function redactOutboundMessages(
   return {
     messages: redacted,
     summary: combineRedactionSummaries(true, ...summaries),
-  };
-}
-
-async function hydrateSensitivityPoliciesFromSource(
-  results: SearchResultDocument[],
-): Promise<SearchResultDocument[]> {
-  const policyBySource = new Map<string, Promise<Awaited<ReturnType<typeof readLlmContextPolicy>>>>();
-
-  return Promise.all(results.map(async (result) => {
-    const metadata = result.metadata as Record<string, unknown>;
-    const source = metadata.source;
-    if (typeof source !== 'string' || source.trim().length === 0) {
-      // Without a current source file the indexed policy cannot be verified.
-      // Preserve the retrieval result, but mark it ineligible for every LLM
-      // prompt rather than treating missing provenance as public content.
-      return markLlmContextExcluded(result, metadata);
-    }
-
-    let sourcePolicyPromise = policyBySource.get(source);
-    if (sourcePolicyPromise === undefined) {
-      sourcePolicyPromise = readLlmContextPolicy(source);
-      policyBySource.set(source, sourcePolicyPromise);
-    }
-    const sourcePolicy = await sourcePolicyPromise;
-
-    if (!sourcePolicy.readable || !sourcePolicy.valid) {
-      return markLlmContextExcluded(result, metadata);
-    }
-
-    const frontmatter = metadata.frontmatter;
-    const frontmatterObject =
-      frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter)
-        ? frontmatter as Record<string, unknown>
-        : {};
-    if (sourcePolicy.policy === undefined && !Object.prototype.hasOwnProperty.call(frontmatterObject, 'kb_policy')) {
-      return result;
-    }
-    const hydratedFrontmatter = { ...frontmatterObject };
-    if (sourcePolicy.policy === undefined) {
-      delete hydratedFrontmatter.kb_policy;
-    } else {
-      hydratedFrontmatter.kb_policy = sourcePolicy.policy;
-    }
-    return {
-      ...result,
-      metadata: {
-        ...metadata,
-        frontmatter: {
-          ...hydratedFrontmatter,
-        },
-      },
-    };
-  }));
-}
-
-function markLlmContextExcluded(
-  result: SearchResultDocument,
-  metadata: Record<string, unknown>,
-): SearchResultDocument {
-  const frontmatter = metadata.frontmatter;
-  const frontmatterObject =
-    frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter)
-      ? frontmatter as Record<string, unknown>
-      : {};
-  const existingPolicy = normalizeKbSensitivityPolicy(frontmatterObject.kb_policy) ?? {};
-  return {
-    ...result,
-    metadata: {
-      ...metadata,
-      frontmatter: {
-        ...frontmatterObject,
-        kb_policy: {
-          ...existingPolicy,
-          no_llm_context: true,
-        },
-      },
-    },
   };
 }
 

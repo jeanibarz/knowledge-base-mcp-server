@@ -26,7 +26,6 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { logger } from '../logger.js';
 import {
   BaseHttpHost,
-  type BaseHttpHostOptions,
   respond,
 } from './base-http-host.js';
 
@@ -34,8 +33,6 @@ const MCP_ENDPOINT = '/mcp';
 const MAXIMUM_MESSAGE_SIZE_BYTES = 4 * 1024 * 1024;
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-export type StreamableHttpHostOptions = BaseHttpHostOptions;
 
 export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTransport> {
   protected get logPrefix(): string {

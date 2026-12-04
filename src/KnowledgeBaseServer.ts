@@ -151,6 +151,10 @@ import { BackgroundRefreshCoordinator, type RetrieveIndexStatus } from './retrie
 import { RecursiveKbWatcher } from './recursive-fs-watch.js';
 import { KBError, type KBErrorCode } from './errors.js';
 import {
+  activeModelResolutionErrorResult,
+  mcpErrorContent,
+} from './mcp-error-content.js';
+import {
   HYBRID_RRF_C,
   fuseHybridResultsWithDiagnostics,
   hybridFetchK,
@@ -275,30 +279,6 @@ function selectScopedKbNames(
     return allKbNames.filter((name) => name === knowledgeBaseName);
   }
   return [...allKbNames];
-}
-
-function mcpErrorContent(error: Error): TextContent {
-  const code = error instanceof KBError
-    ? error.code
-    : error instanceof AskExecutionError && error.failure !== undefined
-      ? error.failure.code
-    : error instanceof RerankerConfigError
-      ? error.code
-      : 'INTERNAL';
-  const failure = error instanceof AskExecutionError ? error.failure : undefined;
-  return {
-    type: 'text',
-    text: JSON.stringify({
-      error: {
-        code,
-        message: error.message,
-        ...(failure !== undefined ? {
-          category: failure.category,
-          next_action: failure.next_action,
-        } : {}),
-      },
-    }),
-  };
 }
 
 function withGateVerdict<T extends CallToolResult>(
@@ -855,10 +835,7 @@ export class KnowledgeBaseServer {
         activeModelId = await resolveActiveModel();
       } catch (err) {
         if (err instanceof ActiveModelResolutionError) {
-          return {
-            content: [{ type: 'text', text: err.message }],
-            isError: true,
-          };
+          return activeModelResolutionErrorResult(err);
         }
         throw err;
       }
@@ -931,10 +908,7 @@ export class KnowledgeBaseServer {
           activeModelId = await resolveActiveModel({ explicitOverride: args.model_name });
         } catch (err) {
           if (err instanceof ActiveModelResolutionError) {
-            return {
-              content: [{ type: 'text', text: err.message }],
-              isError: true,
-            };
+            return activeModelResolutionErrorResult(err);
           }
           throw err;
         }
@@ -1033,7 +1007,7 @@ export class KnowledgeBaseServer {
           activeModelId = await resolveActiveModel();
         } catch (err) {
           if (err instanceof ActiveModelResolutionError) {
-            return { content: [{ type: 'text', text: err.message }], isError: true };
+            return activeModelResolutionErrorResult(err);
           }
           throw err;
         }
@@ -1172,7 +1146,7 @@ export class KnowledgeBaseServer {
           activeModelId = await resolveActiveModel({ explicitOverride: args.model_name });
         } catch (err) {
           if (err instanceof ActiveModelResolutionError) {
-            return { content: [{ type: 'text', text: err.message }], isError: true };
+            return activeModelResolutionErrorResult(err);
           }
           throw err;
         }
@@ -1462,7 +1436,7 @@ export class KnowledgeBaseServer {
         };
       } catch (error: unknown) {
         if (error instanceof ActiveModelResolutionError) {
-          return { content: [{ type: 'text', text: error.message }], isError: true };
+          return activeModelResolutionErrorResult(error);
         }
         const err = toError(error);
         logger.error('Error re-indexing knowledge base:', err);
@@ -1695,10 +1669,7 @@ export class KnowledgeBaseServer {
             status: 'error',
             totalMs: Date.now() - requestStartedAt,
           });
-          return {
-            content: [{ type: 'text', text: err.message }],
-            isError: true,
-          };
+          return activeModelResolutionErrorResult(err);
         }
         throw err;
       }
@@ -2056,7 +2027,7 @@ export class KnowledgeBaseServer {
             status: 'error',
             totalMs: Date.now() - requestStartedAt,
           });
-          return { content: [{ type: 'text', text: err.message }], isError: true };
+          return activeModelResolutionErrorResult(err);
         }
         throw err;
       }

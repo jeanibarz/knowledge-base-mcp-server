@@ -48,6 +48,7 @@ import { resolveChunkSize } from './config/indexing.js';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import { resolveLlmProvider } from './config/llm-provider.js';
 import { KBError } from './errors.js';
+import { writeFileAtomicDurable } from './file-utils.js';
 import { callChatCompletion, LlmClientError } from './llm-client.js';
 import { logger } from './logger.js';
 import { llmCallMetrics, type LlmCallMetrics } from './metrics-recording.js';
@@ -713,16 +714,9 @@ async function persistSidecar(
   await withSidecarLock(async () => {
     const dir = path.dirname(sidecarPath);
     await fsp.mkdir(dir, { recursive: true });
-    const tmpPath = `${sidecarPath}.tmp`;
     try {
-      await fsp.writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
-      await fsp.rename(tmpPath, sidecarPath);
+      await writeFileAtomicDurable(sidecarPath, JSON.stringify(payload, null, 2));
     } catch (err) {
-      try {
-        await fsp.unlink(tmpPath);
-      } catch {
-        // best-effort cleanup
-      }
       throw new KBError(
         'INTERNAL',
         `failed to persist contextual-preface sidecar at ${sidecarPath}: ${(err as Error).message}`,
