@@ -128,7 +128,8 @@ export function daemonEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): Dae
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new DaemonProtocolError(`invalid KB_DAEMON_PORT: ${portRaw}`);
   }
-  return { url: new URL(`http://${host}:${port}`) };
+  const hostForUrl = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return { url: new URL(`http://${hostForUrl}:${port}`) };
 }
 
 export async function tryRunDaemonCommand(
@@ -273,6 +274,36 @@ function requestUnixSocketEndpoint(
   options: DaemonRequestOptions,
 ): Promise<DaemonResponse> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+
+    const cleanup = (): void => {
+      options.signal.removeEventListener('abort', onAbort);
+    };
+    const settleResolve = (value: DaemonResponse): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const settleReject = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAbort = (): void => {
+      const abortErr = Object.assign(new Error('daemon request aborted'), { name: 'AbortError' });
+      activeRes?.destroy();
+      req.destroy(abortErr);
+      settleReject(abortErr);
+    };
+
+    if (options.signal.aborted) {
+      settleReject(Object.assign(new Error('daemon request aborted'), { name: 'AbortError' }));
+      return;
+    }
+
     const req = http.request(
       {
         socketPath,
@@ -282,11 +313,18 @@ function requestUnixSocketEndpoint(
         signal: options.signal,
       },
       (res) => {
+        activeRes = res;
         const chunks: Buffer[] = [];
         res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        res.on('error', settleReject);
+        res.on('close', () => {
+          if (!res.complete) {
+            settleReject(Object.assign(new Error('daemon socket closed prematurely'), { code: 'ECONNRESET' }));
+          }
+        });
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf-8');
-          resolve({
+          settleResolve({
             ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
             status: res.statusCode ?? 0,
             text: async () => text,
@@ -295,7 +333,8 @@ function requestUnixSocketEndpoint(
         });
       },
     );
-    req.on('error', reject);
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    req.on('error', settleReject);
     if (options.body !== undefined) req.write(options.body);
     req.end();
   });
@@ -327,6 +366,7 @@ function rethrowDaemonFetchError(err: unknown, endpointHref: string): never {
   if (
     code === 'ECONNREFUSED' ||
     code === 'ECONNRESET' ||
+    code === 'ENOENT' ||
     code === 'ENOTFOUND' ||
     code === 'EHOSTUNREACH' ||
     (err as Error | undefined)?.name === 'AbortError' ||

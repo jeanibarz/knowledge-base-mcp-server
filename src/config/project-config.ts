@@ -12,6 +12,43 @@ export const PROJECT_CONFIG_FILE_NAMES = [
   'kb.config.json',
 ] as const;
 
+// Project config files auto-loaded from CWD/ancestors must NEVER be allowed to
+// inject arbitrary process/runtime/proxy env vars (e.g. NODE_OPTIONS, LD_PRELOAD,
+// HTTPS_PROXY, GIT_CONFIG_*) into process.env. Keep this leaf allowlist in sync
+// with CONFIG_SCHEMA (pinned by unit tests, with zero cycle back to schema.ts).
+const ALLOWED_PROJECT_CONFIG_PREFIXES: readonly string[] = [
+  'KB_',
+  'MCP_',
+  'OLLAMA_',
+  'OPENAI_',
+  'HUGGINGFACE_',
+  'FAISS_',
+  'KNOWLEDGE_BASES_',
+  'EMBEDDING_',
+  'INGEST_',
+  'INDEXING_',
+  'REINDEX_',
+  'FRONTMATTER_',
+  'LOG_FILE',
+];
+
+const ALLOWED_PROJECT_CONFIG_EXACT_KEYS: ReadonlySet<string> = new Set([
+  'EXTRACTION_TEXT_CACHE_DIR',
+  'OPENROUTER_API_KEY',
+  'LOG_LEVEL',
+  'RETRIEVE_KNOWLEDGE_DESCRIPTION',
+  'ASK_KNOWLEDGE_DESCRIPTION',
+  'LIST_KNOWLEDGE_BASES_DESCRIPTION',
+  'LIST_MODELS_DESCRIPTION',
+  'OTEL_EXPORTER_OTLP_ENDPOINT',
+  'OTEL_SERVICE_NAME',
+]);
+
+export function isAllowedProjectConfigKey(key: string): boolean {
+  if (ALLOWED_PROJECT_CONFIG_EXACT_KEYS.has(key)) return true;
+  return ALLOWED_PROJECT_CONFIG_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
 export interface ProjectConfigLoadResult {
   path: string | null;
   env: Record<string, string>;
@@ -146,9 +183,21 @@ function readProjectConfigEnv(file: string): Record<string, string> {
     if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
       throw new ProjectConfigError(file, 'expected environment-style uppercase keys', key);
     }
+    if (!isAllowedProjectConfigKey(key)) {
+      throw new ProjectConfigError(
+        file,
+        'disallowed environment variable in project config (only KB configuration keys are permitted)',
+        key,
+      );
+    }
     if (typeof value === 'string') {
       env[key] = value;
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        throw new ProjectConfigError(file, 'expected a finite numeric value', key);
+      }
+      env[key] = String(value);
+    } else if (typeof value === 'boolean') {
       env[key] = String(value);
     } else {
       throw new ProjectConfigError(file, 'expected a string, number, or boolean value', key);

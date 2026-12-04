@@ -334,7 +334,14 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
       throw new Error(`${this.constructor.name} already started`);
     }
     const server = http.createServer((req, res) => {
-      void this.dispatch(req, res);
+      void this.dispatch(req, res).catch((err: unknown) => {
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.recordTransportError(error);
+        logger.error(`[${this.logPrefix}] unhandled dispatch error: ${error.message}`);
+        if (!res.headersSent) {
+          respond(res, 500, 'Internal Server Error');
+        }
+      });
     });
     this.applyServerHardening(server);
     server.on('clientError', (err, socket) => {
@@ -408,6 +415,7 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
       await this.closeEntry(sessionId, entry);
     }
     this.sessions.clear();
+    server.closeIdleConnections?.();
     await closePromise;
     this.server = undefined;
   }
@@ -419,7 +427,30 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
   private async dispatch(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const startedAt = Date.now();
     const method = req.method ?? 'GET';
-    const url = new URL(req.url ?? '/', 'http://placeholder'); // NOSONAR typescript:S5332 — parse-only base, never fetched
+    const rawUrl = req.url ?? '/';
+    let url: URL;
+    try {
+      url = new URL(rawUrl, 'http://placeholder'); // NOSONAR typescript:S5332 — parse-only base, never fetched
+    } catch {
+      const originHeader = headerValue(req.headers.origin);
+      const authPresent = Boolean(req.headers.authorization);
+      respond(res, 400, 'Bad Request');
+      const durationMs = Date.now() - startedAt;
+      const bucket = responseStatusBucket(400);
+      this.requestsTotal += 1;
+      this.responseStatusBuckets[bucket] += 1;
+      this.requestDurationMetrics.record(bucket, durationMs);
+      this.writeAccessLog({
+        ts: new Date(startedAt).toISOString(),
+        method,
+        path: rawUrl,
+        status: 400,
+        duration_ms: durationMs,
+        origin: originHeader,
+        auth_present: authPresent,
+      });
+      return;
+    }
     const path = url.pathname;
     const originHeader = headerValue(req.headers.origin);
     // Allow-list is normalized at config-parse time (parseAllowedOrigins);

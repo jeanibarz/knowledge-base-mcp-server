@@ -750,7 +750,13 @@ export async function startDaemonServer(
     // unauthenticated `/health` and `/metrics` probes that monitoring setups
     // scrape continuously are deliberately NOT treated as activity, so they can
     // no longer postpone the `--idle-timeout-ms` reclaim indefinitely.
-    void handleRequest(req, res, handlers, metricsHandler, buildHealth, admission, resetIdleTimer);
+    void handleRequest(req, res, handlers, metricsHandler, buildHealth, admission, resetIdleTimer).catch((err: unknown) => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      logger.error(`kb serve: unhandled request error: ${error.message}`);
+      if (!res.headersSent) {
+        writeJson(res, 500, { error: 'internal_error' });
+      }
+    });
   });
 
   // Issue #1029 — bound slow/abusive clients at the socket layer before the
@@ -1144,7 +1150,13 @@ async function handleRequest(
   admission: DaemonAdmissionGate,
   resetIdleTimer: () => void,
 ): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://placeholder'); // NOSONAR typescript:S5332 — parse-only base, never fetched
+  let url: URL;
+  try {
+    url = new URL(req.url ?? '/', 'http://placeholder'); // NOSONAR typescript:S5332 — parse-only base, never fetched
+  } catch {
+    writeJson(res, 400, { error: 'invalid_url' });
+    return;
+  }
   if (req.method === 'GET' && url.pathname === '/health') {
     // Issue #1124 — health probes are NOT client work: do not re-arm the idle
     // timer, or a `kb serve status` cron / autostart health loop would keep the

@@ -179,7 +179,11 @@ function runCompletionWithCurrentManifest(rest: string[]): Promise<number> {
 // ----- Entry point ----------------------------------------------------------
 
 function wantsHelp(args: readonly string[]): boolean {
-  return args.some((a) => a === '--help' || a === '-h');
+  for (const a of args) {
+    if (a === '--') return false;
+    if (a === '--help' || a === '-h') return true;
+  }
+  return false;
 }
 
 interface UnknownFlagSuggestion {

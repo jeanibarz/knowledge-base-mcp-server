@@ -310,7 +310,7 @@ function serializeWithFrontmatter(fm: Record<string, unknown>, body: string): st
   // between fence and content — concat directly.
   const dumped = yaml.dump(fm, {
     sortKeys: false,
-    lineWidth: 0, // never wrap so single-line values stay readable
+    lineWidth: -1, // never wrap so single-line values stay readable
     noRefs: true,
   });
   return `---\n${dumped}---\n${body}`;

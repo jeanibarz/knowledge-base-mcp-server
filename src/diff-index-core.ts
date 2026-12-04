@@ -1,6 +1,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 
+import { KBError } from './errors.js';
 import type { ScoredDocument } from './formatter.js';
 import { chunkIdFromMetadata } from './rrf.js';
 
@@ -92,6 +93,27 @@ export function resolveIndexVersionPath(arg: string, modelDir: string): string {
   if (/^\d+$/.test(arg)) return path.join(modelDir, `index.v${arg}`);
   if (path.isAbsolute(arg)) return arg;
   return path.join(modelDir, arg);
+}
+
+/**
+ * Confined version-dir resolver for untrusted surfaces (MCP `diff_index`).
+ * Accepts only numeric version numbers (`"3"`) or single-segment version
+ * directory names (`"index.v3"`), refusing absolute paths, path separators,
+ * and `..` traversal so clients cannot probe arbitrary host paths or load
+ * FAISS indexes outside `modelDir`.
+ */
+export function resolveConfinedIndexVersionPath(arg: string, modelDir: string): string {
+  const trimmed = arg.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return path.join(modelDir, `index.v${trimmed}`);
+  }
+  if (/^index\.v\d+$/.test(trimmed)) {
+    return path.join(modelDir, trimmed);
+  }
+  throw new KBError(
+    'VALIDATION',
+    `diff_index: version selector ${JSON.stringify(arg)} must be a numeric version (e.g. "1") or "index.v<N>" within the active model directory`,
+  );
 }
 
 export async function assertIndexVersionDir(
@@ -255,6 +277,8 @@ function kendallStability(
   before: readonly DiffIndexRankedChunk[],
   after: readonly DiffIndexRankedChunk[],
 ): number {
+  if (before.length === 0 && after.length === 0) return 1;
+  if (before.length === 0 || after.length === 0) return 0;
   const ids = [...new Set([...before.map((chunk) => chunk.chunk_id), ...after.map((chunk) => chunk.chunk_id)])];
   if (ids.length < 2) return 1;
   const beforeRanks = new Map(before.map((chunk) => [chunk.chunk_id, chunk.rank]));
@@ -316,7 +340,7 @@ function summarize(queries: readonly DiffIndexQueryReport[]): DiffIndexReport['s
     byKbRows.set(kb, [...(byKbRows.get(kb) ?? []), query]);
   }
 
-  const byKb: Record<string, DiffIndexKbSummary> = {};
+  const byKb = Object.create(null) as Record<string, DiffIndexKbSummary>;
   for (const [kb, rows] of byKbRows) {
     byKb[kb] = {
       queries: rows.length,

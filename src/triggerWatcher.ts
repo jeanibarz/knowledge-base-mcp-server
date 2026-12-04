@@ -9,10 +9,13 @@
 // `fs.watch` path sees per-file edits *inside* each KB directory (which
 // is the right surface for inline editing); the poller sees the root-level
 // dotfile that the walker and `fs.watch` both deliberately skip.
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import { constants as fsConstants } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { logger } from './logger.js';
+import { isRunStateActiveSync, runStateFilePath } from './reindex-run-state.js';
 
 type FsError = NodeJS.ErrnoException & { code?: string };
 
@@ -400,24 +403,7 @@ export class ReindexTriggerWatcher {
    */
   private shouldDeferToReindex(): boolean {
     try {
-      // Lazy require to avoid the reindex-runner module being pulled
-      // into every triggerWatcher consumer's bundle. CJS-style import
-      // is intentional — we only need the helper functions and we don't
-      // want top-level await semantics in this hot path.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const helpers = require('./reindex-runner.js') as {
-        runStateFilePath(): string;
-        isRunStateActiveSync(
-          state: { pid: number; started_at: string; hostname?: string },
-          now: Date,
-          localHost: string,
-        ): boolean;
-      };
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const fs = require('fs') as typeof import('fs');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const os = require('os') as typeof import('os');
-      const target = helpers.runStateFilePath();
+      const target = runStateFilePath();
       let raw: string;
       try {
         raw = fs.readFileSync(target, 'utf-8');
@@ -426,12 +412,13 @@ export class ReindexTriggerWatcher {
         if (code === 'ENOENT' || code === 'ENOTDIR') return false;
         return false;
       }
-      const parsed = JSON.parse(raw) as { pid?: unknown; started_at?: unknown; hostname?: unknown };
+      const parsed = JSON.parse(raw) as { pid?: unknown; started_at?: unknown; hostname?: unknown } | null;
+      if (parsed === null || typeof parsed !== 'object') return false;
       const pid = typeof parsed.pid === 'number' ? parsed.pid : Number.NaN;
       const startedAt = typeof parsed.started_at === 'string' ? parsed.started_at : '';
       const hostname = typeof parsed.hostname === 'string' ? parsed.hostname : undefined;
       if (!Number.isFinite(pid)) return false;
-      return helpers.isRunStateActiveSync(
+      return isRunStateActiveSync(
         { pid, started_at: startedAt, hostname },
         new Date(),
         os.hostname(),

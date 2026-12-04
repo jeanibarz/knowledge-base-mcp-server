@@ -989,7 +989,18 @@ function alphaNdcgAt(
   cutoff: number,
   alpha = 0.5,
 ): number {
-  const dcg = alphaDcg(results.map((doc) => groupsForDocument(doc, judgments)), cutoff, alpha);
+  const seenJudgments = new Set<number>();
+  const groupSets = results.map((doc) => {
+    const groups = new Set<string>();
+    for (let i = 0; i < judgments.length; i += 1) {
+      if (seenJudgments.has(i)) continue;
+      if (!documentMatchesSource(doc, judgments[i].source)) continue;
+      seenJudgments.add(i);
+      for (const group of judgments[i].groups ?? []) groups.add(group);
+    }
+    return Array.from(groups);
+  });
+  const dcg = alphaDcg(groupSets, cutoff, alpha);
   const ideal = idealAlphaDcg(judgments, cutoff, alpha);
   return ideal === 0 ? 0 : dcg / ideal;
 }

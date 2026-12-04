@@ -55,16 +55,16 @@ export async function runLlm(rest: string[]): Promise<number> {
   }
   try {
     switch (verb) {
-      case 'status': return runStatus(rest.slice(1));
-      case 'probe': return runProbe(rest.slice(1));
-      case 'use-endpoint': return runUseEndpoint(rest.slice(1));
-      case 'install': return runInstall(rest.slice(1));
-      case 'start': return runServiceVerb(rest.slice(1), 'start');
-      case 'stop': return runServiceVerb(rest.slice(1), 'stop');
-      case 'restart': return runServiceVerb(rest.slice(1), 'restart');
-      case 'set-model': return runSetModel(rest.slice(1));
-      case 'uninstall': return runUninstall(rest.slice(1));
-      case 'reap': return runReap(rest.slice(1));
+      case 'status': return await runStatus(rest.slice(1));
+      case 'probe': return await runProbe(rest.slice(1));
+      case 'use-endpoint': return await runUseEndpoint(rest.slice(1));
+      case 'install': return await runInstall(rest.slice(1));
+      case 'start': return await runServiceVerb(rest.slice(1), 'start');
+      case 'stop': return await runServiceVerb(rest.slice(1), 'stop');
+      case 'restart': return await runServiceVerb(rest.slice(1), 'restart');
+      case 'set-model': return await runSetModel(rest.slice(1));
+      case 'uninstall': return await runUninstall(rest.slice(1));
+      case 'reap': return await runReap(rest.slice(1));
       default:
         process.stderr.write(`kb llm: unknown subcommand '${verb}'\n`);
         return 2;
