@@ -23,6 +23,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { INGEST_EXCLUDE_PATHS, INGEST_EXTRA_EXTENSIONS } from './config/ingest.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import { toError } from './error-utils.js';
+import { KBError } from './errors.js';
 import { parseFrontmatterStrict } from './frontmatter.js';
 import { filterIngestablePaths } from './ingest-filter.js';
 import { listIngestQuarantine } from './ingest-quarantine.js';
@@ -347,6 +348,62 @@ export function listResourceTemplates(): ListResourceTemplatesResult {
 }
 
 /**
+ * Enforce the MCP resource path boundary shared by `resources/read` and
+ * `export_citations`: rejects dot-prefixed/invalid path segments (on both the
+ * requested and realpath-resolved relative paths), files excluded by ingest
+ * filters (`INGEST_EXCLUDE_PATHS` / allowlist), and non-provider
+ * ingest-quarantined documents.
+ */
+export async function assertResourcePathAllowed(input: {
+  rootDir: string;
+  kbName: string;
+  relativePath: string;
+  filePath: string;
+}): Promise<void> {
+  const { rootDir, kbName, relativePath, filePath } = input;
+  const kbPath = path.join(rootDir, kbName);
+  const normalizedRelative = relativePath.replace(/\\/g, '/');
+  const requestedPath = path.join(kbPath, normalizedRelative);
+  const kbReal = await fsp.realpath(kbPath);
+  const canonicalRel = path.relative(kbReal, filePath).split(path.sep).join('/');
+  const hasInvalidOrDotSegment = (rel: string): boolean =>
+    rel.split('/').some((segment) => segment === '' || segment.startsWith('.'));
+  if (hasInvalidOrDotSegment(normalizedRelative) || hasInvalidOrDotSegment(canonicalRel)) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `resource excluded by ingest filters: ${JSON.stringify(relativePath)}`,
+    );
+  }
+  const ingestableRequested = filterIngestablePaths([requestedPath], kbPath, {
+    extraExtensions: INGEST_EXTRA_EXTENSIONS,
+    excludePaths: INGEST_EXCLUDE_PATHS,
+  });
+  const ingestableCanonical = filterIngestablePaths([filePath], kbReal, {
+    extraExtensions: INGEST_EXTRA_EXTENSIONS,
+    excludePaths: INGEST_EXCLUDE_PATHS,
+  });
+  if (ingestableRequested.length === 0 || ingestableCanonical.length === 0) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `resource excluded by ingest filters: ${JSON.stringify(relativePath)}`,
+    );
+  }
+
+  const quarantined = await listIngestQuarantine(kbPath);
+  // Issue #1258 — a provider failure (model-scoped, or a legacy KB-wide provider
+  // record) is not a property of the document, so it never blocks reading it.
+  if (quarantined.some((record) =>
+    record.model_id === undefined &&
+    record.error_category !== 'provider' &&
+    (record.relative_path === normalizedRelative || record.relative_path === canonicalRel))) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `resource quarantined by ingest pipeline: ${JSON.stringify(relativePath)}`,
+    );
+  }
+}
+
+/**
  * `resources/read` body. Parses the `kb://` URI, resolves the document
  * under `KNOWLEDGE_BASES_ROOT_DIR` (which rejects traversal escapes),
  * rejects files the ingest pipeline would skip or has quarantined, and
@@ -358,42 +415,18 @@ export async function readResource(
   options: ReadResourceOptions = {},
 ): Promise<ReadResourceResult> {
   const { kbName, relativePath } = parseKnowledgeBaseResourceUri(uri);
-  const kbPath = path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName);
-  const requestedPath = path.join(kbPath, relativePath);
   const filePath = await resolveKbPath(
     KNOWLEDGE_BASES_ROOT_DIR,
     kbName,
     relativePath,
     { mustExist: true },
   );
-  const kbReal = await fsp.realpath(kbPath);
-  const canonicalRel = path.relative(kbReal, filePath).split(path.sep).join('/');
-  const hasInvalidOrDotSegment = (rel: string): boolean =>
-    rel.split('/').some((segment) => segment === '' || segment.startsWith('.'));
-  if (hasInvalidOrDotSegment(relativePath) || hasInvalidOrDotSegment(canonicalRel)) {
-    throw new Error(`resource excluded by ingest filters: ${JSON.stringify(relativePath)}`);
-  }
-  const ingestableRequested = filterIngestablePaths([requestedPath], kbPath, {
-    extraExtensions: INGEST_EXTRA_EXTENSIONS,
-    excludePaths: INGEST_EXCLUDE_PATHS,
+  await assertResourcePathAllowed({
+    rootDir: KNOWLEDGE_BASES_ROOT_DIR,
+    kbName,
+    relativePath,
+    filePath,
   });
-  const ingestableCanonical = filterIngestablePaths([filePath], kbReal, {
-    extraExtensions: INGEST_EXTRA_EXTENSIONS,
-    excludePaths: INGEST_EXCLUDE_PATHS,
-  });
-  if (ingestableRequested.length === 0 || ingestableCanonical.length === 0) {
-    throw new Error(`resource excluded by ingest filters: ${JSON.stringify(relativePath)}`);
-  }
-
-  const quarantined = await listIngestQuarantine(kbPath);
-  // Issue #1258 — a provider failure (model-scoped, or a legacy KB-wide provider
-  // record) is not a property of the document, so it never blocks reading it.
-  if (quarantined.some((record) =>
-    record.model_id === undefined &&
-    record.error_category !== 'provider' &&
-    (record.relative_path === relativePath || record.relative_path === canonicalRel))) {
-    throw new Error(`resource quarantined by ingest pipeline: ${JSON.stringify(relativePath)}`);
-  }
 
   const mimeType = mimeTypeForResource(filePath);
 
@@ -416,7 +449,7 @@ export async function readResource(
   };
 }
 
-function assertResourceReadPolicy(input: {
+export function assertResourceReadPolicy(input: {
   text: string;
   relativePath: string;
   access: KbResourceReadAccess;
@@ -429,7 +462,8 @@ function assertResourceReadPolicy(input: {
     const parsed = parseFrontmatterStrict(input.text);
     policy = normalizeKbSensitivityPolicy(parsed.frontmatter.kb_policy);
   } catch {
-    throw new Error(
+    throw new KBError(
+      'PERMISSION_DENIED',
       `resource blocked by kb_policy.resource_read: ${JSON.stringify(input.relativePath)} `
       + '(resource frontmatter is unreadable or malformed)',
     );
@@ -441,7 +475,10 @@ function assertResourceReadPolicy(input: {
   const detail = decision.reason === 'resource_read_local_only'
     ? 'resource is marked local_only and the MCP transport is remote'
     : 'resource is marked deny';
-  throw new Error(`resource blocked by kb_policy.resource_read: ${JSON.stringify(input.relativePath)} (${detail})`);
+  throw new KBError(
+    'PERMISSION_DENIED',
+    `resource blocked by kb_policy.resource_read: ${JSON.stringify(input.relativePath)} (${detail})`,
+  );
 }
 
 /**

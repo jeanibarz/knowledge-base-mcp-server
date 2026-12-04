@@ -86,6 +86,11 @@ function isMissingPathError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+function isDirectoryPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EISDIR' || code === 'ERR_FS_EISDIR';
+}
+
 async function snapshotDocumentForRollback(documentPath: string): Promise<AddDocumentSnapshot> {
   try {
     const [stat, content] = await Promise.all([
@@ -408,7 +413,23 @@ export async function handleDeleteDocument(
           path.dirname(relativePath),
           path.basename(relativePath),
         );
-        await fsp.rm(documentPath);
+        try {
+          await fsp.rm(documentPath);
+        } catch (rmError: unknown) {
+          if (isMissingPathError(rmError)) {
+            throw new KBError(
+              'VALIDATION',
+              `Document not found in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+            );
+          }
+          if (isDirectoryPathError(rmError)) {
+            throw new KBError(
+              'VALIDATION',
+              `Path is a directory, not a document in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+            );
+          }
+          throw rmError;
+        }
         await fsp.rm(sidecarPath, { force: true });
         writePerformed = true;
       });

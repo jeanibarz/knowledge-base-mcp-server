@@ -113,6 +113,7 @@ import {
   parseRelatedTarget,
 } from './related-core.js';
 import {
+  defaultCitationResolutionDeps,
   formatCitations,
   resolveCitationEntries,
   type CiteFormat,
@@ -124,10 +125,13 @@ import {
   DEFAULT_K as DEFAULT_RECOMMEND_K,
 } from './recommend-kb-core.js';
 import {
+  assertResourcePathAllowed,
+  assertResourceReadPolicy,
   listResources,
   readResource,
   registerResources,
 } from './mcp-resources.js';
+import { resolveResourceReadAccess } from './sensitivity-policy.js';
 import { registerCompletions } from './mcp-completions.js';
 import { KB_MCP_PROMPTS, registerPrompts } from './mcp-prompts.js';
 import {
@@ -1202,9 +1206,12 @@ export class KnowledgeBaseServer {
    * a malformed selector surfaces as VALIDATION; an unknown knowledge base as
    * KB_NOT_FOUND; a missing note at an otherwise valid path as a plain
    * "path not found" error (stamped INTERNAL by mcpErrorContent, since
-   * resolveKbPath throws a non-KBError there). A note with missing/invalid
-   * frontmatter is NOT an error — it returns a citation keyed from the note
-   * path, exactly as `kb cite` does.
+   * resolveKbPath throws a non-KBError there). A note with missing frontmatter
+   * is NOT an error — it returns a citation keyed from the note path, exactly
+   * as `kb cite` does — while malformed frontmatter, `kb_policy.resource_read`
+   * (`deny` / `local_only` over remote transport), dotfiles,
+   * `INGEST_EXCLUDE_PATHS`, and ingest-quarantined files fail closed with
+   * PERMISSION_DENIED to match `resources/read`.
    */
   private async handleExportCitations(args: {
     selector: string | string[];
@@ -1219,7 +1226,24 @@ export class KnowledgeBaseServer {
 
     return this.withCanonicalTool({ tool: 'export_citations' }, async () => {
       try {
-        const entries = await resolveCitationEntries(selectors);
+        const entries = await resolveCitationEntries(selectors, {
+          ...defaultCitationResolutionDeps(),
+          beforeRead: async ({ rootDir, knowledgeBase, kbRelativePath, absolutePath }) => {
+            await assertResourcePathAllowed({
+              rootDir,
+              kbName: knowledgeBase,
+              relativePath: kbRelativePath,
+              filePath: absolutePath,
+            });
+          },
+          afterRead: ({ kbRelativePath, content }) => {
+            assertResourceReadPolicy({
+              text: content,
+              relativePath: kbRelativePath,
+              access: resolveResourceReadAccess(),
+            });
+          },
+        });
         return {
           content: [{ type: 'text', text: formatCitations(entries, format) }],
         };
