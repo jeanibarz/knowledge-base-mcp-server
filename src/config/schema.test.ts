@@ -2,11 +2,14 @@ import { describe, expect, it } from '@jest/globals';
 
 import { CONFIG_SCHEMA, isRegisteredConfigName, parseDotEnvText, showConfigEnv, validateConfigEnv } from './schema.js';
 import {
+  DAEMON_DRAIN_TIMEOUT_ENV,
   DAEMON_MAX_CONCURRENCY_ENV,
   DAEMON_QUEUE_MAX_ENV,
+  DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
   DEFAULT_DAEMON_MAX_CONCURRENCY,
   DEFAULT_DAEMON_QUEUE_MAX,
   MAX_DAEMON_CONCURRENCY,
+  MAX_DAEMON_DRAIN_TIMEOUT_MS,
   MAX_DAEMON_QUEUE_MAX,
 } from '../daemon-admission.js';
 
@@ -502,9 +505,16 @@ describe('daemon concurrency knobs (#881)', () => {
   });
 
   it('keeps schema defaults and bounds in sync with the daemon-admission constants', () => {
+    const drainSpec = CONFIG_SCHEMA.find((spec) => spec.name === DAEMON_DRAIN_TIMEOUT_ENV);
     const maxSpec = CONFIG_SCHEMA.find((spec) => spec.name === DAEMON_MAX_CONCURRENCY_ENV);
     const queueSpec = CONFIG_SCHEMA.find((spec) => spec.name === DAEMON_QUEUE_MAX_ENV);
 
+    expect(drainSpec).toEqual(expect.objectContaining({
+      kind: 'duration',
+      default: String(DEFAULT_DAEMON_DRAIN_TIMEOUT_MS),
+      min: 0,
+      max: MAX_DAEMON_DRAIN_TIMEOUT_MS,
+    }));
     expect(maxSpec).toEqual(expect.objectContaining({
       default: String(DEFAULT_DAEMON_MAX_CONCURRENCY),
       min: 1,
@@ -515,6 +525,48 @@ describe('daemon concurrency knobs (#881)', () => {
       min: 0,
       max: MAX_DAEMON_QUEUE_MAX,
     }));
+  });
+
+  it('bounds KB_DAEMON_DRAIN_TIMEOUT_MS to MAX_DAEMON_DRAIN_TIMEOUT_MS (#1368)', () => {
+    const okZero = validateConfigEnv({ [DAEMON_DRAIN_TIMEOUT_ENV]: '0' });
+    expect(okZero.status).toBe('ok');
+    expect(okZero.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: DAEMON_DRAIN_TIMEOUT_ENV, status: 'ok', value: '0' }),
+    ]));
+
+    const okMax = validateConfigEnv({
+      [DAEMON_DRAIN_TIMEOUT_ENV]: String(MAX_DAEMON_DRAIN_TIMEOUT_MS),
+    });
+    expect(okMax.status).toBe('ok');
+    expect(okMax.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: DAEMON_DRAIN_TIMEOUT_ENV,
+        status: 'ok',
+        value: String(MAX_DAEMON_DRAIN_TIMEOUT_MS),
+      }),
+    ]));
+
+    const tooHigh = validateConfigEnv({
+      [DAEMON_DRAIN_TIMEOUT_ENV]: String(MAX_DAEMON_DRAIN_TIMEOUT_MS + 1),
+    });
+    expect(tooHigh.status).toBe('error');
+    expect(tooHigh.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: DAEMON_DRAIN_TIMEOUT_ENV,
+        status: 'error',
+        message: expect.stringContaining(`<= ${MAX_DAEMON_DRAIN_TIMEOUT_MS}`),
+      }),
+    ]));
+
+    const negative = validateConfigEnv({ [DAEMON_DRAIN_TIMEOUT_ENV]: '-1' });
+    expect(negative.status).toBe('error');
+    expect(negative.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: DAEMON_DRAIN_TIMEOUT_ENV,
+        status: 'error',
+        message: expect.stringContaining('>= 0'),
+      }),
+    ]));
   });
 
   it('surfaces the daemon concurrency knobs in config show output', () => {

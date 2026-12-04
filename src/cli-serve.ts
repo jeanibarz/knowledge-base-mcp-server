@@ -31,6 +31,8 @@ import { readBuildInfo, type BuildInfo } from './build-info.js';
 import {
   DaemonAdmissionGate,
   DAEMON_RETRY_AFTER_SECONDS,
+  DRAIN_FORCE_EXIT_GRACE_MS,
+  MAX_DAEMON_DRAIN_TIMEOUT_MS,
   resolveDaemonAdmissionConfig,
   resolveDaemonDrainTimeoutMs,
   type DaemonAdmissionConfig,
@@ -324,9 +326,6 @@ export async function runServe(rest: string[]): Promise<number> {
   return EXIT.OK;
 }
 
-/** Grace beyond the drain budget for `server.close()` before force-exit. */
-const DRAIN_FORCE_EXIT_GRACE_MS = 1000;
-
 /**
  * Graceful shutdown for the resident daemon (issue #735):
  *   1. close the admission gate so NEW requests are refused (503),
@@ -361,9 +360,10 @@ function waitForInFlightDrain(
   timeoutMs: number,
 ): Promise<boolean> {
   if (admission.inFlight === 0) return Promise.resolve(true);
-  if (timeoutMs <= 0) return Promise.resolve(false);
+  if (Number.isNaN(timeoutMs) || timeoutMs <= 0) return Promise.resolve(false);
+  const boundedTimeoutMs = Math.min(timeoutMs, MAX_DAEMON_DRAIN_TIMEOUT_MS);
   return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const timer = setTimeout(() => resolve(false), boundedTimeoutMs);
     timer.unref();
     void admission.whenIdle().then(() => {
       clearTimeout(timer);
