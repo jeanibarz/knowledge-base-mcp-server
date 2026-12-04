@@ -313,7 +313,8 @@ export async function runQueryDecomposition(
     return emptyQueryDecompositionResult(options, budget, startedAt, now, 'timeout');
   }
   const rawSubqueries = decomposed.value;
-  const subqueries = dedupeQueries([options.query, ...rawSubqueries]).slice(0, budget.maxSubqueries);
+  const dedupedSubqueries = dedupeQueries([options.query, ...rawSubqueries]);
+  const subqueries = dedupedSubqueries.slice(0, budget.maxSubqueries);
   const evidenceById = new Map<string, QueryDecompositionEvidence>();
   const history: QueryDecompositionSubqueryTrace[] = [];
   let stopReason: QueryDecompositionStopReason = 'exhausted_subqueries';
@@ -404,13 +405,14 @@ export async function runQueryDecomposition(
     }
   }
 
-  if (stopReason === 'exhausted_subqueries' && subqueries.length >= budget.maxSubqueries && history.length < rawSubqueries.length + 1) {
+  if (stopReason === 'exhausted_subqueries' && subqueries.length >= budget.maxSubqueries && history.length < dedupedSubqueries.length) {
     stopReason = 'max_subqueries';
   }
 
   const evidence = Array.from(evidenceById.values());
+  const normalizedOriginalQuery = trimQuestion(options.query);
   return {
-    results: evidenceToResults(rankEvidenceForResults(evidence, options.query)).slice(0, options.k),
+    results: evidenceToResults(rankEvidenceForResults(evidence, normalizedOriginalQuery)).slice(0, options.k),
     trace: {
       schemaVersion: QUERY_DECOMPOSITION_SCHEMA_VERSION,
       provider: options.provider.name,
@@ -511,11 +513,12 @@ function rankEvidenceForResults(
   evidence: readonly QueryDecompositionEvidence[],
   originalQuery: string,
 ): QueryDecompositionEvidence[] {
+  const normalizedOriginal = trimQuestion(originalQuery);
   return evidence
     .map((entry, index) => ({ entry, index }))
     .sort((left, right) => {
-      const leftOriginalOnly = left.entry.firstSeenSubquery === originalQuery && left.entry.retrieverQueryCount === 1;
-      const rightOriginalOnly = right.entry.firstSeenSubquery === originalQuery && right.entry.retrieverQueryCount === 1;
+      const leftOriginalOnly = left.entry.firstSeenSubquery === normalizedOriginal && left.entry.retrieverQueryCount === 1;
+      const rightOriginalOnly = right.entry.firstSeenSubquery === normalizedOriginal && right.entry.retrieverQueryCount === 1;
       if (leftOriginalOnly !== rightOriginalOnly) return leftOriginalOnly ? 1 : -1;
       if (left.entry.retrieverQueryCount !== right.entry.retrieverQueryCount) {
         return right.entry.retrieverQueryCount - left.entry.retrieverQueryCount;

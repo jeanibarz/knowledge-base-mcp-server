@@ -171,14 +171,26 @@ export function fuseHybridResultsWithDiagnostics(args: FuseHybridResultsArgs): F
   const lexicalEnabled = (args.weights?.lexical ?? 1) > 0;
 
   const byId = new Map<string, HybridChunk>();
-  for (const r of lexicalResults) byId.set(chunkIdFromMetadata(r.metadata), r);
-  for (const r of denseResults) byId.set(chunkIdFromMetadata(r.metadata), r);
+  for (const r of lexicalResults) {
+    const id = chunkIdFromMetadata(r.metadata);
+    if (!byId.has(id)) byId.set(id, r);
+  }
+  const seenDenseIds = new Set<string>();
+  for (const r of denseResults) {
+    const id = chunkIdFromMetadata(r.metadata);
+    if (!seenDenseIds.has(id)) {
+      seenDenseIds.add(id);
+      byId.set(id, r);
+    }
+  }
 
   const denseDistanceById = new Map<string, number>();
   if (denseEnabled) {
     for (const r of denseResults) {
       if (typeof r.score === 'number') {
-        denseDistanceById.set(chunkIdFromMetadata(r.metadata), r.score);
+        const id = chunkIdFromMetadata(r.metadata);
+        const existing = denseDistanceById.get(id);
+        denseDistanceById.set(id, existing === undefined ? r.score : Math.min(existing, r.score));
       }
     }
   }

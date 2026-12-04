@@ -59,8 +59,8 @@ manager initializes its embedding client:
 
 | Variable                  | Provider    | Leak surface                                           |
 | ------------------------- | ----------- | ------------------------------------------------------ |
-| `HUGGINGFACE_API_KEY`     | HuggingFace | Logged as *presence* metadata at `src/FaissIndexManager.ts:109-121`; never logged as payload. |
-| `OPENAI_API_KEY`          | OpenAI      | Same — read at `src/FaissIndexManager.ts:98-107`, not persisted. |
+| `HUGGINGFACE_API_KEY`     | HuggingFace | Read in `src/embedding-provider.ts::constructEmbeddingsClient`; never logged as payload (only presence is reported by `kb doctor`). |
+| `OPENAI_API_KEY`          | OpenAI      | Same — read in `src/embedding-provider.ts::constructEmbeddingsClient`, not persisted or logged as payload. |
 | `OLLAMA_BASE_URL`         | Ollama      | URL only, no secret. Logged at startup.               |
 
 **Requirement.** Keys are held in `process.env` for the life of the process and **never** written to disk (not to `model_name.txt`, not to sidecars, not to the log file unless the user set `LOG_FILE` AND also logged the environment themselves — the server doesn't). Rotating a key requires a process restart; there's no live-reload.

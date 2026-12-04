@@ -196,6 +196,31 @@ describe('fuseHybridResults', () => {
     expect(out.lexicalHitIds.has('c.md#0')).toBe(true);
   });
 
+  it('keeps best-ranked chunk and minimum dense distance on duplicate chunk IDs', () => {
+    const dense = [
+      chunk('a.md', 0, 0.25, 'dense-best-rank'),
+      chunk('a.md', 0, 0.85, 'dense-worse-rank'),
+      chunk('b.md', 0, 0.6, 'dense-b-first'),
+      chunk('b.md', 0, 0.15, 'dense-b-lower-dist'),
+    ];
+    const lexical = [
+      chunk('c.md', 0, 9.0, 'lexical-best-rank'),
+      chunk('c.md', 0, 2.0, 'lexical-worse-rank'),
+    ];
+    const out = fuseHybridResultsWithDiagnostics({
+      denseResults: dense,
+      lexicalResults: lexical,
+      k: 5,
+    });
+
+    const bySource = new Map(out.results.map((r) => [r.metadata.source, r]));
+    expect(bySource.get('a.md')?.pageContent).toBe('a.md::dense-best-rank');
+    expect(bySource.get('b.md')?.pageContent).toBe('b.md::dense-b-first');
+    expect(bySource.get('c.md')?.pageContent).toBe('c.md::lexical-best-rank');
+    expect(out.denseDistanceById.get('a.md#0')).toBe(0.25);
+    expect(out.denseDistanceById.get('b.md#0')).toBe(0.15);
+  });
+
   it('uses HYBRID_RRF_C by default and accepts an override', () => {
     // Sanity: HYBRID_RRF_C is the rrf module's DEFAULT_C.
     expect(HYBRID_RRF_C).toBe(DEFAULT_C);

@@ -45,6 +45,17 @@ const serialTestPathPatterns = [
 
 const serialTestMatch = serialTestPathPatterns.map(serialTestMatchFromPath);
 
+const babelTransformPackagePattern = [
+  '@langchain/community',
+  'mdast-util-[^/]+',
+  'micromark[^/]*',
+  'unist-util-[^/]+',
+  'character-entities',
+  'decode-named-character-reference',
+  'dequal',
+  'devlop',
+].join('|');
+
 const baseConfig = {
   preset: 'ts-jest',
   testEnvironment: 'node',
@@ -61,12 +72,12 @@ const baseConfig = {
     '^uuid$': '<rootDir>/src/test-support/uuid-shim.ts',
   },
   transform: {
-    // Issue #984 — @langchain/community's dist .cjs keeps lazy
-    // `await import('faiss-node')` calls; jest's CJS runtime cannot service
-    // real dynamic imports without --experimental-vm-modules (which breaks
-    // 153 other tests process-wide). Transform just this package so import()
-    // becomes require().
-    'node_modules/@langchain/community/.+\\.[cm]?js$': [
+    // Issue #984 / #1355 — @langchain/community's dist .cjs keeps lazy
+    // `await import('faiss-node')` calls, and mdast-util-from-markdown (+ its
+    // micromark/unist graph) is pure ESM; jest's CJS runtime cannot service
+    // either without --experimental-vm-modules (which breaks 153 other tests
+    // process-wide). Transform just these allowlisted packages via babel-jest.
+    [`node_modules/(?:${babelTransformPackagePattern})/.+\\.[cm]?js$`]: [
       'babel-jest',
       {
         plugins: [
@@ -82,7 +93,7 @@ const baseConfig = {
       },
     ],
   },
-  transformIgnorePatterns: ['/node_modules/(?!@langchain/community/)'],
+  transformIgnorePatterns: [`/node_modules/(?!(?:${babelTransformPackagePattern})/)`],
 };
 
 // Issue #661 — coverage is opt-in via `--coverage` (wired into
@@ -101,6 +112,7 @@ const coverageConfig = {
     '!src/**/__fixtures__/**',
     '!src/**/__property-tests__/**',
     '!src/**/__mocks__/**',
+    '!src/test-support/**',
     '!src/e2e/**',
     '!src/**/*.d.ts',
   ],

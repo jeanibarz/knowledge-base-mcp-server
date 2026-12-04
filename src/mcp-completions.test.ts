@@ -75,6 +75,38 @@ describe('completeMcpArgument', () => {
     })).resolves.toEqual({ completion: { values: [], hasMore: false } });
   });
 
+  it('returns EMPTY_COMPLETION instead of throwing on invalid/partial kb context or path prefix', async () => {
+    // Default listResources path: invalid kb authority and traversal/null prefixes.
+    await expect(completeMcpArgument({
+      ref: { type: 'ref/resource', uri: KB_RESOURCE_TEMPLATE_URI },
+      argument: { name: 'path', value: 'notes/' },
+      context: { arguments: { kb: '../escape' } },
+    })).resolves.toEqual({ completion: { values: [], hasMore: false } });
+
+    await expect(completeMcpArgument({
+      ref: { type: 'ref/resource', uri: KB_RESOURCE_TEMPLATE_URI },
+      argument: { name: 'path', value: '../secret' },
+      context: { arguments: { kb: 'work' } },
+    })).resolves.toEqual({ completion: { values: [], hasMore: false } });
+
+    await expect(completeMcpArgument({
+      ref: { type: 'ref/resource', uri: KB_RESOURCE_TEMPLATE_URI },
+      argument: { name: 'path', value: 'bad\0prefix' },
+      context: { arguments: { kb: 'work' } },
+    })).resolves.toEqual({ completion: { values: [], hasMore: false } });
+
+    // Injected listResourcePaths errors also degrade to EMPTY_COMPLETION.
+    await expect(completeMcpArgument({
+      ref: { type: 'ref/resource', uri: KB_RESOURCE_TEMPLATE_URI },
+      argument: { name: 'path', value: 'notes/' },
+      context: { arguments: { kb: 'work' } },
+    }, {
+      listResourcePaths: async () => {
+        throw new Error('invalid resources/list filter');
+      },
+    })).resolves.toEqual({ completion: { values: [], hasMore: false } });
+  });
+
   it('completes prompt knowledge_base_name arguments from KB names', async () => {
     const result = await completeMcpArgument({
       ref: { type: 'ref/prompt', name: 'cite_sources' },

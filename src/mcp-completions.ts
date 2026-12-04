@@ -15,6 +15,8 @@ import { listRegisteredModels } from './model-resolution.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import { KB_PROMPT_TEMPLATES } from './config/mcp-descriptions.js';
 import { listKnowledgeBases } from './kb-fs.js';
+import { isValidKbName } from './kb-paths.js';
+import { normalizeDocumentPrefix } from './kb-document-listing.js';
 import { listResources, parseKnowledgeBaseResourceUri } from './mcp-resources.js';
 
 const KB_RESOURCE_TEMPLATE_URI = 'kb://{kb}/{path}';
@@ -81,11 +83,16 @@ async function defaultListModelIds(): Promise<string[]> {
 }
 
 async function defaultListResourcePaths(kbName: string, prefix: string, limit: number): Promise<PathCompletionPage> {
-  const listed = await listResources({
-    kbName,
-    prefix,
-    limit,
-  });
+  let listed: Awaited<ReturnType<typeof listResources>>;
+  try {
+    listed = await listResources({
+      kbName,
+      prefix,
+      limit,
+    });
+  } catch {
+    return { values: [], hasMore: false };
+  }
   const values: string[] = [];
   for (const resource of listed.resources) {
     try {
@@ -117,9 +124,22 @@ async function completeResourcePath(
   deps: Required<McpCompletionDependencies>,
 ): Promise<CompleteResult> {
   const kbName = params.context?.arguments?.kb;
-  if (kbName === undefined || kbName.trim() === '') return EMPTY_COMPLETION;
+  if (kbName === undefined || kbName.trim() === '' || !isValidKbName(kbName)) {
+    return EMPTY_COMPLETION;
+  }
 
-  const page = await deps.listResourcePaths(kbName, params.argument.value, MAX_COMPLETION_VALUES + 1);
+  try {
+    normalizeDocumentPrefix(params.argument.value);
+  } catch {
+    return EMPTY_COMPLETION;
+  }
+
+  let page: PathCompletionPage;
+  try {
+    page = await deps.listResourcePaths(kbName, params.argument.value, MAX_COMPLETION_VALUES + 1);
+  } catch {
+    return EMPTY_COMPLETION;
+  }
   return resultFromValues(page.values, {
     total: page.total,
     hasMore: page.hasMore || page.values.length > MAX_COMPLETION_VALUES,
