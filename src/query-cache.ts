@@ -11,13 +11,20 @@ import {
   KB_QUERY_CACHE_LRU_MAX,
   KB_QUERY_CACHE_SINGLE_FLIGHT,
 } from './config/cache.js';
+import {
+  DISK_SIZE_RECONCILE_INTERVAL,
+  LruMap,
+  evictOldestFilesAsync,
+  fileSizeIfPresentAsync,
+  isPlainJsonObject,
+  type DiskEntryFile,
+  type DiskWriteResult,
+} from './disk-cache-utils.js';
 import { pathExists } from './file-utils.js';
 import { logger } from './logger.js';
 import { isValidModelId } from './model-id.js';
 
 export const QUERY_CACHE_SCHEMA_VERSION = 'kb-query-cache.v1';
-
-const DISK_SIZE_RECONCILE_INTERVAL = 64;
 
 export type QueryCacheLookupStatus = 'hit_l1' | 'hit_disk' | 'miss' | 'bypass' | 'disabled';
 export type QueryCacheOutcome = 'memory_hit' | 'disk_hit' | 'miss' | 'bypass' | 'disabled';
@@ -77,49 +84,12 @@ interface CacheMeta {
   vector_sha256?: string;
 }
 
-interface DiskWriteResult {
-  previousSize: number;
-  size: number;
-}
-
-class LruVectorCache {
-  private readonly values = new Map<string, number[]>();
-  constructor(private readonly maxEntries: number) {}
-
-  get size(): number {
-    return this.values.size;
-  }
-
-  clear(): void {
-    this.values.clear();
-  }
-
-  get(key: string): number[] | null {
-    const value = this.values.get(key);
-    if (value === undefined) return null;
-    this.values.delete(key);
-    this.values.set(key, value);
-    return value.slice();
-  }
-
-  set(key: string, value: readonly number[]): void {
-    if (this.maxEntries <= 0) return;
-    if (this.values.has(key)) this.values.delete(key);
-    this.values.set(key, Array.from(value));
-    while (this.values.size > this.maxEntries) {
-      const oldest = this.values.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.values.delete(oldest);
-    }
-  }
-}
-
 export class QueryEmbeddingCache {
   private readonly indexPath: string;
   private readonly enabled: boolean;
   private readonly diskMaxBytes: number;
   private readonly singleFlight: boolean;
-  private readonly l1: LruVectorCache;
+  private readonly l1: LruMap<string, number[]>;
   private readonly inFlight = new Map<string, Promise<number[]>>();
   private diskWriteQueue: Promise<void> = Promise.resolve();
   private diskBytes: number | undefined;
@@ -143,7 +113,7 @@ export class QueryEmbeddingCache {
     this.enabled = options.enabled ?? KB_QUERY_CACHE_ENABLED;
     this.diskMaxBytes = options.diskMaxBytes ?? KB_QUERY_CACHE_DISK_MAX_BYTES;
     this.singleFlight = options.singleFlight ?? false;
-    this.l1 = new LruVectorCache(options.lruMax ?? KB_QUERY_CACHE_LRU_MAX);
+    this.l1 = new LruMap<string, number[]>(options.lruMax ?? KB_QUERY_CACHE_LRU_MAX);
   }
 
   clearMemory(): void {
@@ -200,16 +170,16 @@ export class QueryEmbeddingCache {
     });
 
     const memoryHit = this.l1.get(paths.cacheKey);
-    if (memoryHit !== null) {
+    if (memoryHit !== undefined) {
       this.hitsL1 += 1;
       recordOutcome('hit');
-      return record(memoryHit, 'hit_l1', 'memory_hit');
+      return record(memoryHit.slice(), 'hit_l1', 'memory_hit');
     }
 
     const diskHit = await this.readDisk(paths);
     if (diskHit !== null) {
       this.hitsDisk += 1;
-      this.l1.set(paths.cacheKey, diskHit);
+      this.l1.set(paths.cacheKey, Array.from(diskHit));
       recordOutcome('hit');
       return record(diskHit.slice(), 'hit_disk', 'disk_hit');
     }
@@ -228,7 +198,7 @@ export class QueryEmbeddingCache {
       pending = (async () => {
         const embedding = await args.embed();
         const stableEmbedding = toFloat32Numbers(embedding);
-        this.l1.set(paths.cacheKey, stableEmbedding);
+        this.l1.set(paths.cacheKey, Array.from(stableEmbedding));
         try {
           await this.withDiskWriteQueue(async () => {
             await this.ensureDiskSize();
@@ -275,7 +245,7 @@ export class QueryEmbeddingCache {
   }
 
   private async readDisk(paths: QueryCachePaths): Promise<number[] | null> {
-    let meta: CacheMeta;
+    let parsedMeta: unknown;
     let raw: string;
     try {
       raw = await fsp.readFile(paths.metaPath, 'utf-8');
@@ -284,14 +254,20 @@ export class QueryEmbeddingCache {
       return null;
     }
     try {
-      meta = JSON.parse(raw) as CacheMeta;
+      parsedMeta = JSON.parse(raw) as unknown;
     } catch {
       await this.recordCorrupt(paths);
       return null;
     }
+    if (!isPlainJsonObject(parsedMeta)) {
+      await this.recordCorrupt(paths);
+      return null;
+    }
+    const meta = parsedMeta as Partial<CacheMeta>;
     if (
       meta.schema_version !== QUERY_CACHE_SCHEMA_VERSION ||
       meta.model_id !== paths.modelId ||
+      typeof meta.dim !== 'number' ||
       !Number.isInteger(meta.dim) ||
       meta.dim <= 0
     ) {
@@ -338,7 +314,7 @@ export class QueryEmbeddingCache {
     const vectorTmp = `${paths.vectorPath}.${process.pid}.${Date.now()}.tmp`;
     const metaTmp = `${paths.metaPath}.${process.pid}.${Date.now()}.tmp`;
     try {
-      const previousSize = await fileSizeIfPresent(paths.vectorPath);
+      const previousSize = await fileSizeIfPresentAsync(paths.vectorPath);
       const buffer = Buffer.allocUnsafe(embedding.length * 4);
       embedding.forEach((value, index) => buffer.writeFloatLE(value, index * 4));
       const meta: CacheMeta = {
@@ -381,19 +357,9 @@ export class QueryEmbeddingCache {
     if (this.diskBytes === undefined || this.diskBytes <= this.diskMaxBytes) return;
 
     const files = await listCacheVectorFiles(queryCacheRoot(this.indexPath));
-    let total = files.reduce((sum, file) => sum + file.size, 0);
-    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const file of files) {
-      if (total <= this.diskMaxBytes) break;
-      const vectorRemoved = await fsp.unlink(file.path).then(
-        () => true,
-        (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
-      );
-      if (!vectorRemoved) continue;
+    this.diskBytes = await evictOldestFilesAsync(files, this.diskMaxBytes, async (file) => {
       await fsp.unlink(file.path.replace(/\.f32$/, '.meta.json')).catch(() => undefined);
-      total -= file.size;
-    }
-    this.diskBytes = total;
+    });
     this.writesSinceReconcile = 0;
   }
 
@@ -496,10 +462,6 @@ export async function queryCacheDiskSizeBytes(indexPath: string = FAISS_INDEX_PA
   return files.reduce((sum, file) => sum + file.size, 0);
 }
 
-export function __resetQueryEmbeddingCacheForTests(): void {
-  queryEmbeddingCache.clearMemory();
-}
-
 export const queryEmbeddingCache = new QueryEmbeddingCache({
   singleFlight: KB_QUERY_CACHE_SINGLE_FLIGHT,
 });
@@ -520,16 +482,7 @@ function isSha256Hex(value: string): boolean {
   return /^[0-9a-f]{64}$/.test(value);
 }
 
-async function fileSizeIfPresent(file: string): Promise<number> {
-  try {
-    return (await fsp.stat(file)).size;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw err;
-  }
-}
-
-async function listCacheVectorFiles(root: string): Promise<Array<{ path: string; size: number; mtimeMs: number }>> {
+async function listCacheVectorFiles(root: string): Promise<DiskEntryFile[]> {
   if (!(await pathExists(root))) return [];
   const out: Array<{ path: string; size: number; mtimeMs: number }> = [];
   async function walk(dir: string): Promise<void> {

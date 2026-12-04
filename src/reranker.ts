@@ -18,6 +18,7 @@ import {
   type RerankOverride,
   type RerankerConfig,
 } from './config/reranker.js';
+import { LruMap } from './disk-cache-utils.js';
 import { DiskTieredRerankScoreCache } from './rerank-cache-disk.js';
 import { logger } from './logger.js';
 import { rerankMetrics } from './metrics-recording.js';
@@ -42,7 +43,27 @@ export {
 
 export interface Reranker {
   id: string;
+  /** Optional cache-key discriminator (e.g., quantization/dtype variant); defaults to `id`. */
+  cacheKeyId?: string;
   rerank(query: string, candidates: string[]): Promise<number[]>;
+}
+
+/**
+ * Derive the rerank score-cache model discriminator, incorporating the active
+ * execution/quantization settings (`KB_RERANK_DEVICE`, `KB_RERANK_DTYPE`) so
+ * switching between quantized CPU and full-precision GPU does not collide on
+ * cached cross-encoder scores.
+ */
+export function rerankCacheModelId(
+  model: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const device = env.KB_RERANK_DEVICE?.trim() ?? '';
+  const dtype = env.KB_RERANK_DTYPE?.trim() ?? '';
+  const variant = device
+    ? `${device}:${dtype || 'default'}`
+    : 'quantized';
+  return `${model}@${variant}`;
 }
 
 export interface RerankableDocument extends Document {
@@ -83,29 +104,21 @@ export interface ApplyRerankerInput<T extends RerankableDocument> {
 }
 
 export class InMemoryRerankScoreCache implements RerankScoreCache {
-  private readonly values = new Map<string, number>();
+  private readonly values: LruMap<string, number>;
 
-  constructor(private readonly options: { maxEntries: number } = { maxEntries: 512 }) {}
+  constructor(options: { maxEntries: number } = { maxEntries: 512 }) {
+    this.values = new LruMap<string, number>(options.maxEntries);
+  }
 
   get(modelId: string, query: string, candidateText: string): number | null {
     const key = rerankCacheKey(modelId, query, candidateText);
     const value = this.values.get(key);
-    if (value === undefined) return null;
-    this.values.delete(key);
-    this.values.set(key, value);
-    return value;
+    return value === undefined ? null : value;
   }
 
   set(modelId: string, query: string, candidateText: string, score: number): void {
-    if (this.options.maxEntries <= 0) return;
     const key = rerankCacheKey(modelId, query, candidateText);
-    if (this.values.has(key)) this.values.delete(key);
     this.values.set(key, score);
-    while (this.values.size > this.options.maxEntries) {
-      const oldest = this.values.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.values.delete(oldest);
-    }
   }
 }
 
@@ -136,12 +149,13 @@ export function setRerankerFactoryForTests(factory: RerankerFactory | null): () 
 }
 
 export async function getDefaultReranker(config: RerankerConfig): Promise<Reranker> {
-  let promise = providerCache.get(config.model);
+  const providerKey = rerankCacheModelId(config.model);
+  let promise = providerCache.get(providerKey);
   if (promise === undefined) {
     promise = rerankerFactory(config);
-    providerCache.set(config.model, promise);
+    providerCache.set(providerKey, promise);
     promise.catch(() => {
-      if (providerCache.get(config.model) === promise) providerCache.delete(config.model);
+      if (providerCache.get(providerKey) === promise) providerCache.delete(providerKey);
     });
   }
   return promise;
@@ -235,9 +249,11 @@ export async function rerankFusedResults<T extends RerankableDocument>(
   const misses: Array<{ index: number; text: string }> = [];
   let cacheHits = 0;
 
+  const cacheModelId = input.reranker.cacheKeyId ?? input.reranker.id;
+
   block.forEach((candidate, index) => {
     const text = candidate.pageContent;
-    const cached = input.cache?.get(input.reranker.id, input.query, text) ?? null;
+    const cached = input.cache?.get(cacheModelId, input.query, text) ?? null;
     if (cached === null) {
       misses.push({ index, text });
     } else {
@@ -258,7 +274,7 @@ export async function rerankFusedResults<T extends RerankableDocument>(
         }
         const miss = misses[idx];
         scores[miss.index] = score;
-        input.cache?.set(input.reranker.id, input.query, miss.text, score);
+        input.cache?.set(cacheModelId, input.query, miss.text, score);
       });
     }
   } catch (err) {
@@ -414,6 +430,7 @@ export async function loadTransformers(
 class TransformersJsReranker implements Reranker {
   private constructor(
     readonly id: string,
+    readonly cacheKeyId: string,
     private readonly tokenizer: Tokenizer,
     private readonly model: SequenceClassificationModel,
     // #746 — 0 keeps the single-call path; >0 sub-batches inference to bound peak memory.
@@ -435,7 +452,13 @@ class TransformersJsReranker implements Reranker {
       mod.AutoTokenizer.from_pretrained(model),
       mod.AutoModelForSequenceClassification.from_pretrained(model, modelOptions),
     ]);
-    return new TransformersJsReranker(model, tokenizer, classifier, parseRerankBatchSize());
+    return new TransformersJsReranker(
+      model,
+      rerankCacheModelId(model, process.env),
+      tokenizer,
+      classifier,
+      parseRerankBatchSize(),
+    );
   }
 
   async rerank(query: string, candidates: string[]): Promise<number[]> {

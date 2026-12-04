@@ -18,8 +18,7 @@ import { relevanceGateMetrics } from './relevance-gate-metrics.js';
 import { llmCallMetrics, type LlmCallMetrics } from './metrics-recording.js';
 import {
   excludesLlmContext,
-  normalizeKbSensitivityPolicy,
-  readLlmContextPolicy,
+  hydrateSensitivityPoliciesFromSource,
 } from './sensitivity-policy.js';
 
 export type RelevanceGateOverride = 'on' | 'off' | undefined;
@@ -247,22 +246,18 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
   }
 
   const hydratedCandidates = await hydrateSensitivityPoliciesFromSource(input.candidates);
-  // A second read is deliberately immediately before cache-key construction
-  // and lookup. A source may change while retrieval metadata is prepared; a
-  // stale public verdict must never be replayed for newly protected content.
-  const boundaryHydratedCandidates = await hydrateSensitivityPoliciesFromSource(hydratedCandidates);
   const effectiveInput: RelevanceGateInput<T> = {
     ...input,
-    candidates: boundaryHydratedCandidates,
+    candidates: hydratedCandidates,
   };
-  let {
+  const {
     rows,
     policyExcludedRows,
     gateRows,
     lexicalHitIds,
   } = partitionCandidates(effectiveInput);
 
-  let cacheKey = buildCacheKey(effectiveInput, config, lexicalHitIds);
+  const cacheKey = buildCacheKey(effectiveInput, config, lexicalHitIds);
   const cached = verdictCache.get(cacheKey);
   if (cached !== undefined) {
     llmMetrics.recordCacheOutcome('gate', 'hit');
@@ -315,12 +310,6 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
     survivors = applyA2(afterA1, dropped, effectiveInput.denseDistanceById);
     judge = { status: 'failed', reason: 'KB_GATE_LLM_ENDPOINT unset; degraded to A2' };
   } else {
-    // Re-read immediately before the LLM path starts. The synchronous
-    // partition and prompt-candidate construction that follow this await use
-    // the latest observed policy, rather than the cache-preparation snapshot.
-    effectiveInput.candidates = await hydrateSensitivityPoliciesFromSource(effectiveInput.candidates);
-    ({ rows, policyExcludedRows, gateRows, lexicalHitIds } = partitionCandidates(effectiveInput));
-    cacheKey = buildCacheKey(effectiveInput, config, lexicalHitIds);
     afterA1 = applyA1(
       gateRows,
       effectiveInput.denseDistanceById,
@@ -739,89 +728,6 @@ function buildVerdict(input: {
     dropped: input.dropped ?? [],
     judge: input.judge,
     empty_verdict_enabled: input.emptyVerdictEnabled,
-  };
-}
-
-async function hydrateSensitivityPoliciesFromSource<T extends RelevanceGateCandidate>(
-  candidates: T[],
-): Promise<T[]> {
-  const policyBySource = new Map<string, Promise<Awaited<ReturnType<typeof readLlmContextPolicy>>>>();
-
-  return Promise.all(candidates.map(async (candidate) => {
-    const metadata = candidate.metadata as Record<string, unknown>;
-    const source = metadata.source;
-    if (typeof source !== 'string' || source.trim().length === 0) {
-      // Without a source path the current frontmatter policy cannot be
-      // verified, so retain the result only as retrieval data and exclude it
-      // from every LLM prompt.
-      return excludesLlmContext(metadata)
-        ? candidate
-        : markLlmContextExcluded(candidate, metadata);
-    }
-
-    let sourcePolicyPromise = policyBySource.get(source);
-    if (sourcePolicyPromise === undefined) {
-      sourcePolicyPromise = readLlmContextPolicy(source);
-      policyBySource.set(source, sourcePolicyPromise);
-    }
-    const sourcePolicy = await sourcePolicyPromise;
-
-    if (!sourcePolicy.readable || !sourcePolicy.valid) {
-      // A candidate whose source cannot be verified is preserved for retrieval
-      // but excluded from every LLM prompt. This boundary must fail closed.
-      return excludesLlmContext(metadata)
-        ? candidate
-        : markLlmContextExcluded(candidate, metadata);
-    }
-
-    const frontmatter = metadata.frontmatter;
-    const frontmatterObject =
-      frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter)
-        ? frontmatter as Record<string, unknown>
-        : {};
-    if (sourcePolicy.policy === undefined && !Object.prototype.hasOwnProperty.call(frontmatterObject, 'kb_policy')) {
-      return candidate;
-    }
-    const hydratedFrontmatter = { ...frontmatterObject };
-    if (sourcePolicy.policy === undefined) {
-      delete hydratedFrontmatter.kb_policy;
-    } else {
-      hydratedFrontmatter.kb_policy = sourcePolicy.policy;
-    }
-    return {
-      ...candidate,
-      metadata: {
-        ...metadata,
-        frontmatter: {
-          ...hydratedFrontmatter,
-        },
-      },
-    };
-  }));
-}
-
-function markLlmContextExcluded<T extends RelevanceGateCandidate>(
-  candidate: T,
-  metadata: Record<string, unknown>,
-): T {
-  const frontmatter = metadata.frontmatter;
-  const frontmatterObject =
-    frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter)
-      ? frontmatter as Record<string, unknown>
-      : {};
-  const existingPolicy = normalizeKbSensitivityPolicy(frontmatterObject.kb_policy) ?? {};
-  return {
-    ...candidate,
-    metadata: {
-      ...metadata,
-      frontmatter: {
-        ...frontmatterObject,
-        kb_policy: {
-          ...existingPolicy,
-          no_llm_context: true,
-        },
-      },
-    },
   };
 }
 

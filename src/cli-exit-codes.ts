@@ -36,7 +36,6 @@ export const EXIT = Object.freeze({
 } as const);
 
 export type ExitCodeName = keyof typeof EXIT;
-export type ExitCode = (typeof EXIT)[ExitCodeName];
 
 /**
  * Human-readable descriptions for each exit code. Kept alongside `EXIT` so the

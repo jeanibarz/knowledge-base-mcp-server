@@ -5,6 +5,8 @@ import * as path from 'path';
 import {
   decideResourceRead,
   excludesLlmContext,
+  hydrateSensitivityPoliciesFromSource,
+  markLlmContextExcluded,
   normalizeKbSensitivityPolicy,
   readLlmContextPolicy,
   resolveResourceReadAccess,
@@ -305,6 +307,49 @@ describe('readLlmContextPolicy', () => {
         valid: true,
         policy: { no_llm_context: true, resource_read: 'deny' },
       });
+    });
+  });
+});
+
+describe('hydrateSensitivityPoliciesFromSource and markLlmContextExcluded (#1354)', () => {
+  async function withTempPolicyFile(
+    contents: string,
+    run: (source: string) => Promise<void>,
+  ): Promise<void> {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hydrate-policy-'));
+    const source = path.join(tempDir, 'doc.md');
+    try {
+      await fsp.writeFile(source, contents, 'utf-8');
+      await run(source);
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  it('marks items without a source or with an unreadable source as no_llm_context', async () => {
+    const missing = { metadata: {} as Record<string, unknown> };
+    const unreadable = { metadata: { source: '/nonexistent/kb-missing-file.md' } as Record<string, unknown> };
+    const hydrated = await hydrateSensitivityPoliciesFromSource([missing, unreadable]);
+    expect(excludesLlmContext(hydrated[0].metadata)).toBe(true);
+    expect(excludesLlmContext(hydrated[1].metadata)).toBe(true);
+  });
+
+  it('hydrates live kb_policy from disk and clears stale kb_policy when removed', async () => {
+    await withTempPolicyFile('---\nkb_policy:\n  no_llm_context: true\n  sensitivity: restricted\n---\nbody\n', async (source) => {
+      const item = { metadata: { source } as Record<string, unknown> };
+      const [hydrated] = await hydrateSensitivityPoliciesFromSource([item]);
+      expect(excludesLlmContext(hydrated.metadata)).toBe(true);
+      expect(sensitivityPolicyFromMetadata(hydrated.metadata)).toEqual({
+        no_llm_context: true,
+        sensitivity: 'restricted',
+      });
+    });
+
+    await withTempPolicyFile('plain body without policy\n', async (source) => {
+      const stale = markLlmContextExcluded({ metadata: { source } as Record<string, unknown> });
+      expect(excludesLlmContext(stale.metadata)).toBe(true);
+      const [refreshed] = await hydrateSensitivityPoliciesFromSource([stale]);
+      expect(excludesLlmContext(refreshed.metadata)).toBe(false);
     });
   });
 });

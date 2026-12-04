@@ -7,6 +7,10 @@ import type { FaissIndexManager } from './FaissIndexManager.js';
 import { auditEnabled, recordMutation, sha256OfFileOrNull } from './audit-log.js';
 import { toError } from './error-utils.js';
 import { KBError, type KBErrorCode } from './errors.js';
+import {
+  activeModelResolutionErrorResult,
+  mcpErrorContent,
+} from './mcp-error-content.js';
 import { resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
 import { logger } from './logger.js';
@@ -59,19 +63,6 @@ export interface AddDocumentArgs {
 export interface DeleteDocumentArgs {
   knowledge_base_name: string;
   path: string;
-}
-
-function mcpErrorContent(error: Error): TextContent {
-  const code: KBErrorCode = error instanceof KBError ? error.code : 'INTERNAL';
-  return {
-    type: 'text',
-    text: JSON.stringify({
-      error: {
-        code,
-        message: error.message,
-      },
-    }),
-  };
 }
 
 function addDocumentRollbackErrorContent(error: AddDocumentRollbackError): TextContent {
@@ -334,7 +325,7 @@ export async function handleAddDocument(
     } catch (error: unknown) {
       if (error instanceof ActiveModelResolutionError) {
         await auditOnExit(error);
-        return { content: [{ type: 'text', text: error.message }], isError: true };
+        return activeModelResolutionErrorResult(error);
       }
       if (error instanceof AddDocumentRollbackError) {
         logger.error('Error adding document:', error);
@@ -439,7 +430,7 @@ export async function handleDeleteDocument(
     } catch (error: unknown) {
       if (error instanceof ActiveModelResolutionError) {
         await auditOnExit(error);
-        return { content: [{ type: 'text', text: error.message }], isError: true };
+        return activeModelResolutionErrorResult(error);
       }
       const err = toError(error);
       logger.error('Error deleting document:', err);

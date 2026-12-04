@@ -27,7 +27,7 @@ export interface DoctorBugReportOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   command?: string[];
-  buildDoctorReport?: () => Promise<DoctorReport>;
+  buildDoctorReport: () => Promise<DoctorReport>;
   runStats?: (args: string[]) => Promise<number>;
   runLogs?: (args: string[]) => Promise<number>;
 }
@@ -59,7 +59,7 @@ interface CommandBundleResult {
 }
 
 export async function createDoctorBugReportBundle(
-  options: DoctorBugReportOptions = {},
+  options: DoctorBugReportOptions,
 ): Promise<DoctorBugReportResult> {
   const now = options.now ?? new Date();
   const createdAt = now.toISOString();
@@ -86,7 +86,7 @@ export async function createDoctorBugReportBundle(
     written.push({ name, redaction: redacted.summary });
   };
 
-  await writeJson('doctor.json', await (options.buildDoctorReport ?? defaultBuildDoctorReport)());
+  await writeJson('doctor.json', await options.buildDoctorReport());
   await writeCapturedJson(
     'stats.json',
     async () => captureProcessOutput(() => (options.runStats ?? runStats)(['--format=json'])),
@@ -145,14 +145,6 @@ async function writePrivateUtf8File(
 
 function isPosixPermissionsSupported(): boolean {
   return process.platform !== 'win32';
-}
-
-async function defaultBuildDoctorReport(): Promise<DoctorReport> {
-  const { buildDoctorReport } = await import('./cli-doctor.js');
-  // Issue #966 — the fallback builder used when no builder is injected must
-  // not load a chat model on the GPU (the CLI injects `probeLlmChat: --llm`;
-  // this keeps any future caller safe-by-default too).
-  return buildDoctorReport({ probeLlmChat: false });
 }
 
 function redactJsonValue(value: unknown): { value: unknown; redaction: RedactionSummary } {

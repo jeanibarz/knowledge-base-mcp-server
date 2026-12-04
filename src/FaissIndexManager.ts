@@ -6,7 +6,7 @@ import { Document } from "@langchain/core/documents";
 import { emitCanonicalLog, type CanonicalProcess } from './canonical-log.js';
 import { createEmbeddingsClient, embeddingTaskPrefixesFor, type EmbeddingsClient } from './embedding-provider.js';
 import { handleFsOperationError, isPermissionError, toError } from './error-utils.js';
-import { calculateSHA256, pathExists } from './file-utils.js';
+import { calculateSHA256, pathExists, writeFileAtomicDurable } from './file-utils.js';
 import {
   buildChunkManifest,
   buildChunkDocuments,
@@ -125,9 +125,7 @@ export { MigrationRefusedError } from './layout-bootstrap.js';
  * `${PATH}/models/<id>/model_name.txt`. Tmp+rename is atomic on POSIX.
  */
 async function writeModelNameAtomic(modelNameFile: string, modelName: string): Promise<void> {
-  const tmp = `${modelNameFile}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, modelName, 'utf-8');
-  await fsp.rename(tmp, modelNameFile);
+  await writeFileAtomicDurable(modelNameFile, modelName);
 }
 
 function canonicalProcessFromArgv(): CanonicalProcess {
@@ -708,21 +706,11 @@ export class FaissIndexManager {
   private async persistIndexUpdateSummary(summary: IndexUpdateSummary): Promise<void> {
     await fsp.mkdir(this.modelDir, { recursive: true });
     const summaryPath = path.join(this.modelDir, LAST_INDEX_UPDATE_SUMMARY_FILE);
-    const tmpPath = path.join(
-      this.modelDir,
-      `.${LAST_INDEX_UPDATE_SUMMARY_FILE}.${process.pid}.${process.hrtime.bigint()}.tmp`,
-    );
     const payload = {
       schema_version: LAST_INDEX_UPDATE_SUMMARY_SCHEMA_VERSION,
       summary: cloneIndexUpdateSummary(summary),
     };
-    try {
-      await fsp.writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf-8', mode: 0o600 });
-      await fsp.rename(tmpPath, summaryPath);
-    } catch (err) {
-      await fsp.rm(tmpPath, { force: true }).catch(() => undefined);
-      throw err;
-    }
+    await writeFileAtomicDurable(summaryPath, JSON.stringify(payload), { mode: 0o600 });
   }
 
   /** RFC 013 §4.8 — process-global, idempotent layout bootstrap. */

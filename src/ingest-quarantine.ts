@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { classifyKbSearchError, type SearchFailureCategory } from './search-errors-core.js';
 import { toError } from './error-utils.js';
+import { writeFileAtomicDurable } from './file-utils.js';
 import { assertNoTraversal } from './kb-fs.js';
 import { IngestSecretDetectedError } from './secret-scanner.js';
 import { withSidecarLock } from './write-lock.js';
@@ -499,10 +500,8 @@ async function writeManifestUnlocked(kbPath: string, records: IngestQuarantineRe
     return;
   }
   await fsp.mkdir(path.dirname(manifestPath), { recursive: true });
-  const tmpPath = `${manifestPath}.${process.pid}.tmp`;
   const body = records.map((record) => JSON.stringify(record)).join('\n') + '\n';
-  await fsp.writeFile(tmpPath, body, 'utf-8');
-  await fsp.rename(tmpPath, manifestPath);
+  await writeFileAtomicDurable(manifestPath, body);
 }
 
 function isManifestRecord(value: unknown): value is IngestQuarantineRecord {

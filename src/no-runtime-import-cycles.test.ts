@@ -82,6 +82,7 @@ function stripComments(source: string): string {
 const FROM_STATEMENT = /(?:import|export)\s+([^;]*?)\bfrom\s*['"]([^'"]+)['"]/gs;
 // Bare side-effect import: `import './foo.js';`.
 const BARE_IMPORT = /\bimport\s*['"]([^'"]+)['"]/g;
+const DYNAMIC_IMPORT = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const REQUIRE_CALL = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 /**
@@ -119,6 +120,30 @@ function runtimeImportSpecifiers(source: string): string[] {
   return found;
 }
 
+/** Every module specifier reached by any static, type-only, or dynamic edge. */
+function allImportSpecifiers(source: string): string[] {
+  const found: string[] = [];
+  const clean = stripComments(source);
+  for (const match of clean.matchAll(FROM_STATEMENT)) found.push(match[2]);
+  for (const match of clean.matchAll(BARE_IMPORT)) found.push(match[1]);
+  for (const match of clean.matchAll(DYNAMIC_IMPORT)) found.push(match[1]);
+  for (const match of clean.matchAll(REQUIRE_CALL)) found.push(match[1]);
+  return found;
+}
+
+/** Collect all `.ts` files under `dir` (including tests, excluding fixtures). */
+function collectAllTsFiles(dir: string, acc: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectAllTsFiles(full, acc);
+    } else if (entry.name.endsWith('.ts')) {
+      acc.push(full);
+    }
+  }
+  return acc;
+}
+
 /** Resolve a relative specifier to an on-disk production `.ts` file, if any. */
 function resolveSpecifier(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null; // package import, out of scope
@@ -127,13 +152,16 @@ function resolveSpecifier(fromFile: string, specifier: string): string | null {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Build the directed runtime-edge graph and run DFS cycle detection. */
-function findRuntimeImportCycles(files: readonly string[]): string[][] {
+/** Build a directed import graph with `extractEdges` and run DFS cycle detection. */
+function findImportCycles(
+  files: readonly string[],
+  extractEdges: (source: string) => string[],
+): string[][] {
   const graph = new Map<string, Set<string>>();
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf-8');
     const edges = new Set<string>();
-    for (const specifier of runtimeImportSpecifiers(source)) {
+    for (const specifier of extractEdges(source)) {
       const resolved = resolveSpecifier(file, specifier);
       if (resolved && resolved !== file) edges.add(resolved);
     }
@@ -166,6 +194,10 @@ function findRuntimeImportCycles(files: readonly string[]): string[][] {
     if (color.get(f) === WHITE) dfs(f, []);
   }
   return cycles;
+}
+
+function findRuntimeImportCycles(files: readonly string[]): string[][] {
+  return findImportCycles(files, runtimeImportSpecifiers);
 }
 
 describe('issue #1006 runtime import-cycle guard: detector', () => {
@@ -208,5 +240,24 @@ describe('issue #1006: production modules do not form a runtime import cycle', (
     // Extract the shared type/class into a `*-types.ts` leaf module
     // instead of adding an exception — see the module doc comment above.
     expect(described).toEqual([]);
+  });
+
+  it('has zero cycles across all static, type-only, and dynamic imports (issue #1354)', () => {
+    const cycles = findImportCycles(productionFiles, allImportSpecifiers);
+    const described = cycles.map((cycle) =>
+      cycle.map((f) => path.relative(SRC_DIR, f)).join(' -> '),
+    );
+    expect(described).toEqual([]);
+  });
+
+  it('contains zero raw NUL (0x00) bytes across src/**/*.ts (issue #1354)', () => {
+    const offending: string[] = [];
+    for (const file of collectAllTsFiles(SRC_DIR)) {
+      const offset = fs.readFileSync(file).indexOf(0);
+      if (offset !== -1) {
+        offending.push(`${path.relative(SRC_DIR, file)}@${offset}`);
+      }
+    }
+    expect(offending).toEqual([]);
   });
 });

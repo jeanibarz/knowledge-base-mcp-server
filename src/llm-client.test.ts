@@ -9,6 +9,7 @@ import {
   probeLlmEndpoint,
 } from './llm-client.js';
 import { llmCallMetrics } from './metrics-recording.js';
+import type { LlmChatMessage } from './llm-types.js';
 import { providerBreakerRegistry } from './provider-breaker.js';
 
 describe('llm-client', () => {
@@ -31,6 +32,8 @@ describe('llm-client', () => {
   });
 
   it('normalizes base URLs to chat-completions endpoints', () => {
+    const sampleMessage: LlmChatMessage = { role: 'user', content: 'ping' };
+    expect(sampleMessage.role).toBe('user');
     expect(normalizeChatEndpoint('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080/v1/chat/completions');
     expect(normalizeChatEndpoint('http://127.0.0.1:8080/v1/chat/completions')).toBe('http://127.0.0.1:8080/v1/chat/completions');
     expect(deriveHealthUrl('http://127.0.0.1:8080/v1/chat/completions')).toBe('http://127.0.0.1:8080/health');

@@ -18,8 +18,11 @@ import * as path from 'path';
 import * as properLockfile from 'proper-lockfile';
 import { classifyCanonicalError, emitCanonicalLog, type CanonicalError } from './canonical-log.js';
 import { FAISS_INDEX_PATH } from './config/paths.js';
+import { WriteLockContentionError } from './errors.js';
 import { logger } from './logger.js';
 import { writeLockMetrics, type WriteLockResourceKind } from './metrics-recording.js';
+
+export { WriteLockContentionError } from './errors.js';
 
 export const WRITE_LOCK_STALE_MS = 10_000;
 
@@ -58,21 +61,6 @@ const SIDECAR_LOCK_OPTS_BASE: Omit<properLockfile.LockOptions, 'lockfilePath'> =
   stale: 30_000,
   retries: { retries: 10, factor: 1.5, minTimeout: 50, maxTimeout: 500 },
 };
-
-export class WriteLockContentionError extends Error {
-  readonly code = 'REFRESH_LOCK_BUSY';
-  readonly resource: string;
-  readonly lockPath: string;
-  readonly causeMessage: string;
-
-  constructor(opts: { resource: string; lockPath: string; causeMessage: string }) {
-    super('Refresh lock is already held for this model. Retry after the current refresh finishes.');
-    this.name = 'WriteLockContentionError';
-    this.resource = opts.resource;
-    this.lockPath = opts.lockPath;
-    this.causeMessage = opts.causeMessage;
-  }
-}
 
 function isLockContentionError(err: unknown): boolean {
   const code = (err as { code?: unknown })?.code;

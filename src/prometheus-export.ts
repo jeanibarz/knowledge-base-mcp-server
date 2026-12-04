@@ -919,7 +919,7 @@ function providerCircuitMetrics(
   const openByLabel = new Map<string, { labels: Record<string, string>; value: number }>();
   for (const snapshot of snapshots ?? []) {
     const { kind, provider } = parseProviderCircuitKey(snapshot.key);
-    const labelKey = `${kind} ${provider}`;
+    const labelKey = `${kind}\u0000${provider}`;
     const labels = { kind, provider };
 
     const stateValue = PROVIDER_CIRCUIT_STATE_VALUE[snapshot.state];

@@ -2,7 +2,7 @@
 // schema, the `.adding` sentinel state machine, and the atomic active.txt
 // writer/reader. Encapsulates:
 //
-//   - Path computation (modelDir, faissIndexBinaryPath, modelNameFile).
+//   - Path computation (modelDir, resolveFaissIndexBinaryPath, modelNameFile).
 //   - `.adding` sentinel read/write + incomplete-model classification.
 //   - Single-writer atomic writer for active.txt (only callers: bootstrapLayout, cli-models.setActive, cli-models.add (when absent), registerFirstModelIfPristine).
 //
@@ -45,14 +45,6 @@ export function modelDir(modelId: string): string {
     throw parseModelId.bind(null, modelId).call(null) as never;
   }
   return path.join(MODELS_DIR, modelId);
-}
-
-export function faissIndexBinaryPath(modelId: string): string {
-  // The inner binary file inside `${PATH}/models/<id>/faiss.index/` — legacy
-  // pre-RFC-014 layout. Used for staleness mtime detection on models that
-  // have not yet been written under v014. New consumers should prefer
-  // `resolveFaissIndexBinaryPath` which handles both layouts.
-  return path.join(modelDir(modelId), 'faiss.index', 'faiss.index');
 }
 
 /**

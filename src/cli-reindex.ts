@@ -471,7 +471,3 @@ export function formatReindexProgressMarkdown(
   }
   return `${lines.join('\n')}\n`;
 }
-
-// Compatibility re-export for the CLI registry (matches the
-// `run<Subcommand>` naming convention used in cli.ts).
-export const runReindex_cli = runReindexCli;

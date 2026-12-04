@@ -190,7 +190,9 @@ export class LexicalIndex {
       );
     }
 
-    const rawVersion = (parsed as { version?: unknown }).version;
+    const rawVersion = isPlainObject(parsed)
+      ? (parsed as { version?: unknown }).version
+      : undefined;
     if (!isPlainObject(parsed) || typeof rawVersion !== 'number' || !SCHEMA_VERSIONS_READABLE.includes(rawVersion as 1 | 2)) {
       throw new KBError(
         'CORRUPT_INDEX',

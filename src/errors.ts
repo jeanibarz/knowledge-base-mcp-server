@@ -96,3 +96,21 @@ export class ActiveModelResolutionError extends Error {
     this.name = 'ActiveModelResolutionError';
   }
 }
+
+// Moved from write-lock.ts so canonical-log.ts can classify write-lock
+// contention without introducing a cycle back into write-lock.ts.
+// Re-exported from write-lock.ts for existing consumers.
+export class WriteLockContentionError extends Error {
+  readonly code = 'REFRESH_LOCK_BUSY';
+  readonly resource: string;
+  readonly lockPath: string;
+  readonly causeMessage: string;
+
+  constructor(opts: { resource: string; lockPath: string; causeMessage: string }) {
+    super('Refresh lock is already held for this model. Retry after the current refresh finishes.');
+    this.name = 'WriteLockContentionError';
+    this.resource = opts.resource;
+    this.lockPath = opts.lockPath;
+    this.causeMessage = opts.causeMessage;
+  }
+}
