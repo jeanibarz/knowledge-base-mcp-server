@@ -300,4 +300,46 @@ describe('readResource sensitivity policy', () => {
         contents: [{ text: expect.stringContaining('open note body') }],
       });
   });
+
+  it('blocks dot-prefixed paths, non-canonical URIs, and in-KB symlinks targeting excluded or quarantined files', async () => {
+    await fsp.mkdir(path.join(kbDir, '.drafts'), { recursive: true });
+    await fsp.writeFile(path.join(kbDir, '.drafts', 'hidden.md'), '# Hidden secret\n', 'utf-8');
+    await expect(readResource(`kb://${kbName}/.drafts/hidden.md`, { access: 'local' }))
+      .rejects.toThrow(/resource excluded by ingest filters/);
+
+    await fsp.mkdir(path.join(kbDir, 'logs'), { recursive: true });
+    await fsp.writeFile(path.join(kbDir, 'logs', 'internal.log'), 'INTERNAL_LOG_DATA\n', 'utf-8');
+    await fsp.symlink(path.join(kbDir, 'logs', 'internal.log'), path.join(kbDir, 'innocent.md'));
+    await expect(readResource(`kb://${kbName}/innocent.md`, { access: 'local' }))
+      .rejects.toThrow(/resource excluded by ingest filters/);
+
+    await fsp.writeFile(path.join(kbDir, 'secret.md'), '# Quarantined\n', 'utf-8');
+    const { recordIngestFailure } = await import('./ingest-quarantine.js');
+    const { IngestSecretDetectedError } = await import('./secret-scanner.js');
+    await recordIngestFailure({
+      kbPath: kbDir,
+      relativePath: 'secret.md',
+      sourceHash: 'deadbeef',
+      error: new IngestSecretDetectedError(path.join(kbDir, 'secret.md'), [
+        { category: 'aws_access_key', location: 'chunk', chunkIndex: 0 },
+      ]),
+    });
+    await fsp.mkdir(path.join(kbDir, 'sub'), { recursive: true });
+    await fsp.writeFile(path.join(kbDir, 'sub', 'secret.md'), '# Quarantined nested\n', 'utf-8');
+    await recordIngestFailure({
+      kbPath: kbDir,
+      relativePath: 'sub/secret.md',
+      sourceHash: 'deadbeef2',
+      error: new IngestSecretDetectedError(path.join(kbDir, 'sub', 'secret.md'), [
+        { category: 'aws_access_key', location: 'chunk', chunkIndex: 0 },
+      ]),
+    });
+    await expect(readResource(`kb://${kbName}/./secret.md`, { access: 'local' }))
+      .rejects.toThrow(/resource excluded by ingest filters/);
+    await expect(readResource(`kb://${kbName}/sub//secret.md`, { access: 'local' }))
+      .rejects.toThrow(/resource excluded by ingest filters/);
+    await fsp.symlink(path.join(kbDir, 'secret.md'), path.join(kbDir, 'alias-secret.md'));
+    await expect(readResource(`kb://${kbName}/alias-secret.md`, { access: 'local' }))
+      .rejects.toThrow(/resource quarantined by ingest pipeline/);
+  });
 });

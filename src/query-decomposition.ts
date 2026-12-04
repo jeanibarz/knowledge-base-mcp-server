@@ -537,7 +537,11 @@ async function callProviderWithinDeadline<T>(
     const timeout = new Promise<typeof PROVIDER_TIMEOUT>((resolve) => {
       timer = setTimeout(() => resolve(PROVIDER_TIMEOUT), remainingMs);
     });
-    const result = await Promise.race([call(), timeout]);
+    const pending = call();
+    // Prevent an unhandledRejection if the timeout wins the race and `call()`
+    // subsequently rejects.
+    pending.catch(() => undefined);
+    const result = await Promise.race([pending, timeout]);
     if (result === PROVIDER_TIMEOUT) return { timedOut: true };
     return { timedOut: false, value: result };
   } finally {

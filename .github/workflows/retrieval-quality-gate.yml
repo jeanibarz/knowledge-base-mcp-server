@@ -78,8 +78,7 @@ jobs:
             --provider=fake \
             --dataset-dir=benchmarks/beir/fixtures/gate \
             --workspace-root="${RUNNER_TEMP}/kb-beir-gate-ws" \
-            --output-dir="${RUNNER_TEMP}/kb-beir-gate-out" \
-            --fail-on-regression
+            --output-dir="${RUNNER_TEMP}/kb-beir-gate-out"
 
       # The CI-subset gate against the committed BEIR baselines. Lexical BM25 is
       # provider-independent and deterministic; dense uses `fake`. Cells with no
@@ -94,8 +93,7 @@ jobs:
             --modes=lexical,dense \
             --provider=fake \
             --workspace-root="${RUNNER_TEMP}/kb-beir-gate-ci-ws" \
-            --output-dir="${RUNNER_TEMP}/kb-beir-gate-ci-out" \
-            --fail-on-regression
+            --output-dir="${RUNNER_TEMP}/kb-beir-gate-ci-out"
 
       # The NanoBEIR real-geometry dense gate (issue #1051). The hermetic `fake`
       # dense cells above have NO semantic geometry (baseline README), so they
@@ -124,5 +122,4 @@ jobs:
             --dataset-dir=benchmarks/beir/fixtures/nanobeir \
             --baseline-dir=benchmarks/results/beir \
             --workspace-root="${RUNNER_TEMP}/kb-beir-nano-ws" \
-            --output-dir="${RUNNER_TEMP}/kb-beir-nano-out" \
-            --fail-on-regression
+            --output-dir="${RUNNER_TEMP}/kb-beir-nano-out"

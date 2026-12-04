@@ -60,7 +60,7 @@ const SECRET_PATTERNS: ReadonlyArray<{
   { category: 'gcp_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { category: 'github_token', pattern: /\bgh[opsu]_[A-Za-z0-9_]{36,}\b/g },
   { category: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
-  { category: 'ssh_private_key', pattern: /-----BEGIN (?:OPENSSH|RSA|DSA|EC|PRIVATE) PRIVATE KEY-----/g },
+  { category: 'ssh_private_key', pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
   { category: 'bearer_token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi, entropyCheck: true },
   { category: 'azure_storage_key', pattern: /\bAccountKey=[A-Za-z0-9+/=]{40,}\b/gi, entropyCheck: true },
   {

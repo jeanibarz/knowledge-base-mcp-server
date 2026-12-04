@@ -76,7 +76,7 @@ export interface RunStatsDeps {
     manager: FaissIndexManager,
     options: ComputeKbStatsOptions,
   ) => Promise<KbStatsPayload>;
-  tryReadDaemonStatsPayload?: () => Promise<KbStatsPayload | null>;
+  tryReadDaemonStatsPayload?: (options?: { timeoutMs?: number; kb?: string }) => Promise<KbStatsPayload | null>;
   readBuildInfo: () => BuildInfo;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
@@ -126,7 +126,7 @@ export async function runStats(
       // input still fails locally instead of being hidden by a daemon fallback.
       const readDaemonStats = deps.tryReadDaemonStatsPayload
         ?? (deps === DEFAULT_DEPS ? tryReadDaemonStatsPayload : async () => null);
-      const daemonStats = await readDaemonStats();
+      const daemonStats = await readDaemonStats(parsed.kb !== undefined ? { kb: parsed.kb } : {});
       if (daemonStats !== null) {
         deps.stdout(formatStatsOutput(daemonStats, parsed.format));
         return 0;
@@ -159,10 +159,14 @@ export async function runStats(
 }
 
 export async function tryReadDaemonStatsPayload(
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; kb?: string } = {},
 ): Promise<KbStatsPayload | null> {
   try {
-    const result = await tryRunDaemonCommand('stats', ['--format=json'], {
+    const args = ['--format=json'];
+    if (options.kb !== undefined) {
+      args.push(`--kb=${options.kb}`);
+    }
+    const result = await tryRunDaemonCommand('stats', args, {
       timeoutMs: options.timeoutMs ?? 150,
     });
     if (result === null || result.exitCode !== 0) return null;

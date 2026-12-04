@@ -366,11 +366,22 @@ export async function readResource(
     relativePath,
     { mustExist: true },
   );
-  const ingestable = filterIngestablePaths([requestedPath], kbPath, {
+  const kbReal = await fsp.realpath(kbPath);
+  const canonicalRel = path.relative(kbReal, filePath).split(path.sep).join('/');
+  const hasInvalidOrDotSegment = (rel: string): boolean =>
+    rel.split('/').some((segment) => segment === '' || segment.startsWith('.'));
+  if (hasInvalidOrDotSegment(relativePath) || hasInvalidOrDotSegment(canonicalRel)) {
+    throw new Error(`resource excluded by ingest filters: ${JSON.stringify(relativePath)}`);
+  }
+  const ingestableRequested = filterIngestablePaths([requestedPath], kbPath, {
     extraExtensions: INGEST_EXTRA_EXTENSIONS,
     excludePaths: INGEST_EXCLUDE_PATHS,
   });
-  if (ingestable.length === 0) {
+  const ingestableCanonical = filterIngestablePaths([filePath], kbReal, {
+    extraExtensions: INGEST_EXTRA_EXTENSIONS,
+    excludePaths: INGEST_EXCLUDE_PATHS,
+  });
+  if (ingestableRequested.length === 0 || ingestableCanonical.length === 0) {
     throw new Error(`resource excluded by ingest filters: ${JSON.stringify(relativePath)}`);
   }
 
@@ -380,7 +391,7 @@ export async function readResource(
   if (quarantined.some((record) =>
     record.model_id === undefined &&
     record.error_category !== 'provider' &&
-    record.relative_path === relativePath)) {
+    (record.relative_path === relativePath || record.relative_path === canonicalRel))) {
     throw new Error(`resource quarantined by ingest pipeline: ${JSON.stringify(relativePath)}`);
   }
 

@@ -77,7 +77,12 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       return 404;
     }
 
-    this.inFlight += 1;
+    // Long-lived GET /mcp SSE streams stay open for the life of the session
+    // and must not increment `inFlight` (see BaseHttpHost.inFlight contract),
+    // otherwise stop() blocks for the full SHUTDOWN_DRAIN_DEADLINE_MS before
+    // tearing down sessions.
+    const trackInFlight = method !== 'GET';
+    if (trackInFlight) this.inFlight += 1;
     try {
       return await this.handleMcpRequest(req, res, method);
     } catch (err) {
@@ -87,7 +92,7 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       }
       return res.statusCode || 500;
     } finally {
-      this.inFlight -= 1;
+      if (trackInFlight) this.inFlight -= 1;
     }
   }
 

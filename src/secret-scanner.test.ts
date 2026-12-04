@@ -143,16 +143,15 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('AKIAIOSFODNN7EXAMPL')).toEqual([]); // pragma: allowlist secret
   });
 
-  it('detects every SSH private-key BEGIN variant', () => {
-    for (const kind of ['OPENSSH', 'RSA', 'DSA', 'EC', 'PRIVATE'] as const) {
-      // The ingest regex is `(?:OPENSSH|RSA|DSA|EC|PRIVATE) PRIVATE KEY`, so the
-      // `PRIVATE` alternative is `BEGIN PRIVATE PRIVATE KEY`, not PKCS#8
-      // `BEGIN PRIVATE KEY`. Egress redaction covers the latter separately.
+  it('detects every SSH and PKCS#8 private-key BEGIN variant', () => {
+    for (const kind of ['OPENSSH', 'RSA', 'DSA', 'EC', 'ENCRYPTED'] as const) {
       expect(detectSecretsInText(`-----BEGIN ${kind} PRIVATE KEY-----`)).toEqual( // pragma: allowlist secret
         expect.arrayContaining([expect.objectContaining({ category: 'ssh_private_key' })]),
       );
     }
-    expect(detectSecretsInText('-----BEGIN PRIVATE KEY-----')).toEqual([]); // pragma: allowlist secret
+    expect(detectSecretsInText('-----BEGIN PRIVATE KEY-----')).toEqual( // pragma: allowlist secret
+      expect.arrayContaining([expect.objectContaining({ category: 'ssh_private_key' })]),
+    );
   });
 
   it('detects gh[opsu]_ tokens of 36+ and ignores a ghr_ token as github_token', () => { // pragma: allowlist secret

@@ -254,6 +254,13 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
     timing?: FaissSearchTimingSink;
     getQueryEmbedding: () => Promise<QueryEmbeddingLookup>;
   }): Promise<ScoredFaissDocument[]> {
+    // Native faiss::IndexFlat::search aborts the process with SIGABRT when
+    // k <= 0 or ntotal === 0 (mirroring HnswIndexAdapter's guard). Check
+    // `store.index?.ntotal` defensively so lightweight unit-test mocks without
+    // a native index handle continue to exercise the adapter.
+    if (options.k <= 0) return [];
+    const indexHandle = (this.store as unknown as { index?: { ntotal?: () => number } }).index;
+    if (typeof indexHandle?.ntotal === 'function' && indexHandle.ntotal() === 0) return [];
     const vectorSearch = getVectorSearch(this.store);
     if (vectorSearch === null) {
       const queryStartedAt = Date.now();

@@ -3,5 +3,14 @@ node_modules
 build
 benchmarks/results
 .claude
+.env
+.env.*
+!.env.example
+coverage
+reports
+.stryker-tmp
+.kookr
+.vscode
 *.log
+*.tsbuildinfo
 ollama-embedding-e2e-results.md

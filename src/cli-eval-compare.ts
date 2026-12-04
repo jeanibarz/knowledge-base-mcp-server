@@ -268,6 +268,7 @@ function sourceOf(result: ScoredDocument): string {
 }
 
 function scoreOf(result: ScoredDocument): number {
+  if (typeof result.score === 'number' && Number.isFinite(result.score)) return result.score;
   const meta = result.metadata as Record<string, unknown> | undefined;
   const score = meta?.score;
   if (typeof score === 'number' && Number.isFinite(score)) return score;

@@ -97,6 +97,7 @@ export function aggregateFacets(
   return facets.map((facet) => {
     const counts = new Map<string, number>();
     for (const frontmatter of frontmatters) {
+      if (!Object.prototype.hasOwnProperty.call(frontmatter, facet)) continue;
       const values = new Set(extractFacetValues(frontmatter[facet]));
       for (const value of values) {
         counts.set(value, (counts.get(value) ?? 0) + 1);
@@ -136,7 +137,7 @@ export function extractFacetValues(raw: unknown): string[] {
  * emit byte-identical facet data.
  */
 export function buildFacetsJsonPayload(report: TagsReport): FacetsJsonPayload {
-  const facets: Record<string, FacetValueCount[]> = {};
+  const facets = Object.create(null) as Record<string, FacetValueCount[]>;
   for (const aggregation of report.facets) {
     facets[aggregation.facet] = aggregation.values;
   }

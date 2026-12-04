@@ -382,7 +382,7 @@ export function buildSnapshotNote(fields: SnapshotNoteFields): string {
   meta.content_type = fields.contentType;
   meta.http_status = fields.httpStatus;
   meta.byte_count = fields.byteCount;
-  const frontmatter = yaml.dump(meta, { sortKeys: false, lineWidth: 0, noRefs: true });
+  const frontmatter = yaml.dump(meta, { sortKeys: false, lineWidth: -1, noRefs: true });
   const body = fields.text.trim();
   return `---\n${frontmatter}---\n\n# ${fields.title}\n\n${body}\n`;
 }
@@ -478,6 +478,10 @@ export async function fetchUrlSnapshot(
     addresses: LookupAddress[],
     callback: LookupCallback,
   ): void => {
+    if (addresses.length === 0) {
+      callback(new UrlSnapshotError(`could not resolve host: ${hostname}`), '', 0);
+      return;
+    }
     if (!opts.allowLocalNetwork) {
       for (const entry of addresses) {
         if (isBlockedAddress(entry.address)) {
@@ -534,6 +538,7 @@ export async function fetchUrlSnapshot(
       const response = await axios.get(url, {
         responseType: 'arraybuffer',
         maxRedirects: 0,
+        proxy: false,
         timeout: opts.timeoutMs,
         maxContentLength: opts.maxBytes,
         maxBodyLength: opts.maxBytes,

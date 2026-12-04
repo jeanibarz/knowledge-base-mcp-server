@@ -266,7 +266,9 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
   const cached = verdictCache.get(cacheKey);
   if (cached !== undefined) {
     llmMetrics.recordCacheOutcome('gate', 'hit');
-    llmMetrics.recordAnswerImpact('gate', 'used');
+    if (cached.verdict.judge.status === 'succeeded') {
+      llmMetrics.recordAnswerImpact('gate', 'used');
+    }
     relevanceGateMetrics.record(cached.verdict, input.process);
     return {
       results: replayVerdict(effectiveInput.candidates, cached),
@@ -354,9 +356,14 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
   }
 
   if (state !== 'no-relevant-context' && survivors.length === 0 && gateRows.length > 0) {
-    const rescued = gateRows[0];
+    const rescued = afterA1[0] ?? gateRows[0];
     survivors = [rescued];
     lowConfidence = true;
+    for (let i = dropped.length - 1; i >= 0; i -= 1) {
+      if (dropped[i].id === rescued.id) {
+        dropped.splice(i, 1);
+      }
+    }
   }
 
   const outputRows = [...survivors, ...policyExcludedRows]
@@ -383,11 +390,13 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
     shuffledOrder,
   });
   relevanceGateMetrics.record(verdict, input.process);
-  verdictCache.set(cacheKey, {
-    verdict,
-    resultIds: new Set(outputRows.map((row) => row.id)),
-    observability,
-  });
+  if (verdict.judge.status !== 'failed') {
+    verdictCache.set(cacheKey, {
+      verdict,
+      resultIds: new Set(outputRows.map((row) => row.id)),
+      observability,
+    });
+  }
   return { results, verdict, observability };
 }
 

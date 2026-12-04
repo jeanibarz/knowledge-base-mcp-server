@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
-import { listKnowledgeBases } from './kb-fs.js';
+import { listKnowledgeBases, resolveKnowledgeBaseDir } from './kb-fs.js';
+import { isValidKbName } from './kb-paths.js';
 import {
   ackIngestQuarantineEntry,
   clearIngestQuarantine,
@@ -43,6 +44,7 @@ Examples:
 
 export interface RunQuarantineDeps {
   listKnowledgeBases: (rootDir: string) => Promise<string[]>;
+  resolveKnowledgeBaseDir?: (rootDir: string, kbName: string) => Promise<string>;
   listIngestQuarantine: (kbPath: string) => Promise<IngestQuarantineRecord[]>;
   removeIngestQuarantineEntry: (kbPath: string, relativePath: string, modelId?: string) => Promise<boolean>;
   clearIngestQuarantine: (kbPath: string) => Promise<number>;
@@ -64,6 +66,7 @@ export interface RunQuarantineDeps {
 
 const DEFAULT_DEPS: RunQuarantineDeps = {
   listKnowledgeBases,
+  resolveKnowledgeBaseDir,
   listIngestQuarantine,
   removeIngestQuarantineEntry,
   clearIngestQuarantine,
@@ -110,7 +113,7 @@ export async function runQuarantine(
     }
 
     if (parsed.kb === undefined) throw new Error('--kb is required');
-    const kbPath = path.join(KNOWLEDGE_BASES_ROOT_DIR, parsed.kb);
+    const kbPath = await resolveQuarantineKbPath(parsed.kb, deps);
     if (parsed.action === 'clear' && parsed.all) {
       const cleared =
         parsed.model === undefined
@@ -222,6 +225,16 @@ export function parseQuarantineArgs(rest: string[]): QuarantineArgs {
 /** A listed record; `model_id` is null for KB-wide entries. */
 export type QuarantineRow = Omit<IngestQuarantineRecord, 'model_id'> & { kb: string; model_id: string | null };
 
+async function resolveQuarantineKbPath(kbName: string, deps: RunQuarantineDeps): Promise<string> {
+  if (!isValidKbName(kbName)) {
+    throw new Error(`invalid knowledge base name: ${JSON.stringify(kbName)}`);
+  }
+  if (deps.resolveKnowledgeBaseDir !== undefined) {
+    return deps.resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, kbName);
+  }
+  return path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName);
+}
+
 async function listRows(
   kb: string | undefined,
   reason: string | undefined,
@@ -230,7 +243,9 @@ async function listRows(
   const kbNames = kb === undefined ? await deps.listKnowledgeBases(KNOWLEDGE_BASES_ROOT_DIR) : [kb];
   const rows: QuarantineRow[] = [];
   for (const kbName of kbNames) {
-    const kbPath = path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName);
+    const kbPath = kb !== undefined
+      ? await resolveQuarantineKbPath(kbName, deps)
+      : path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName);
     const records = await deps.listIngestQuarantine(kbPath);
     for (const record of records) {
       if (reason !== undefined && (record.reason ?? record.error_code) !== reason) continue;

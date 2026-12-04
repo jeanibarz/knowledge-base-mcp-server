@@ -171,7 +171,7 @@ import {
 } from './timing-core.js';
 import {
   formatDiffIndexMarkdown,
-  resolveIndexVersionPath,
+  resolveConfinedIndexVersionPath,
   runDiffIndex,
   type DiffIndexQuery,
 } from './diff-index-core.js';
@@ -921,8 +921,8 @@ export class KnowledgeBaseServer {
         }
 
         const manager = await this.createReadOnlyManagerForModel(activeModelId);
-        const beforePath = resolveIndexVersionPath(args.before, manager.modelDir);
-        const afterPath = resolveIndexVersionPath(args.after, manager.modelDir);
+        const beforePath = resolveConfinedIndexVersionPath(args.before, manager.modelDir);
+        const afterPath = resolveConfinedIndexVersionPath(args.after, manager.modelDir);
         const report = await runDiffIndex({
           manager,
           before: beforePath,
@@ -1252,15 +1252,20 @@ export class KnowledgeBaseServer {
     knowledgeBaseNames: readonly string[] | undefined,
   ): Promise<{ searchManager: FaissIndexManager; indexStatus: RetrieveIndexStatus | undefined }> {
     const mode = resolveRetrieveRefreshMode();
-    const refreshSync = () => withWriteLock(manager.modelDir, async () => {
-      if (knowledgeBaseNames !== undefined) {
-        for (const name of knowledgeBaseNames) {
-          await manager.updateIndex(name);
-        }
-      } else {
-        await manager.updateIndex(knowledgeBaseName);
+    const refreshSync = async () => {
+      if (this.activeWarmupPromise !== null) {
+        await this.activeWarmupPromise;
       }
-    });
+      return withWriteLock(manager.modelDir, async () => {
+        if (knowledgeBaseNames !== undefined) {
+          for (const name of knowledgeBaseNames) {
+            await manager.updateIndex(name);
+          }
+        } else {
+          await manager.updateIndex(knowledgeBaseName);
+        }
+      });
+    };
     if (mode === 'sync') {
       await refreshSync();
       return { searchManager: manager, indexStatus: undefined };
@@ -2572,6 +2577,8 @@ export class KnowledgeBaseServer {
       if (error.stack) {
         logger.error(error.stack);
       }
+    } finally {
+      this.activeWarmupPromise = null;
     }
   }
 

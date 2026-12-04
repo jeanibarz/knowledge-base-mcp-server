@@ -200,7 +200,7 @@ function serializeFrontmatter(
 ): string {
   const dumped = yaml.dump(frontmatter, {
     sortKeys: false,
-    lineWidth: 0,
+    lineWidth: -1,
     noRefs: true,
   });
   return `---\n${dumped}---\n${body}`;
