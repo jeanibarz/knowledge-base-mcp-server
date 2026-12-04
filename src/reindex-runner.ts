@@ -377,7 +377,7 @@ async function reclaimRunState(state: RunStateFile, reason: string): Promise<voi
     took_ms: 0,
     top_sources: [reason, String(state.pid), state.hostname ?? 'unknown', state.started_at],
   });
-  await deleteRunState();
+  await deleteRunStateIfOwned(state);
 }
 
 // ---------------------------------------------------------------------------

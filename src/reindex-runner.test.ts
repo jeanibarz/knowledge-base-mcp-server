@@ -7,7 +7,8 @@
 // no real embedding provider or FAISS native code runs.
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import * as fsp from 'fs/promises';
+import * as fs from 'fs';
+import fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as properLockfile from 'proper-lockfile';
@@ -634,10 +635,8 @@ describe('.reindex.run.json + PID liveness', () => {
               injectedPeerFile = true;
               // Simulate a peer writing `.reindex.run.json` right after the
               // pre-lock check while still holding `.kb-write.lock`.
-              // eslint-disable-next-line @typescript-eslint/no-require-imports
-              const fsSync = require('fs') as typeof import('fs');
-              fsSync.mkdirSync(path.dirname(runner.runStateFilePath()), { recursive: true });
-              fsSync.writeFileSync(runner.runStateFilePath(), JSON.stringify(peerState, null, 2));
+              fs.mkdirSync(path.dirname(runner.runStateFilePath()), { recursive: true });
+              fs.writeFileSync(runner.runStateFilePath(), JSON.stringify(peerState, null, 2));
             }
             return modelDir;
           },
@@ -674,6 +673,55 @@ describe('.reindex.run.json + PID liveness', () => {
     expect(result.outcome).toBe('completed');
     const surviving = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8'));
     expect(surviving).toEqual(peerState);
+  });
+
+  it('reclaimRunState does not unlink a live peer run-state that replaced a stale file mid-check (#1351)', async () => {
+    const staleState = {
+      schema_version: runner.REINDEX_RUN_SCHEMA_VERSION,
+      pid: 4_294_967_295,
+      started_at: '2020-01-01T00:00:00.000Z',
+      kbs_in_scope: ['stale-kb'],
+      hostname: os.hostname(),
+    };
+    const livePeerState = {
+      schema_version: runner.REINDEX_RUN_SCHEMA_VERSION,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      kbs_in_scope: ['live-peer-kb'],
+      hostname: os.hostname(),
+    };
+    await fsp.mkdir(path.dirname(runner.runStateFilePath()), { recursive: true });
+    await fsp.writeFile(runner.runStateFilePath(), JSON.stringify(staleState, null, 2));
+
+    // Intercept the first readFile (inside checkReindexRunState) so right after
+    // reading the stale state, a racing peer reclaims it and writes its own live
+    // run-state file before reclaimRunState's ownership-checked delete runs.
+    const realReadFile = fsp.readFile.bind(fsp);
+    let swapped = false;
+    const readSpy = jest.spyOn(fsp, 'readFile').mockImplementation(((
+      filePath: Parameters<typeof fsp.readFile>[0],
+      options?: Parameters<typeof fsp.readFile>[1],
+    ) => {
+      const promise = realReadFile(filePath, options);
+      if (!swapped && filePath === runner.runStateFilePath()) {
+        swapped = true;
+        return promise.then(async (content) => {
+          await fsp.writeFile(runner.runStateFilePath(), JSON.stringify(livePeerState, null, 2));
+          return content;
+        });
+      }
+      return promise;
+    }) as typeof fsp.readFile);
+
+    try {
+      const check = await runner.checkReindexRunState();
+      expect(check.alive).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    const surviving = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8'));
+    expect(surviving).toEqual(livePeerState);
   });
 
   it('writes the run-state file during a run and removes it on success', async () => {

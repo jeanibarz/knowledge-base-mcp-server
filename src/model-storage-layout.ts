@@ -63,10 +63,23 @@ export function modelDir(modelId: string): string {
 export async function resolveFaissIndexBinaryPath(modelId: string): Promise<string | null> {
   const dir = modelDir(modelId);
   const preferredBackend = backendForIndexType(await readStoredIndexType(modelId));
-  const preferred = await resolveActiveIndexFilePath(dir, preferredBackend);
-  if (preferred !== null) return preferred;
   const fallbackBackend = preferredBackend === 'hnsw' ? 'faiss' : 'hnsw';
-  return resolveActiveIndexFilePath(dir, fallbackBackend);
+
+  // Probe the active versioned `index` symlink for both backends before
+  // falling back to legacy `faiss.index/faiss.index`, so a stale legacy
+  // directory left behind by an RFC 014 upgrade never shadows an active
+  // HNSW version when `index-type.txt` is absent or stale.
+  const preferredVersioned = await resolveActiveIndexFilePath(dir, preferredBackend, {
+    allowLegacyFallback: false,
+  });
+  if (preferredVersioned !== null) return preferredVersioned;
+
+  const fallbackVersioned = await resolveActiveIndexFilePath(dir, fallbackBackend, {
+    allowLegacyFallback: false,
+  });
+  if (fallbackVersioned !== null) return fallbackVersioned;
+
+  return resolveActiveIndexFilePath(dir, 'faiss', { allowLegacyFallback: true });
 }
 
 export interface ModelIndexVersionStorage {

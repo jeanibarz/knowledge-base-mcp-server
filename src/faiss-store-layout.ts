@@ -966,6 +966,7 @@ export async function readIndexIntegrityManifest(
 export async function resolveActiveIndexFilePath(
   modelDir: string,
   backend: IndexBackend = 'faiss',
+  options: { allowLegacyFallback?: boolean } = {},
 ): Promise<string | null> {
   const symlinkPath = path.join(modelDir, SYMLINK_NAME);
   const indexFilename = backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
@@ -981,7 +982,7 @@ export async function resolveActiveIndexFilePath(
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
   }
 
-  if (backend === 'hnsw') return null;
+  if (backend === 'hnsw' || options.allowLegacyFallback === false) return null;
   const legacyFile = path.join(modelDir, LEGACY_INDEX_NAME, LEGACY_INDEX_NAME);
   if (await pathExists(legacyFile)) return legacyFile;
   return null;

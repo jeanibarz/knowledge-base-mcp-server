@@ -221,6 +221,25 @@ describe('model-storage-layout: resolveFaissIndexBinaryPath (HNSW-aware, #1351)'
     await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
   });
 
+  it('prefers versioned index -> index.vN/hnsw.index over stale legacy faiss.index/faiss.index when index-type.txt is absent (#1351)', async () => {
+    jest.resetModules();
+    const { resolveFaissIndexBinaryPath } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir);
+
+    const modelRoot = path.join(faissDir, 'models', REGISTERED_ID);
+    const legacyDir = path.join(modelRoot, 'faiss.index');
+    await fsp.mkdir(legacyDir, { recursive: true });
+    await fsp.writeFile(path.join(legacyDir, 'faiss.index'), 'stale-legacy-bytes');
+
+    const versionDir = path.join(modelRoot, 'index.v2');
+    await fsp.mkdir(versionDir, { recursive: true });
+    await fsp.writeFile(path.join(versionDir, 'hnsw.index'), 'active-hnsw-bytes');
+    await fsp.symlink('index.v2', path.join(modelRoot, 'index'));
+
+    const expected = path.join(await fsp.realpath(versionDir), 'hnsw.index');
+    await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
+  });
+
   it('resolves index.vN/faiss.index for a FAISS model and returns null when empty', async () => {
     jest.resetModules();
     const { resolveFaissIndexBinaryPath } = await import('./model-storage-layout.js');
