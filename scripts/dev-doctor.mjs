@@ -371,12 +371,14 @@ function runCommand(command, args, options) {
 }
 
 function scratchEnv(env) {
-  return {
+  const next = {
     ...process.env,
     FAISS_INDEX_PATH: env.faissDir,
     KNOWLEDGE_BASES_ROOT_DIR: env.rootDir,
     LOG_FILE: '',
   };
+  delete next.KB_ACTIVE_MODEL;
+  return next;
 }
 
 function fixtureQuery(env) {
@@ -536,4 +538,4 @@ if (isDirectInvocation) {
   }
 }
 
-export { parseArgs, run, HELP };
+export { parseArgs, run, scratchEnv, HELP };

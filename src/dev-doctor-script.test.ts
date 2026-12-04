@@ -10,7 +10,10 @@ function tempOutDir(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `kb-dev-doctor-${label}-${process.pid}-`));
 }
 
-function runScript(args: string[]): ReturnType<typeof spawnSync> {
+function runScript(
+  args: string[],
+  extraEnv: NodeJS.ProcessEnv = {},
+): ReturnType<typeof spawnSync> {
   return spawnSync(
     process.execPath,
     ['--enable-source-maps', '--import', 'tsx', SCRIPT_PATH, ...args],
@@ -19,6 +22,7 @@ function runScript(args: string[]): ReturnType<typeof spawnSync> {
       env: {
         ...process.env,
         LOG_FILE: '',
+        ...extraEnv,
       },
       maxBuffer: 10 * 1024 * 1024,
     },
@@ -71,6 +75,24 @@ describe('npm run dev:doctor script', () => {
       expect(result.stdout).toContain('[skip] dense search: --dense=skip set');
       expect(result.stdout).toContain(`KNOWLEDGE_BASES_ROOT_DIR=${rootDir}`);
       expect(result.stdout).toContain(`FAISS_INDEX_PATH=${faissDir}`);
+      expect(result.stdout).toMatch(/summary: \d+ passed, \d+ skipped, 0 failed/);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('unsets KB_ACTIVE_MODEL in scratchEnv so host model selection cannot leak into scratch runs', () => {
+    const outDir = tempOutDir('active-model');
+    fs.rmSync(outDir, { recursive: true, force: true });
+    try {
+      const result = runScript(
+        ['--skip-build', '--dense=skip', '--out=' + outDir, '--seed=11'],
+        { KB_ACTIVE_MODEL: 'ollama__nonexistent-host-model' },
+      );
+      if (result.error) throw result.error;
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('[pass] kb list: listed dev-fixture');
+      expect(result.stdout).toContain('[pass] lexical search:');
       expect(result.stdout).toMatch(/summary: \d+ passed, \d+ skipped, 0 failed/);
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });

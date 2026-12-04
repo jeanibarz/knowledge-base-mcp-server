@@ -1,0 +1,15 @@
+name: Install dependencies
+description: Install locked npm dependencies with lifecycle scripts disabled and rebuild allowed native modules with a single retry.
+runs:
+  using: composite
+  steps:
+    - name: Install locked dependencies and rebuild native modules
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm ci --ignore-scripts
+        npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs || {
+          echo "native rebuild failed — retrying after 10s"
+          sleep 10
+          npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs
+        }

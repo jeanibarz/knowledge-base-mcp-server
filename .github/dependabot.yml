@@ -62,3 +62,13 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope

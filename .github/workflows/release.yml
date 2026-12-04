@@ -9,6 +9,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -23,13 +27,19 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: npm
-      - run: |
-          npm ci --ignore-scripts
-          npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs || {
-            echo "native rebuild failed — retrying after 10s"
-            sleep 10
-            npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs
-          }
+      - name: Verify release tag matches package.json version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(node -e "const fs = require('node:fs'); console.log(JSON.parse(fs.readFileSync('package.json', 'utf8')).version);")"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::Git tag '${GITHUB_REF_NAME}' (${tag_version}) does not match package.json version (${pkg_version})."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches package.json version ${pkg_version}."
+      - uses: ./.github/actions/install-deps
       - run: npm run build
       # Issue #883 — gate releases on the full suite INCLUDING the `src/e2e/`
       # npm-pack tarball smoke and stdio-handshake tests. `KB_RUN_E2E=1` drops

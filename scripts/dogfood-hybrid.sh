@@ -117,7 +117,7 @@ ties=0
 neither=0
 gated=0
 
-while IFS='|' read -r kb kind query expected; do
+while IFS=$'\t|' read -r kb kind query expected; do
   [[ -z "$kb" ]] && continue
   dense_top=$(run_mode "$kb" "$query" dense)
   hybrid_top=$(run_mode "$kb" "$query" hybrid)

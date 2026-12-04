@@ -58,6 +58,13 @@ describe('config:check-env-usage guard', () => {
     ['a bracket read on an env parameter', "export const a = (env: NodeJS.ProcessEnv) => env['KB_FAKE_INDIRECT_TWO'];\n", 'KB_FAKE_INDIRECT_TWO'],
     ['an *_ENV name constant', "export const FAKE_ENV = 'KB_FAKE_INDIRECT_THREE';\n", 'KB_FAKE_INDIRECT_THREE'],
     ['an env helper call', "export const a = envInteger('KB_FAKE_INDIRECT_FOUR');\n", 'KB_FAKE_INDIRECT_FOUR'],
+    ['a readEnv helper call', "export const a = readEnv('KB_FAKE_INDIRECT_FIVE');\n", 'KB_FAKE_INDIRECT_FIVE'],
+    ['a readEnvironment helper call', "export const a = readEnvironment('KB_FAKE_INDIRECT_SIX');\n", 'KB_FAKE_INDIRECT_SIX'],
+    [
+      'an *_ENV_KEYS array constant',
+      "const FAKE_ENV_KEYS = [\n  'KB_FAKE_INDIRECT_SEVEN',\n  'OTHER_KEY',\n] as const;\n",
+      'KB_FAKE_INDIRECT_SEVEN',
+    ],
   ])('fails on an unregistered var read through %s', (_label, source, name) => {
     const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-env-usage-'));
     try {
