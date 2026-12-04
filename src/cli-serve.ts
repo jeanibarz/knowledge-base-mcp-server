@@ -85,7 +85,8 @@ Options:
   --host=<host>             Loopback host to bind (default: 127.0.0.1).
   --port=<port>             TCP port to bind (default: 17799; 0 for tests).
   --socket=<path>           Unix-domain socket to bind instead of TCP.
-  --idle-timeout-ms=<ms>    Stop after this much idle time (default: 300000).
+  --idle-timeout-ms=<ms>    Stop after this much idle time (default: 300000;
+                            0 disables; max: 2147483647).
   --warm                    Pre-warm the active model, FAISS index, and
                             lexical indexes before the daemon reports ready.
   --json                    \`kb serve status\`: emit the daemon health JSON;
@@ -208,6 +209,13 @@ export interface ResidentDaemon {
    */
   admission: DaemonAdmissionGate;
 }
+
+/**
+ * Upper bound (ms) for `--idle-timeout-ms` / `idleTimeoutMs` (#1366). Node's
+ * `setTimeout` stores the delay in a signed 32-bit integer, so any value above
+ * `2^31 - 1` (~24.8 days) overflows and fires after 1ms instead.
+ */
+export const MAX_IDLE_TIMEOUT_MS = 2_147_483_647;
 
 const DEFAULT_SERVE_ARGS: ServeArgs = {
   host: '127.0.0.1',
@@ -697,6 +705,7 @@ export async function startDaemonServer(
   };
   if (parsed.socketPath === null) assertLoopbackHost(parsed.host);
   else assertDaemonSocketPath(parsed.socketPath);
+  assertValidIdleTimeoutMs(parsed.idleTimeoutMs);
   const handlers = options.handlers ?? createDaemonCommandHandlers();
   let prewarmHealth: DaemonPrewarmHealth = {
     enabled: parsed.warm,
@@ -862,8 +871,10 @@ export function parseServeArgs(rest: string[]): ServeArgs {
     }
     if (raw.startsWith('--idle-timeout-ms=')) {
       const idleTimeoutMs = parseNonNegativeIntFlag(raw.slice('--idle-timeout-ms='.length));
-      if (!Number.isInteger(idleTimeoutMs)) {
-        throw new Error(`invalid --idle-timeout-ms: ${raw}`);
+      if (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs > MAX_IDLE_TIMEOUT_MS) {
+        throw new Error(
+          `invalid --idle-timeout-ms: ${raw} (expected integer 0..${MAX_IDLE_TIMEOUT_MS})`,
+        );
       }
       out.idleTimeoutMs = idleTimeoutMs;
       continue;
@@ -1397,4 +1408,12 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 function assertLoopbackHost(host: string): void {
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return;
   throw new Error(`refusing to bind non-loopback host: ${host}`);
+}
+
+function assertValidIdleTimeoutMs(idleTimeoutMs: number): void {
+  if (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs < 0 || idleTimeoutMs > MAX_IDLE_TIMEOUT_MS) {
+    throw new Error(
+      `invalid idleTimeoutMs: ${idleTimeoutMs} (expected integer 0..${MAX_IDLE_TIMEOUT_MS})`,
+    );
+  }
 }

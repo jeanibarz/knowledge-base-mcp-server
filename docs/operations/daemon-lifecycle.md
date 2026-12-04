@@ -30,7 +30,7 @@ Defaults:
 
 - `--host=127.0.0.1` (loopback only; non-loopback bind is rejected)
 - `--port=17799`
-- `--idle-timeout-ms=300000` (5 minutes; `0` disables auto-exit)
+- `--idle-timeout-ms=300000` (5 minutes; `0` disables auto-exit; max `2147483647`, Node's 32-bit `setTimeout` ceiling)
 - `--warm` pre-loads the active model, FAISS index, and lexical indexes
   before the daemon reports ready. `KB_DAEMON_PREWARM=on` enables the same
   behavior from the environment.
