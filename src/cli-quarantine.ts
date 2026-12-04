@@ -1,7 +1,6 @@
 import * as path from 'path';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import { listKnowledgeBases, resolveKnowledgeBaseDir } from './kb-fs.js';
-import { isValidKbName } from './kb-paths.js';
 import {
   ackIngestQuarantineEntry,
   clearIngestQuarantine,
@@ -226,7 +225,14 @@ export function parseQuarantineArgs(rest: string[]): QuarantineArgs {
 export type QuarantineRow = Omit<IngestQuarantineRecord, 'model_id'> & { kb: string; model_id: string | null };
 
 async function resolveQuarantineKbPath(kbName: string, deps: RunQuarantineDeps): Promise<string> {
-  if (!isValidKbName(kbName)) {
+  if (
+    kbName.length === 0 ||
+    kbName.startsWith('.') ||
+    kbName.includes('\0') ||
+    path.isAbsolute(kbName) ||
+    kbName.includes('/') ||
+    kbName.includes('\\')
+  ) {
     throw new Error(`invalid knowledge base name: ${JSON.stringify(kbName)}`);
   }
   if (deps.resolveKnowledgeBaseDir !== undefined) {

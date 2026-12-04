@@ -6,8 +6,6 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { FaissStore } from '@langchain/community/vectorstores/faiss';
 
 import {
@@ -17,6 +15,9 @@ import {
   DEFAULT_MCP_REQUEST_TIMEOUT_MS,
 } from './transport-config.js';
 import { StreamableHttpHost } from './transport/http.js';
+import { startDaemonServer } from './cli-serve.js';
+import { KnowledgeBaseServer } from './KnowledgeBaseServer.js';
+import { resolveKnowledgeBaseDir } from './kb-fs.js';
 import {
   daemonEndpointFromEnv,
   DaemonUnavailableError,
@@ -30,7 +31,11 @@ import {
 } from './config/project-config.js';
 import { CONFIG_SCHEMA } from './config/schema.js';
 import { rewriteFrontmatter } from './frontmatter.js';
-import { buildSnapshotNote } from './url-snapshot.js';
+import {
+  buildSnapshotNote,
+  fetchUrlSnapshot,
+  UrlSnapshotError,
+} from './url-snapshot.js';
 import { applyFrontmatterUpdates } from './cli-promote.js';
 import {
   resolveConfinedIndexVersionPath,
@@ -123,7 +128,42 @@ describe('repository audit regressions', () => {
       }
     });
 
-    it('does not count idle GET /mcp SSE streams in inFlight or stall stop()', async () => {
+    it('returns 400 Bad Request on malformed req.url in kb serve daemon instead of unhandledRejection', async () => {
+      const daemon = await startDaemonServer({
+        host: '127.0.0.1',
+        port: 0,
+        idleTimeoutMs: 0,
+        handlers: {
+          search: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+          list: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+          stats: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+        },
+      });
+      const port = Number(daemon.url.port);
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const rawResponse = await new Promise<string>((resolve, reject) => {
+          const socket = net.connect(port, '127.0.0.1', () => {
+            socket.write(`GET //[::1 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+          });
+          const chunks: Buffer[] = [];
+          socket.on('data', (chunk) => chunks.push(chunk));
+          socket.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+          socket.on('error', reject);
+        });
+        expect(rawResponse).toMatch(/^HTTP\/1\.1 400 Bad Request/);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        await daemon.stop();
+      }
+    });
+
+    it('does not count an open GET /mcp SSE stream in inFlight or stall stop()', async () => {
       const token = 'a-very-secret-token-for-test-use-only';
       const host = new StreamableHttpHost({
         config: {
@@ -143,13 +183,64 @@ describe('repository audit regressions', () => {
       });
       const server = await host.start();
       const port = (server.address() as net.AddressInfo).port;
-      const transport = new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${port}/mcp`),
-        { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
-      );
-      const client = new Client({ name: 'audit-test', version: '0.0.0' });
+      let sseReq: http.ClientRequest | null = null;
       try {
-        await client.connect(transport);
+        // Initialize a session directly via POST /mcp so we own the session's
+        // single GET /mcp SSE stream deterministically (no race with SDK auto-SSE).
+        const initRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'audit-test', version: '0.0.0' },
+            },
+          }),
+        });
+        expect(initRes.status).toBe(200);
+        const sessionId = initRes.headers.get('mcp-session-id');
+        expect(sessionId).toBeTruthy();
+        await initRes.text();
+
+        // Open the long-lived GET /mcp SSE stream and wait for its 200 headers
+        // so the server's GET /mcp handler is demonstrably open before we check
+        // inFlight and invoke host.stop().
+        await new Promise<void>((resolve, reject) => {
+          sseReq = http.request(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/mcp',
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'text/event-stream',
+                'Mcp-Session-Id': sessionId!,
+              },
+            },
+            (res) => {
+              res.on('error', () => {});
+              if (res.statusCode !== 200) {
+                reject(new Error(`expected 200 SSE stream, got ${res.statusCode}`));
+                return;
+              }
+              resolve();
+            },
+          );
+          sseReq.on('error', (err) => {
+            if (host.getRuntimeStats().current_sessions > 0) reject(err);
+          });
+          sseReq.end();
+        });
+
         const stats = host.getRuntimeStats();
         expect(stats.current_sessions).toBe(1);
         expect(stats.in_flight_requests).toBe(0);
@@ -158,7 +249,7 @@ describe('repository audit regressions', () => {
         await host.stop();
         expect(Date.now() - startedAt).toBeLessThan(3_000);
       } finally {
-        await client.close().catch(() => {});
+        (sseReq as http.ClientRequest | null)?.destroy();
         await host.stop().catch(() => {});
       }
     });
@@ -264,18 +355,155 @@ describe('repository audit regressions', () => {
     });
   });
 
+  describe('url-snapshot proxy:false SSRF bypass & empty DNS guard', () => {
+    it('ignores HTTP_PROXY env var and connects directly via guardedLookup', async () => {
+      let proxyHits = 0;
+      const trapProxy = http.createServer((_req, res) => {
+        proxyHits += 1;
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('FROM_PROXY');
+      });
+      const targetServer = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('DIRECT_TARGET');
+      });
+      await new Promise<void>((resolve) => trapProxy.listen(0, '127.0.0.1', resolve));
+      await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+      const proxyPort = (trapProxy.address() as net.AddressInfo).port;
+      const targetPort = (targetServer.address() as net.AddressInfo).port;
+
+      const prevHttpProxy = process.env.HTTP_PROXY;
+      const prevHttpProxyLower = process.env.http_proxy;
+      process.env.HTTP_PROXY = `http://127.0.0.1:${proxyPort}`;
+      process.env.http_proxy = `http://127.0.0.1:${proxyPort}`;
+      let lookupCalls = 0;
+      try {
+        const snap = await fetchUrlSnapshot(
+          `http://direct.example.test:${targetPort}/note`,
+          { maxBytes: 4096, timeoutMs: 2000, maxRedirects: 0, allowLocalNetwork: true },
+          {
+            lookup: async () => {
+              lookupCalls += 1;
+              return [{ address: '127.0.0.1', family: 4 }];
+            },
+          },
+        );
+        expect(snap.body.toString('utf-8')).toBe('DIRECT_TARGET');
+        expect(proxyHits).toBe(0);
+        expect(lookupCalls).toBeGreaterThanOrEqual(1);
+      } finally {
+        if (prevHttpProxy === undefined) delete process.env.HTTP_PROXY;
+        else process.env.HTTP_PROXY = prevHttpProxy;
+        if (prevHttpProxyLower === undefined) delete process.env.http_proxy;
+        else process.env.http_proxy = prevHttpProxyLower;
+        await new Promise<void>((resolve) => trapProxy.close(() => resolve()));
+        await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+      }
+    });
+
+    it('rejects cleanly with UrlSnapshotError when connection-time DNS returns []', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        await expect(
+          fetchUrlSnapshot(
+            'http://empty-dns.example.test/page',
+            { maxBytes: 4096, timeoutMs: 2000, maxRedirects: 0, allowLocalNetwork: true },
+            { lookup: async () => [] },
+          ),
+        ).rejects.toBeInstanceOf(UrlSnapshotError);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+  });
+
   describe('triggerWatcher native ESM execution', () => {
-    it('runs shouldDeferToReindex in native Node ESM without ReferenceError', () => {
+    it('defers to an active .reindex.run.json in native Node ESM (proving no CJS require error)', async () => {
+      const faissDir = await createTempDir('kb-esm-defer-');
+      const runStatePath = path.join(faissDir, '.reindex.run.json');
+      await fsp.writeFile(
+        runStatePath,
+        JSON.stringify({
+          schema_version: 'reindex-run.v1',
+          pid: process.pid,
+          started_at: new Date().toISOString(),
+          kbs_in_scope: ['alpha'],
+          hostname: os.hostname(),
+        }),
+        'utf-8',
+      );
       const script = [
         'import { ReindexTriggerWatcher } from "./build/triggerWatcher.js";',
         'const w = new ReindexTriggerWatcher("/tmp/nonexistent-trigger-audit", async () => {}, 1000);',
         'console.log(JSON.stringify({ defer: w.shouldDeferToReindex() }));',
       ].join('\n');
-      const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      const activeStdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
         cwd: process.cwd(),
+        env: { ...process.env, FAISS_INDEX_PATH: faissDir },
         encoding: 'utf-8',
       });
-      expect(JSON.parse(stdout.trim())).toEqual({ defer: false });
+      expect(JSON.parse(activeStdout.trim())).toEqual({ defer: true });
+
+      await fsp.unlink(runStatePath);
+      const idleStdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: process.cwd(),
+        env: { ...process.env, FAISS_INDEX_PATH: faissDir },
+        encoding: 'utf-8',
+      });
+      expect(JSON.parse(idleStdout.trim())).toEqual({ defer: false });
+    });
+  });
+
+  describe('KnowledgeBaseServer startup warmup lock coordination', () => {
+    it('awaits in-flight activeWarmupPromise before refreshSync acquires withWriteLock and clears it in finally', async () => {
+      const modelDir = await createTempDir('kb-warmup-coord-');
+      const server = new KnowledgeBaseServer();
+      const events: string[] = [];
+      let releaseWarmup!: () => void;
+      const warmupBlocker = new Promise<void>((resolve) => {
+        releaseWarmup = () => {
+          events.push('warmup-done');
+          resolve();
+        };
+      });
+      const internals = server as unknown as {
+        activeWarmupPromise: Promise<void> | null;
+        warmActiveManager: () => Promise<void>;
+        shutdown: () => Promise<void>;
+        refreshForRetrieve: (
+          manager: { modelDir: string; hasLoadedIndex: boolean; updateIndex: (kb?: string) => Promise<void> },
+          kb: string | undefined,
+          kbs: readonly string[] | undefined,
+        ) => Promise<unknown>;
+      };
+      internals.activeWarmupPromise = warmupBlocker;
+
+      const fakeManager = {
+        modelDir,
+        hasLoadedIndex: true,
+        updateIndex: async () => {
+          events.push('refresh-updateIndex');
+        },
+      };
+
+      const refreshPromise = internals.refreshForRetrieve(fakeManager, 'alpha', undefined);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(events).toEqual([]);
+
+      releaseWarmup();
+      await refreshPromise;
+      expect(events).toEqual(['warmup-done', 'refresh-updateIndex']);
+
+      // Verify warmActiveManager clears activeWarmupPromise in finally even when warmup settles/fails.
+      internals.activeWarmupPromise = Promise.resolve();
+      await internals.warmActiveManager();
+      expect(internals.activeWarmupPromise).toBeNull();
+      await internals.shutdown();
     });
   });
 
@@ -358,21 +586,44 @@ describe('repository audit regressions', () => {
       await expect(listIngestQuarantine(kbDir)).resolves.toHaveLength(1);
     });
 
-    it('rejects traversal KB names in kb quarantine CLI', async () => {
-      const stderr: string[] = [];
-      const code = await runQuarantine(['list', '--kb=../../outside'], {
-        listKnowledgeBases: async () => [],
-        listIngestQuarantine: async () => [],
-        removeIngestQuarantineEntry: async () => false,
-        clearIngestQuarantine: async () => 0,
-        removeIngestQuarantineForModel: async () => 0,
-        forceRetryIngestQuarantineEntry: async () => null,
-        ackIngestQuarantineEntry: async () => null,
-        stdout: () => {},
-        stderr: (t) => { stderr.push(t); },
-      });
-      expect(code).toBe(1);
-      expect(stderr.join('')).toMatch(/invalid knowledge base name/);
+    it('rejects traversal/escaping-symlink KB names while allowing valid mixed-case KB names in kb quarantine CLI', async () => {
+      const rootDir = await createTempDir('kb-quarantine-cli-root-');
+      const outsideDir = await createTempDir('kb-quarantine-cli-outside-');
+      await fsp.mkdir(path.join(rootDir, 'Work'), { recursive: true });
+      await fsp.symlink(outsideDir, path.join(rootDir, 'EscapeLink'));
+
+      const makeRealDeps = () => {
+        const stderr: string[] = [];
+        const stdout: string[] = [];
+        return {
+          stderr,
+          stdout,
+          deps: {
+            listKnowledgeBases: async () => ['Work'],
+            resolveKnowledgeBaseDir: (_root: string, name: string) => resolveKnowledgeBaseDir(rootDir, name),
+            listIngestQuarantine: async () => [],
+            removeIngestQuarantineEntry: async () => false,
+            clearIngestQuarantine: async () => 0,
+            removeIngestQuarantineForModel: async () => 0,
+            forceRetryIngestQuarantineEntry: async () => null,
+            ackIngestQuarantineEntry: async () => null,
+            stdout: (t: string) => { stdout.push(t); },
+            stderr: (t: string) => { stderr.push(t); },
+          },
+        };
+      };
+
+      const traversal = makeRealDeps();
+      expect(await runQuarantine(['list', '--kb=../../outside'], traversal.deps)).toBe(1);
+      expect(traversal.stderr.join('')).toMatch(/invalid knowledge base name/);
+
+      const symlinkEscape = makeRealDeps();
+      expect(await runQuarantine(['list', '--kb=EscapeLink'], symlinkEscape.deps)).toBe(1);
+      expect(symlinkEscape.stderr.join('')).toMatch(/escapes|outside|not found/i);
+
+      const mixedCase = makeRealDeps();
+      expect(await runQuarantine(['list', '--kb=Work', '--format=json'], mixedCase.deps)).toBe(0);
+      expect(JSON.parse(mixedCase.stdout.join(''))).toEqual({ entries: [] });
     });
   });
 

@@ -415,6 +415,7 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
       await this.closeEntry(sessionId, entry);
     }
     this.sessions.clear();
+    server.closeIdleConnections?.();
     await closePromise;
     this.server = undefined;
   }
