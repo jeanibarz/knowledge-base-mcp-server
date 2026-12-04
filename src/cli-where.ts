@@ -18,13 +18,20 @@
 // Composes with #139 (`--append-section`) and #140 (`kb list --describe`)
 // once those land; today the suggestion sticks to flags the CLI accepts.
 
+import * as path from 'path';
 import { FaissIndexManager } from './FaissIndexManager.js';
+import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import {
   ActiveModelResolutionError,
   resolveActiveModel,
 } from './model-resolution.js';
 import { loadManagerForModel, loadWithJsonRetry as loadManagerWithJsonRetry } from './cli-shared.js';
 import type { ScoredDocument } from './formatter.js';
+import {
+  readKbWritePolicySummary,
+  resolveEffectiveMutationPolicy,
+  type KbWritePolicySummary,
+} from './kb-write-policy.js';
 // The command-independent decision + JSON-serialization core lives in
 // `recommend-kb-core.ts` so the read-only `recommend_knowledge_base` MCP tool
 // (#1152) can reuse it without importing this `cli-*` adapter (the non-CLI
@@ -51,7 +58,7 @@ export const WHERE_HELP = `kb where — recommend the best KB and file for a top
 
 Usage:
   kb where --topic=<query> [--threshold=<float>] [--k=<int>]
-           [--format=md|json] [--model=<id>]
+           [--writable-only] [--format=md|json] [--model=<id>]
 
 Runs a similarity search across all KBs, picks the KB with the
 highest-scoring hit, and recommends the single best existing file inside
@@ -68,6 +75,8 @@ Options:
                         BELOW this distance are "high confidence existing
                         target"; above it, recommend creating a new note.
   --k=<int>             Top-K results to consider when grouping.
+  --writable-only       Skip shelves whose \`.kb-policy.json\` denies CLI writes
+                        (or is invalid) when selecting the recommendation.
   --format=md|json      Output format (default: md). \`json\` is suitable
                         for agent shells.
   --model=<id>          Override the active model for this call (RFC 013).
@@ -83,6 +92,7 @@ export interface WhereArgs {
   model?: string;
   threshold: number;
   k: number;
+  writableOnly: boolean;
   format: 'md' | 'json';
 }
 
@@ -93,6 +103,7 @@ export interface RunWhereDeps {
   resolveActiveModel: (options: { explicitOverride?: string }) => Promise<string>;
   loadManagerForModel: (modelId: string) => Promise<WhereSearchManager>;
   loadWithJsonRetry: (manager: WhereSearchManager) => Promise<void>;
+  readPolicy?: (kbName: string) => Promise<KbWritePolicySummary>;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }
@@ -102,6 +113,7 @@ const DEFAULT_WHERE_DEPS: RunWhereDeps = {
   resolveActiveModel,
   loadManagerForModel,
   loadWithJsonRetry: (manager) => loadManagerWithJsonRetry(manager as FaissIndexManager),
+  readPolicy: (kbName) => readKbWritePolicySummary(path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName)),
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
 };
@@ -167,16 +179,54 @@ export async function runWhere(rest: string[], deps: RunWhereDeps = DEFAULT_WHER
     return 1;
   }
 
-  const decision = decideWhere(results, parsed.threshold);
+  const readPolicy =
+    deps.readPolicy ??
+    ((kbName: string) => readKbWritePolicySummary(path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName)));
+
+  let candidateResults = results;
+  if (parsed.writableOnly && results.length > 0) {
+    const policyCache = new Map<string, KbWritePolicySummary>();
+    const filtered: ScoredDocument[] = [];
+    for (const r of results) {
+      const kb = (r.metadata as Record<string, unknown> | undefined)?.knowledgeBase;
+      if (typeof kb !== 'string' || kb.length === 0) continue;
+      let summary = policyCache.get(kb);
+      if (summary === undefined) {
+        summary = await readPolicy(kb);
+        policyCache.set(kb, summary);
+      }
+      if (summary.mutations === 'invalid') continue;
+      if (resolveEffectiveMutationPolicy(summary, 'cli') === 'deny') continue;
+      filtered.push(r);
+    }
+    candidateResults = filtered;
+  }
+
+  const decision = decideWhere(candidateResults, parsed.threshold);
   if (decision === null) {
     if (parsed.format === 'json') {
       deps.stdout(`${JSON.stringify({ recommended_kb: null, results: [] }, null, 2)}\n`);
     } else {
       deps.stdout(
-        '_No similar notes found. Run `kb search --refresh` if the index is empty or stale._\n',
+        parsed.writableOnly
+          ? '_No writable shelf matched this topic. Drop `--writable-only` to see read-only matches._\n'
+          : '_No similar notes found. Run `kb search --refresh` if the index is empty or stale._\n',
       );
     }
     return 0;
+  }
+
+  const recommendedPolicy = await readPolicy(decision.recommendedKb);
+  const effectiveCliPolicy =
+    recommendedPolicy.mutations === 'invalid'
+      ? 'invalid'
+      : resolveEffectiveMutationPolicy(recommendedPolicy, 'cli');
+  if (effectiveCliPolicy !== 'allow') {
+    decision.writePolicy = {
+      mutations: effectiveCliPolicy,
+      ...(recommendedPolicy.reason !== undefined ? { reason: recommendedPolicy.reason } : {}),
+      ...(recommendedPolicy.surfaces !== undefined ? { surfaces: recommendedPolicy.surfaces } : {}),
+    };
   }
 
   if (parsed.format === 'json') {
@@ -193,9 +243,14 @@ export function parseWhereArgs(rest: string[]): WhereArgs {
     topic: null,
     threshold: DEFAULT_CONFIDENCE_THRESHOLD,
     k: DEFAULT_K,
+    writableOnly: false,
     format: 'md',
   };
   for (const raw of rest) {
+    if (raw === '--writable-only') {
+      out.writableOnly = true;
+      continue;
+    }
     if (raw.startsWith('--topic=')) {
       const v = raw.slice('--topic='.length);
       if (v.length === 0) throw new Error('--topic=<query> requires a non-empty value');
@@ -234,10 +289,18 @@ export function formatWhereMarkdown(d: WhereDecision): string {
   const target = d.existingTarget ?? '_(none — suggest creating a new note)_';
   const conf = d.confidence.toFixed(2);
   const confLabel = d.existingTarget !== null ? 'high' : 'low';
-  return (
-    `Recommended KB:        ${d.recommendedKb}\n` +
-    `Existing target:       ${target}\n` +
-    `Confidence:            ${conf} (${confLabel}; lower distance = closer match)\n` +
-    `Suggested invocation:  ${d.suggestedInvocation}`
-  );
+  const lines = [
+    `Recommended KB:        ${d.recommendedKb}`,
+    `Existing target:       ${target}`,
+    `Confidence:            ${conf} (${confLabel}; lower distance = closer match)`,
+  ];
+  if (d.writePolicy !== undefined) {
+    const reasonText =
+      d.writePolicy.reason !== undefined ? ` (${d.writePolicy.reason})` : '';
+    lines.push(
+      `Write policy:          ${d.writePolicy.mutations}${reasonText}`,
+    );
+  }
+  lines.push(`Suggested invocation:  ${d.suggestedInvocation}`);
+  return lines.join('\n');
 }

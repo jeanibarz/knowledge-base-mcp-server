@@ -3,10 +3,11 @@ import {
   decideWhere,
   formatWhereMarkdown,
   parseWhereArgs,
+  runWhere,
 } from './cli-where.js';
 import type { ScoredDocument } from './formatter.js';
 
-function doc(kb: string | null, rel: string | null, score: number): ScoredDocument {
+function doc(kb: string | null, rel: string | null, score: number): ScoredDocument & { score: number } {
   const metadata: Record<string, unknown> = {};
   if (kb !== null) metadata.knowledgeBase = kb;
   if (rel !== null) metadata.relativePath = rel;
@@ -22,16 +23,18 @@ describe('parseWhereArgs', () => {
     expect(a.format).toBe('md');
   });
 
-  it('parses --threshold, --k, --format, --model', () => {
+  it('parses --threshold, --k, --format, --model, --writable-only', () => {
     const a = parseWhereArgs([
       '--topic=t',
       '--threshold=0.7',
       '--k=5',
+      '--writable-only',
       '--format=json',
       '--model=hf/some-model',
     ]);
     expect(a.threshold).toBeCloseTo(0.7, 6);
     expect(a.k).toBe(5);
+    expect(a.writableOnly).toBe(true);
     expect(a.format).toBe('json');
     expect(a.model).toBe('hf/some-model');
   });
@@ -150,5 +153,81 @@ describe('formatWhereMarkdown', () => {
     expect(out).toContain('Existing target:       _(none');
     expect(out).toContain('low; lower distance = closer match');
     expect(out).toContain('--title=<title>');
+  });
+
+  it('renders write policy warning when present', () => {
+    const out = formatWhereMarkdown({
+      recommendedKb: 'locked',
+      existingTarget: 'locked/a.md',
+      confidence: 0.35,
+      suggestedInvocation: 'kb remember --kb=locked --append=locked/a.md --stdin --yes',
+      writePolicy: { mutations: 'deny', reason: 'cron managed' },
+    });
+    expect(out).toContain('Write policy:          deny (cron managed)');
+  });
+});
+
+describe('runWhere write-policy awareness', () => {
+  it('surfaces write_policy in JSON when the recommended shelf denies CLI writes', async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runWhere(
+      ['--topic=quant', '--format=json'],
+      {
+        bootstrapLayout: async () => {},
+        resolveActiveModel: async () => 'm1',
+        loadManagerForModel: async () => ({
+          similaritySearch: async () => [
+            doc('locked', 'locked/a.md', 0.25),
+            doc('open', 'open/b.md', 0.60),
+          ],
+        }),
+        loadWithJsonRetry: async () => {},
+        readPolicy: async (kb) =>
+          kb === 'locked'
+            ? { mutations: 'deny', reason: 'read-only archive', present: true }
+            : { mutations: 'allow', present: false },
+        stdout: (t) => stdout.push(t),
+        stderr: (t) => stderr.push(t),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(stderr.join('')).toBe('');
+    expect(JSON.parse(stdout.join(''))).toMatchObject({
+      recommended_kb: 'locked',
+      write_policy: { mutations: 'deny', reason: 'read-only archive' },
+    });
+  });
+
+  it('skips denied shelves when --writable-only is set', async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runWhere(
+      ['--topic=quant', '--writable-only', '--format=json'],
+      {
+        bootstrapLayout: async () => {},
+        resolveActiveModel: async () => 'm1',
+        loadManagerForModel: async () => ({
+          similaritySearch: async () => [
+            doc('locked', 'locked/a.md', 0.25),
+            doc('open', 'open/b.md', 0.60),
+          ],
+        }),
+        loadWithJsonRetry: async () => {},
+        readPolicy: async (kb) =>
+          kb === 'locked'
+            ? { mutations: 'deny', present: true }
+            : { mutations: 'allow', present: false },
+        stdout: (t) => stdout.push(t),
+        stderr: (t) => stderr.push(t),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(stderr.join('')).toBe('');
+    const parsed = JSON.parse(stdout.join('')) as Record<string, unknown>;
+    expect(parsed.recommended_kb).toBe('open');
+    expect(parsed.write_policy).toBeUndefined();
   });
 });

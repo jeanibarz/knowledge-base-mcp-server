@@ -1,5 +1,10 @@
+import * as path from 'path';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import { describeKnowledgeBase, listKnowledgeBases } from './kb-fs.js';
+import {
+  readKbWritePolicySummary,
+  type KbWritePolicySummary,
+} from './kb-write-policy.js';
 
 export const LIST_HELP = `kb list — list available knowledge bases
 
@@ -12,8 +17,9 @@ does not touch the FAISS index.
 
 Options:
   --describe, -v        Append a one-line description sourced from each
-                        KB's README.md. With \`--format=json\`, adds a
-                        \`description\` field to each entry.
+                        KB's README.md and surface non-default write policies
+                        from \`.kb-policy.json\`. With \`--format=json\`, adds
+                        \`description\` (and \`write_policy\` when present).
   --format=md|json      Output format (default: md). \`md\` is plain text;
                         \`json\` is a stable shape suitable for agent shells.
   --help, -h            Show this help.
@@ -50,6 +56,46 @@ function parseListArgs(rest: string[]): ListArgs {
   return { describe, format };
 }
 
+function toJsonWritePolicy(
+  policy: KbWritePolicySummary,
+): Record<string, unknown> | undefined {
+  if (!policy.present) return undefined;
+  return {
+    mutations: policy.mutations,
+    ...(policy.reason !== undefined ? { reason: policy.reason } : {}),
+    ...(policy.surfaces !== undefined ? { surfaces: policy.surfaces } : {}),
+  };
+}
+
+function formatPolicyBadge(policy: KbWritePolicySummary): string {
+  if (!policy.present) return '';
+  const hasSurfaces =
+    policy.surfaces !== undefined && Object.keys(policy.surfaces).length > 0;
+  if (policy.mutations === 'allow' && !hasSurfaces) return '';
+
+  const parts: string[] = [];
+  if (policy.mutations === 'deny') {
+    parts.push('read-only');
+  } else if (policy.mutations === 'append-only') {
+    parts.push('append-only');
+  } else if (policy.mutations === 'invalid') {
+    parts.push('policy: invalid');
+  } else if (hasSurfaces) {
+    parts.push('mutations: allow');
+  }
+
+  if (hasSurfaces && policy.surfaces !== undefined) {
+    const surfaceList = Object.entries(policy.surfaces)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([surface, mode]) => `${surface}=${mode}`)
+      .join(', ');
+    parts.push(surfaceList);
+  }
+
+  const label = `[${parts.join('; ')}]`;
+  return policy.reason !== undefined ? `${label} (${policy.reason})` : label;
+}
+
 export async function runList(rest: string[] = []): Promise<number> {
   let parsed: ListArgs;
   try {
@@ -65,10 +111,18 @@ export async function runList(rest: string[] = []): Promise<number> {
     if (parsed.format === 'json') {
       const items = parsed.describe
         ? await Promise.all(
-            kbs.map(async (name) => ({
-              name,
-              description: await describeKnowledgeBase(KNOWLEDGE_BASES_ROOT_DIR, name),
-            })),
+            kbs.map(async (name) => {
+              const [description, policy] = await Promise.all([
+                describeKnowledgeBase(KNOWLEDGE_BASES_ROOT_DIR, name),
+                readKbWritePolicySummary(path.join(KNOWLEDGE_BASES_ROOT_DIR, name)),
+              ]);
+              const writePolicy = toJsonWritePolicy(policy);
+              return {
+                name,
+                description,
+                ...(writePolicy !== undefined ? { write_policy: writePolicy } : {}),
+              };
+            }),
           )
         : kbs.map((name) => ({ name }));
       process.stdout.write(`${JSON.stringify(items, null, 2)}\n`);
@@ -82,16 +136,23 @@ export async function runList(rest: string[] = []): Promise<number> {
       return 0;
     }
 
-    const descriptions = await Promise.all(
-      kbs.map((name) => describeKnowledgeBase(KNOWLEDGE_BASES_ROOT_DIR, name)),
+    const details = await Promise.all(
+      kbs.map(async (name) => {
+        const [description, policy] = await Promise.all([
+          describeKnowledgeBase(KNOWLEDGE_BASES_ROOT_DIR, name),
+          readKbWritePolicySummary(path.join(KNOWLEDGE_BASES_ROOT_DIR, name)),
+        ]);
+        return { description, badge: formatPolicyBadge(policy) };
+      }),
     );
     const longest = kbs.reduce((max, n) => Math.max(max, n.length), 0);
     for (let i = 0; i < kbs.length; i++) {
-      const desc = descriptions[i];
-      if (desc.length === 0) {
+      const { description, badge } = details[i];
+      const suffix = [description, badge].filter((part) => part.length > 0).join(' ');
+      if (suffix.length === 0) {
         process.stdout.write(`${kbs[i]}\n`);
       } else {
-        process.stdout.write(`${kbs[i].padEnd(longest)}   ${desc}\n`);
+        process.stdout.write(`${kbs[i].padEnd(longest)}   ${suffix}\n`);
       }
     }
     return 0;

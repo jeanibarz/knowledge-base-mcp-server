@@ -4,29 +4,82 @@ import { KBError } from './errors.js';
 
 export const KB_WRITE_POLICY_FILENAME = '.kb-policy.json';
 
-export type KbMutationPolicy = 'allow' | 'deny';
+export type KbMutationPolicy = 'allow' | 'deny' | 'append-only';
+export type KbMutationSurface = 'mcp' | 'cli';
+export type KbMutationOperation = 'create' | 'append' | 'rewrite' | 'delete';
 
 export interface KbWritePolicy {
   mutations: KbMutationPolicy;
+  reason?: string;
+  surfaces?: Partial<Record<KbMutationSurface, KbMutationPolicy>>;
   policyPath: string;
   present: boolean;
 }
 
+export interface KbWritePolicySummary {
+  mutations: KbMutationPolicy | 'invalid';
+  reason?: string;
+  surfaces?: Partial<Record<KbMutationSurface, KbMutationPolicy>>;
+  present: boolean;
+}
+
+export interface KbMutationContext {
+  surface?: KbMutationSurface;
+  operation?: KbMutationOperation;
+}
+
+const VALID_MUTATION_POLICIES = new Set<string>(['allow', 'deny', 'append-only']);
+const VALID_SURFACES = new Set<string>(['mcp', 'cli']);
+const ALLOWED_TOP_LEVEL_KEYS = new Set<string>(['mutations', 'reason', 'surfaces']);
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isMutationPolicy(value: unknown): value is KbMutationPolicy {
+  return typeof value === 'string' && VALID_MUTATION_POLICIES.has(value);
 }
 
 function policyShapeError(policyPath: string): KBError {
   return new KBError(
     'VALIDATION',
     `invalid KB write policy at ${policyPath}: expected JSON object with optional ` +
-      `"mutations": "allow"|"deny"; writes are denied until the policy file is fixed or removed`,
+      `"mutations": "allow"|"deny"|"append-only", optional "reason": string, and optional ` +
+      `"surfaces": {"mcp"?: ..., "cli"?: ...}; writes are denied until the policy file is fixed or removed`,
   );
 }
 
 function isPolicyTarget(kbDir: string, targetPath: string): boolean {
   const relative = path.relative(path.resolve(kbDir), path.resolve(targetPath));
   return relative.split(path.sep).join('/') === KB_WRITE_POLICY_FILENAME;
+}
+
+function formatReasonSuffix(reason: string | undefined): string {
+  return reason !== undefined && reason.length > 0 ? ` Reason: ${reason}.` : '';
+}
+
+export function resolveEffectiveMutationPolicy(
+  policy: Pick<KbWritePolicy, 'mutations' | 'surfaces'>,
+  surface?: KbMutationSurface,
+): KbMutationPolicy;
+export function resolveEffectiveMutationPolicy(
+  policy: Pick<KbWritePolicySummary, 'mutations' | 'surfaces'>,
+  surface?: KbMutationSurface,
+): KbMutationPolicy | 'invalid';
+export function resolveEffectiveMutationPolicy(
+  policy: Pick<KbWritePolicySummary, 'mutations' | 'surfaces'>,
+  surface?: KbMutationSurface,
+): KbMutationPolicy | 'invalid' {
+  if (policy.mutations === 'invalid') {
+    return 'invalid';
+  }
+  if (surface !== undefined && policy.surfaces !== undefined) {
+    const override = policy.surfaces[surface];
+    if (override !== undefined) {
+      return override;
+    }
+  }
+  return policy.mutations;
 }
 
 export async function readKbWritePolicy(kbDir: string): Promise<KbWritePolicy> {
@@ -53,22 +106,118 @@ export async function readKbWritePolicy(kbDir: string): Promise<KbWritePolicy> {
     throw policyShapeError(policyPath);
   }
 
-  const allowedKeys = new Set(['mutations']);
-  if (Object.keys(parsed).some((key) => !allowedKeys.has(key))) {
+  if (Object.keys(parsed).some((key) => !ALLOWED_TOP_LEVEL_KEYS.has(key))) {
     throw policyShapeError(policyPath);
   }
 
   const mutations = parsed.mutations ?? 'allow';
-  if (mutations !== 'allow' && mutations !== 'deny') {
+  if (!isMutationPolicy(mutations)) {
     throw policyShapeError(policyPath);
   }
 
-  return { mutations, policyPath, present: true };
+  let reason: string | undefined;
+  if (parsed.reason !== undefined && parsed.reason !== null) {
+    if (typeof parsed.reason !== 'string') {
+      throw policyShapeError(policyPath);
+    }
+    const trimmed = parsed.reason.trim();
+    if (trimmed.length > 0) {
+      reason = trimmed;
+    }
+  }
+
+  let surfaces: Partial<Record<KbMutationSurface, KbMutationPolicy>> | undefined;
+  if (parsed.surfaces !== undefined && parsed.surfaces !== null) {
+    if (!isPlainRecord(parsed.surfaces)) {
+      throw policyShapeError(policyPath);
+    }
+    const entries = Object.entries(parsed.surfaces);
+    const nextSurfaces: Partial<Record<KbMutationSurface, KbMutationPolicy>> = {};
+    for (const [key, value] of entries) {
+      if (!VALID_SURFACES.has(key) || !isMutationPolicy(value)) {
+        throw policyShapeError(policyPath);
+      }
+      nextSurfaces[key as KbMutationSurface] = value;
+    }
+    if (Object.keys(nextSurfaces).length > 0) {
+      surfaces = nextSurfaces;
+    }
+  }
+
+  return {
+    mutations,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(surfaces !== undefined ? { surfaces } : {}),
+    policyPath,
+    present: true,
+  };
+}
+
+/**
+ * Non-throwing read-only policy summary for discovery surfaces (`kb list`,
+ * `kb where`, MCP `list_knowledge_bases` / `recommend_knowledge_base`).
+ * Invalid or unreadable policies fail closed as `mutations: 'invalid'`.
+ */
+export async function readKbWritePolicySummary(kbDir: string): Promise<KbWritePolicySummary> {
+  try {
+    const policy = await readKbWritePolicy(kbDir);
+    return {
+      mutations: policy.mutations,
+      ...(policy.reason !== undefined ? { reason: policy.reason } : {}),
+      ...(policy.surfaces !== undefined ? { surfaces: policy.surfaces } : {}),
+      present: policy.present,
+    };
+  } catch {
+    return {
+      mutations: 'invalid',
+      present: true,
+    };
+  }
+}
+
+export async function assertKbWritePolicyAllowsShelf(
+  kbDir: string,
+  context: KbMutationContext = {},
+): Promise<void> {
+  const policy = await readKbWritePolicy(kbDir);
+  const surfaceOverride =
+    context.surface !== undefined ? policy.surfaces?.[context.surface] : undefined;
+  const effective = resolveEffectiveMutationPolicy(policy, context.surface);
+  const reasonSuffix = formatReasonSuffix(policy.reason);
+
+  if (effective === 'deny') {
+    const sourceDetail =
+      surfaceOverride !== undefined
+        ? `${KB_WRITE_POLICY_FILENAME} has "surfaces.${context.surface}": "deny"`
+        : `${KB_WRITE_POLICY_FILENAME} has "mutations": "deny"`;
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `KB write policy denies mutations for this shelf (${sourceDetail}).${reasonSuffix} ` +
+        'Edit or remove the policy file directly on disk to allow writes.',
+    );
+  }
+
+  if (effective === 'append-only') {
+    if (context.operation === 'create' || context.operation === 'append') {
+      return;
+    }
+    const opLabel = context.operation ?? 'mutation';
+    const sourceDetail =
+      surfaceOverride !== undefined
+        ? `${KB_WRITE_POLICY_FILENAME} has "surfaces.${context.surface}": "append-only"`
+        : `${KB_WRITE_POLICY_FILENAME} has "mutations": "append-only"`;
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `KB write policy denies ${opLabel} for this shelf (${sourceDetail}; only create and append are permitted).${reasonSuffix} ` +
+        'Edit or remove the policy file directly on disk to allow other writes.',
+    );
+  }
 }
 
 export async function assertKbWritePolicyAllowsMutation(
   kbDir: string,
   targetPath: string,
+  context: KbMutationContext = {},
 ): Promise<void> {
   if (isPolicyTarget(kbDir, targetPath)) {
     throw new KBError(
@@ -78,12 +227,5 @@ export async function assertKbWritePolicyAllowsMutation(
     );
   }
 
-  const policy = await readKbWritePolicy(kbDir);
-  if (policy.mutations === 'deny') {
-    throw new KBError(
-      'PERMISSION_DENIED',
-      `KB write policy denies mutations for this shelf (${KB_WRITE_POLICY_FILENAME} has ` +
-        `"mutations": "deny"). Edit or remove the policy file directly on disk to allow writes.`,
-    );
-  }
+  await assertKbWritePolicyAllowsShelf(kbDir, context);
 }

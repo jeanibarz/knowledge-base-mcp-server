@@ -20,10 +20,16 @@ import {
   DEFAULT_SIMILAR_THRESHOLD,
   EXIT_BLOCKED_BY_SIMILARITY_GUARD,
   buildBlockedJson,
+  buildPreflightQuery,
   candidatesFromResults,
   formatBlockedMarkdown,
   type SimilarCandidate,
 } from './cli-remember-similarity.js';
+import {
+  assertKbWritePolicyAllowsMutation,
+  assertKbWritePolicyAllowsShelf,
+  type KbMutationOperation,
+} from './kb-write-policy.js';
 import { slugifyTitle } from './slug.js';
 import {
   auditEnabled,
@@ -247,6 +253,40 @@ export async function runRemember(rest: string[]): Promise<number> {
     }
   }
 
+  const planned: MutationOperation =
+    parsed.appendSection !== undefined ? 'append-section'
+    : parsed.append !== undefined ? 'append'
+    : 'create';
+  const policyOperation: KbMutationOperation =
+    planned === 'create' ? 'create' : 'append';
+
+  // Fail fast on KB write policy before loading FAISS / calling the embedding
+  // provider for the similarity preflight. Re-checked atomically at write time.
+  try {
+    const kbDir = await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, parsed.kb!);
+    if (parsed.append !== undefined) {
+      assertNoTraversal(parsed.append);
+      const targetPath = await resolveKbPath(
+        KNOWLEDGE_BASES_ROOT_DIR,
+        parsed.kb!,
+        parsed.append,
+        { mustExist: false },
+      );
+      await assertKbWritePolicyAllowsMutation(kbDir, targetPath, {
+        surface: 'cli',
+        operation: policyOperation,
+      });
+    } else {
+      await assertKbWritePolicyAllowsShelf(kbDir, {
+        surface: 'cli',
+        operation: policyOperation,
+      });
+    }
+  } catch (err) {
+    process.stderr.write(`kb remember: ${(err as Error).message}\n`);
+    return 1;
+  }
+
   let preflight: PreflightOutcome | null = null;
   if (parsed.checkSimilar) {
     try {
@@ -281,10 +321,6 @@ export async function runRemember(rest: string[]): Promise<number> {
   }
 
   const auditing = auditEnabled();
-  const planned: MutationOperation =
-    parsed.appendSection !== undefined ? 'append-section'
-    : parsed.append !== undefined ? 'append'
-    : 'create';
   const expectedRelPath: string | null =
     planned === 'create' ? null : (parsed.append ?? null);
   const beforeDocPath = auditing && expectedRelPath !== null
@@ -517,13 +553,18 @@ async function runPreflight(content: string, args: RememberArgs): Promise<Prefli
     return { candidates: [], threshold: args.similarThreshold, k: args.similarK };
   }
 
+  const query = buildPreflightQuery(content, args.title);
+  if (query === '') {
+    return { candidates: [], threshold: args.similarThreshold, k: args.similarK };
+  }
+
   await FaissIndexManager.bootstrapLayout();
   const activeModelId = await resolveActiveModel({ explicitOverride: args.model });
   const manager = await loadManagerForModel(activeModelId);
   await loadWithJsonRetry(manager);
 
   const results = await manager.similaritySearch(
-    content,
+    query,
     args.similarK,
     args.similarThreshold,
     args.kb,
@@ -942,7 +983,11 @@ async function createNewNote(kbName: string, title: string, content: string): Pr
   const documentPath = await resolveKbPath(KNOWLEDGE_BASES_ROOT_DIR, kbName, relativePath, { mustExist: false });
   const kbDir = await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, kbName);
   try {
-    await createFileAtomically(documentPath, content, { kbDir });
+    await createFileAtomically(documentPath, content, {
+      kbDir,
+      surface: 'cli',
+      operation: 'create',
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(`refusing to overwrite existing note: ${relativePath}`);
@@ -960,7 +1005,11 @@ async function appendExistingNote(kbName: string, relativePath: string, content:
   if (!stat.isFile()) {
     throw new Error(`append target is not a file: ${JSON.stringify(relativePath)}`);
   }
-  await appendFileAtomically(documentPath, content, { kbDir });
+  await appendFileAtomically(documentPath, content, {
+    kbDir,
+    surface: 'cli',
+    operation: 'append',
+  });
   return path.relative(kbDir, documentPath)
     .split(path.sep)
     .join('/');
@@ -999,7 +1048,7 @@ async function appendSectionInExistingNote(
   const kbDir = await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, kbName);
   await rewriteFileAtomically(documentPath, (original) =>
     appendSectionInDocument(original, spec, content, { occurrence }).content,
-    { kbDir },
+    { kbDir, surface: 'cli', operation: 'append' },
   );
 
   return path.relative(kbDir, documentPath)

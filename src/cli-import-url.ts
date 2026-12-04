@@ -23,6 +23,10 @@ import { loadManagerForModel } from './cli-shared.js';
 import { assertNoTraversal, resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import { loadFile } from './loaders.js';
 import { createFileAtomically } from './file-mutation.js';
+import {
+  assertKbWritePolicyAllowsMutation,
+  assertKbWritePolicyAllowsShelf,
+} from './kb-write-policy.js';
 import { withWriteLock } from './write-lock.js';
 import {
   buildSnapshotNote,
@@ -189,19 +193,40 @@ export async function runImportUrl(
     return 2;
   }
 
-  // Reject a traversal/absolute --note before any network I/O.
-  if (args.note !== undefined && args.note.trim() !== '') {
-    const note = args.note.trim();
-    if (!note.toLowerCase().endsWith('.md')) {
-      deps.stderr(`kb import-url: --note path must end in .md: ${JSON.stringify(note)}\n`);
+  // Reject a traversal/absolute --note and denied write policies before any network I/O.
+  const explicitNote = args.note !== undefined && args.note.trim() !== ''
+    ? args.note.trim()
+    : null;
+  if (explicitNote !== null) {
+    if (!explicitNote.toLowerCase().endsWith('.md')) {
+      deps.stderr(`kb import-url: --note path must end in .md: ${JSON.stringify(explicitNote)}\n`);
       return 2;
     }
     try {
-      assertNoTraversal(note);
+      assertNoTraversal(explicitNote);
     } catch (err) {
       deps.stderr(`kb import-url: ${(err as Error).message}\n`);
       return 1;
     }
+  }
+
+  try {
+    const kbDir = await resolveKnowledgeBaseDir(deps.rootDir, args.kb);
+    if (explicitNote !== null) {
+      const targetPath = await resolveKbPath(deps.rootDir, args.kb, explicitNote, { mustExist: false });
+      await assertKbWritePolicyAllowsMutation(kbDir, targetPath, {
+        surface: 'cli',
+        operation: 'create',
+      });
+    } else {
+      await assertKbWritePolicyAllowsShelf(kbDir, {
+        surface: 'cli',
+        operation: 'create',
+      });
+    }
+  } catch (err) {
+    deps.stderr(`kb import-url: ${(err as Error).message}\n`);
+    return 1;
   }
 
   let snapshot;
@@ -345,7 +370,11 @@ async function createSnapshotNote(
   const documentPath = await resolveKbPath(rootDir, kbName, relativePath, { mustExist: false });
   const kbDir = await resolveKnowledgeBaseDir(rootDir, kbName);
   try {
-    await createFileAtomically(documentPath, content, { kbDir });
+    await createFileAtomically(documentPath, content, {
+      kbDir,
+      surface: 'cli',
+      operation: 'create',
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(

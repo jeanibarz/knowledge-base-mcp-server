@@ -4,7 +4,9 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  MAX_PREFLIGHT_QUERY_CHARS,
   buildBlockedJson,
+  buildPreflightQuery,
   candidatesFromResults,
   formatBlockedMarkdown,
   type SimilarCandidate,
@@ -178,6 +180,55 @@ describe('kb remember write policy', () => {
     } finally {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('fails fast on denied write policy before running --check-similar preflight', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-cli-remember-policy-fast-'));
+    try {
+      const rootDir = path.join(tempDir, 'kbs');
+      const faissDir = path.join(tempDir, '.faiss');
+      const kbDir = path.join(rootDir, 'project');
+      await fsp.mkdir(kbDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(kbDir, '.kb-policy.json'),
+        JSON.stringify({ mutations: 'deny', reason: 'curated manually' }),
+        'utf-8',
+      );
+
+      // Explicitly enable --check-similar with no registered embedding model:
+      // if preflight ran first, it would exit 2 with ActiveModelResolutionError.
+      const r = runCli(
+        ['remember', '--kb=project', '--title=Draft', '--stdin', '--yes', '--check-similar'],
+        { KNOWLEDGE_BASES_ROOT_DIR: rootDir, FAISS_INDEX_PATH: faissDir },
+        '# Draft\n\nBody.\n',
+      );
+
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('KB write policy denies mutations');
+      expect(r.stderr).toContain('Reason: curated manually.');
+      expect(r.stderr).not.toContain('similarity preflight failed');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('buildPreflightQuery', () => {
+  it('returns empty string for empty/whitespace inputs', () => {
+    expect(buildPreflightQuery('   \n\t  ')).toBe('');
+  });
+
+  it('prepends title when not already at the start of the body', () => {
+    expect(buildPreflightQuery('Body text', 'My Title')).toBe('My Title\n\nBody text');
+    expect(buildPreflightQuery('# My Title\n\nBody text', 'My Title')).toBe('# My Title\n\nBody text');
+  });
+
+  it('bounds long notes cleanly within MAX_PREFLIGHT_QUERY_CHARS on a word boundary', () => {
+    const longBody = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
+    const query = buildPreflightQuery(longBody, 'Long Note');
+    expect(query.length).toBeLessThanOrEqual(MAX_PREFLIGHT_QUERY_CHARS);
+    expect(query.startsWith('Long Note\n\nword0')).toBe(true);
+    expect(query).not.toMatch(/\s$/);
   });
 });
 

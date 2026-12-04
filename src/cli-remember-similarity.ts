@@ -21,7 +21,52 @@ export interface PreflightDecisionHint {
 
 export const DEFAULT_SIMILAR_THRESHOLD = 1.0;
 export const DEFAULT_SIMILAR_K = 5;
+export const MAX_PREFLIGHT_QUERY_CHARS = 1500;
 const CHUNK_EXCERPT_LIMIT = 240;
+
+/**
+ * Builds a bounded semantic query for the `kb remember` similarity preflight.
+ *
+ * Passing an arbitrarily large note body directly into `similaritySearch`
+ * overflows the context window of embedding models (e.g., nomic-embed-text,
+ * all-minilm, mxbai-embed-large), causing the preflight guard to error out
+ * and be skipped. Combining an optional title with the leading excerpt of
+ * the note keeps the query within model context limits while preserving the
+ * topic signal.
+ */
+export function buildPreflightQuery(
+  content: string,
+  title?: string,
+  maxChars: number = MAX_PREFLIGHT_QUERY_CHARS,
+): string {
+  const trimmedBody = content.trim();
+  const trimmedTitle = title?.trim() ?? '';
+  if (trimmedBody === '' && trimmedTitle === '') {
+    return '';
+  }
+
+  let combined: string;
+  if (
+    trimmedTitle !== '' &&
+    !trimmedBody.toLowerCase().startsWith(trimmedTitle.toLowerCase()) &&
+    !trimmedBody.toLowerCase().startsWith(`# ${trimmedTitle.toLowerCase()}`)
+  ) {
+    combined = trimmedBody === '' ? trimmedTitle : `${trimmedTitle}\n\n${trimmedBody}`;
+  } else {
+    combined = trimmedBody || trimmedTitle;
+  }
+
+  if (combined.length <= maxChars) {
+    return combined;
+  }
+
+  const sliced = combined.slice(0, maxChars);
+  // Trim back to the last whitespace boundary when doing so keeps most of
+  // the budget, so we don't split a token mid-word.
+  const lastSpace = sliced.search(/\s\S*$/);
+  const bounded = lastSpace >= Math.floor(maxChars * 0.7) ? sliced.slice(0, lastSpace) : sliced;
+  return bounded.trimEnd();
+}
 
 // Issue #154: dedicated exit code for "blocked by --check-similar guard".
 // Distinct from `1` (runtime/index error) and `2` (argv/env error) so shell

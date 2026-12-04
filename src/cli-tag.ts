@@ -279,7 +279,7 @@ export async function tagNote(opts: TagNoteOptions): Promise<TagNoteResult> {
         mutation = applyTagUpdates(current, opts);
         return mutation.newContent;
       },
-      { kbDir: policyKbDir },
+      { kbDir: policyKbDir, surface: 'cli', operation: 'rewrite' },
     );
   }
 

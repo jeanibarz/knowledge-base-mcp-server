@@ -362,7 +362,7 @@ export async function promoteApply(opts: PromoteApplyOptions): Promise<PromoteAp
   if (opts.apply && preview.changed.length > 0) {
     await rewriteFileAtomically(documentPath, (current) =>
       applyFrontmatterUpdates(current, updates).newContent,
-      { kbDir },
+      { kbDir, surface: 'cli', operation: 'rewrite' },
     );
   }
 
