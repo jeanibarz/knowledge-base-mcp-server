@@ -3,6 +3,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 
 const SCRIPT_PATH = path.join(process.cwd(), 'scripts', 'dev-doctor.mjs');
 
@@ -75,5 +76,42 @@ describe('npm run dev:doctor script', () => {
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
     }
+  });
+
+  it('unsets KB_ACTIVE_MODEL in scratchEnv so host model selection cannot leak into scratch runs', () => {
+    const scriptUrl = pathToFileURL(SCRIPT_PATH).href;
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `import { scratchEnv } from ${JSON.stringify(scriptUrl)}; `
+          + `const env = scratchEnv({ faissDir: '/tmp/scratch-faiss', rootDir: '/tmp/scratch-root' }); `
+          + `process.stdout.write(JSON.stringify({ `
+          + `hasActiveModel: Object.prototype.hasOwnProperty.call(env, 'KB_ACTIVE_MODEL'), `
+          + `faissIndexPath: env.FAISS_INDEX_PATH, `
+          + `rootDir: env.KNOWLEDGE_BASES_ROOT_DIR, `
+          + `logFile: env.LOG_FILE, `
+          + `}));`,
+      ],
+      {
+        encoding: 'utf-8',
+        env: {
+          ...process.env,
+          KB_ACTIVE_MODEL: 'ollama__nonexistent-host-model',
+          LOG_FILE: '/tmp/host-log.txt',
+        },
+      },
+    );
+    if (probe.error) throw probe.error;
+    expect(probe.status).toBe(0);
+    expect(JSON.parse(probe.stdout)).toEqual({
+      hasActiveModel: false,
+      faissIndexPath: '/tmp/scratch-faiss',
+      rootDir: '/tmp/scratch-root',
+      logFile: '',
+    });
   });
 });

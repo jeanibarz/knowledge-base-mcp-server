@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
@@ -35,13 +39,7 @@ jobs:
         with:
           cache: npm
           node-version: ${{ matrix.node }}
-      - run: |
-          npm ci --ignore-scripts
-          npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs || {
-            echo "native rebuild failed — retrying after 10s"
-            sleep 10
-            npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs
-          }
+      - uses: ./.github/actions/install-deps
       # The e2e suite spawns `build/index.js` / `build/cli.js` and `npm pack`s
       # the `build/` tree; `test:serial` does not build, so build explicitly.
       - run: npm run build

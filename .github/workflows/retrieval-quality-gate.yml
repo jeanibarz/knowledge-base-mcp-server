@@ -26,6 +26,7 @@ on:
       - 'benchmarks/results/beir/baseline/**'
       - 'benchmarks/results/beir/nanobeir-*.json'
       - '.github/workflows/retrieval-quality-gate.yml'
+      - '.github/actions/install-deps/**'
   workflow_dispatch:
     inputs:
       enforce:
@@ -37,9 +38,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,13 +57,7 @@ jobs:
           node-version: 24
 
       - name: Install dependencies
-        run: |
-          npm ci --ignore-scripts
-          npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs || {
-            echo "native rebuild failed — retrying after 10s"
-            sleep 10
-            npm rebuild faiss-node hnswlib-node onnxruntime-node sharp esbuild protobufjs
-          }
+        uses: ./.github/actions/install-deps
 
       - name: Build
         run: |

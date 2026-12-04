@@ -38,10 +38,14 @@ export const ALLOWLIST = new Map([
 // `\benv` also matches `process.env` and `env` parameters/destructured copies.
 const DOTTED_READ = /\benv\.([A-Za-z_][A-Za-z0-9_]*)/g;
 const BRACKET_READ = /\benv\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/g;
-// `envInteger('KB_X')`, `readEnv("KB_X")`: a helper whose name ends in Env*.
-const HELPER_READ = /\benv[A-Z][A-Za-z0-9_]*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
+// `envInteger('KB_X')`, `readEnv("KB_X")`, `readEnvironment('KB_X')`:
+// a helper whose name starts with `env[A-Z]` or contains camelCase `Env`.
+const HELPER_READ = /\b(?:env[A-Z]|[a-z][A-Za-z0-9_]*Env)[A-Za-z0-9_]*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
 // `export const FS_CONCURRENCY_ENV = 'KB_FS_CONCURRENCY'`.
-const CONSTANT_READ = /\bconst\s+[A-Za-z0-9_]*_ENV(?:_NAME)?\s*(?::[^=]+)?=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
+const CONSTANT_READ = /\bconst\s+[A-Za-z0-9_]*_ENV(?:_NAME|_KEY|_VAR)?\s*(?::[^=\n]+)?=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
+// `const BUILD_COMMIT_ENV_KEYS = ['KB_BUILD_COMMIT', ...] as const`.
+const CONSTANT_ARRAY_READ = /\bconst\s+[A-Za-z0-9_]*_ENV(?:_KEYS|_NAMES|_VARS)?\s*(?::[^=\n]+)?=\s*\[([^\]]*)\]/g;
+const QUOTED_IDENTIFIER = /['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
 
 // Directory / file names excluded from the production scan. Tests, fixtures,
 // and the opt-in e2e suite legitimately read env knobs that are not part of
@@ -80,6 +84,12 @@ function controlledReadsIn(content) {
   for (const re of [DOTTED_READ, BRACKET_READ, HELPER_READ, CONSTANT_READ]) {
     for (const match of content.matchAll(re)) {
       const name = match[1];
+      if (isControlledEnvName(name)) names.add(name);
+    }
+  }
+  for (const match of content.matchAll(CONSTANT_ARRAY_READ)) {
+    for (const item of match[1].matchAll(QUOTED_IDENTIFIER)) {
+      const name = item[1];
       if (isControlledEnvName(name)) names.add(name);
     }
   }

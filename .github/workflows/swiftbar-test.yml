@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # plugins/swiftbar/test.sh is bash and macOS-shaped (launchctl, BSD find/stat,
 # lockfile mtimes). Run it under the stock /bin/bash 3.2 that menu-launched
 # helpers actually use — this is the only CI coverage of the update.sh
@@ -19,6 +23,7 @@ permissions:
 jobs:
   swiftbar-test:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       # fetch-tags: the v1.0.0 -> current upgrade check reads the
       # swiftbar/v1.0.0 tag; without it the check is reported as skipped.
