@@ -34,6 +34,21 @@ export const DAEMON_DRAIN_TIMEOUT_ENV = 'KB_DAEMON_DRAIN_TIMEOUT_MS';
  */
 export const DEFAULT_DAEMON_DRAIN_TIMEOUT_MS = 5000;
 
+/** Grace beyond the drain budget for `server.close()` before force-exit. */
+export const DRAIN_FORCE_EXIT_GRACE_MS = 1000;
+
+/**
+ * Upper bound accepted for `KB_DAEMON_DRAIN_TIMEOUT_MS` (issue #1368).
+ * Node's `setTimeout` stores the delay in a signed 32-bit integer (`2^31 - 1`),
+ * so any delay above `2_147_483_647` overflows and fires after 1ms instead.
+ * `runServe` schedules its force-exit backstop at
+ * `drainTimeoutMs + DRAIN_FORCE_EXIT_GRACE_MS`, so the ceiling reserves room
+ * for that grace window. Shared by `resolveDaemonDrainTimeoutMs` and
+ * `CONFIG_SCHEMA` so `kb config validate` reports an out-of-range value as an
+ * error and the daemon falls back to `DEFAULT_DAEMON_DRAIN_TIMEOUT_MS`.
+ */
+export const MAX_DAEMON_DRAIN_TIMEOUT_MS = 2_147_483_647 - DRAIN_FORCE_EXIT_GRACE_MS;
+
 /**
  * Default concurrent-request cap. Matches DEFAULT_FS_CONCURRENCY (8) so the
  * daemon's inbound admission and its internal fan-out share one mental
@@ -120,8 +135,9 @@ export function resolveDaemonAdmissionConfig(
 /**
  * Resolve the graceful-drain budget (issue #735) from
  * `KB_DAEMON_DRAIN_TIMEOUT_MS`. A value of 0 means "do not wait" — stop the
- * server immediately after refusing new requests. Malformed or negative
- * values fall back to the default.
+ * server immediately after refusing new requests. Malformed, negative, or
+ * out-of-range values (> `MAX_DAEMON_DRAIN_TIMEOUT_MS`) fall back to the
+ * default.
  */
 export function resolveDaemonDrainTimeoutMs(
   env: NodeJS.ProcessEnv = process.env,
@@ -130,6 +146,7 @@ export function resolveDaemonDrainTimeoutMs(
     env[DAEMON_DRAIN_TIMEOUT_ENV],
     DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
     0,
+    MAX_DAEMON_DRAIN_TIMEOUT_MS,
   );
 }
 

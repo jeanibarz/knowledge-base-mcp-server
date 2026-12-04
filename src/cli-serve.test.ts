@@ -32,7 +32,9 @@ import {
   DEFAULT_DAEMON_MAX_CONCURRENCY,
   DEFAULT_DAEMON_QUEUE_MAX,
   DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+  DRAIN_FORCE_EXIT_GRACE_MS,
   MAX_DAEMON_CONCURRENCY,
+  MAX_DAEMON_DRAIN_TIMEOUT_MS,
   MAX_DAEMON_QUEUE_MAX,
 } from './daemon-admission.js';
 import {
@@ -1045,11 +1047,32 @@ describe('kb serve graceful drain on shutdown (issue #735)', () => {
     expect(resolveDaemonDrainTimeoutMs({})).toBe(DEFAULT_DAEMON_DRAIN_TIMEOUT_MS);
     expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '250' })).toBe(250);
     expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '0' })).toBe(0);
-    // Malformed / negative values fall back to the default.
+    // Exact upper bound leaves room for DRAIN_FORCE_EXIT_GRACE_MS within Node's signed 32-bit setTimeout ceiling.
+    expect(MAX_DAEMON_DRAIN_TIMEOUT_MS + DRAIN_FORCE_EXIT_GRACE_MS).toBe(2_147_483_647);
+    expect(
+      resolveDaemonDrainTimeoutMs({
+        KB_DAEMON_DRAIN_TIMEOUT_MS: String(MAX_DAEMON_DRAIN_TIMEOUT_MS),
+      }),
+    ).toBe(MAX_DAEMON_DRAIN_TIMEOUT_MS);
+    // Malformed, negative, fractional, or above-ceiling values fall back to the default (#1368).
     expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: 'nope' })).toBe(
       DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
     );
     expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '-5' })).toBe(
+      DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+    );
+    expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '1.5' })).toBe(
+      DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+    );
+    expect(
+      resolveDaemonDrainTimeoutMs({
+        KB_DAEMON_DRAIN_TIMEOUT_MS: String(MAX_DAEMON_DRAIN_TIMEOUT_MS + 1),
+      }),
+    ).toBe(DEFAULT_DAEMON_DRAIN_TIMEOUT_MS);
+    expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '2147483647' })).toBe(
+      DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
+    );
+    expect(resolveDaemonDrainTimeoutMs({ KB_DAEMON_DRAIN_TIMEOUT_MS: '999999999999' })).toBe(
       DEFAULT_DAEMON_DRAIN_TIMEOUT_MS,
     );
   });
@@ -1177,6 +1200,57 @@ describe('kb serve graceful drain on shutdown (issue #735)', () => {
     expect(Date.now() - before).toBeLessThan(5000);
     expect(daemon.admission.inFlight).toBe(1); // request still wedged, but we moved on
     expect(daemon.server.listening).toBe(false);
+  });
+
+  it('clamps oversized drainTimeoutMs in gracefulDrain so setTimeout never overflows to 1ms (#1368)', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const handler = async (): Promise<DaemonRunResult> => {
+      resolveStarted();
+      await held;
+      return { exitCode: 0, stdout: 'drained-at-ceiling\n', stderr: '' };
+    };
+    const daemon = await startDaemonServer({
+      port: 0,
+      idleTimeoutMs: 0,
+      admission: { maxConcurrency: 1, queueMax: 0 },
+      handlers: { search: handler, list: handler, stats: handler },
+    });
+
+    try {
+      const inflight = request(daemon.url, {
+        method: 'POST',
+        path: '/v1/run',
+        body: { command: 'search', args: ['q'] },
+      });
+      await started;
+
+      // Without clamping, 2^31 overflows Node's 32-bit setTimeout to 1ms and
+      // prematurely aborts the in-flight request before 25ms elapses.
+      const drainDone = gracefulDrain(daemon, 2_147_483_648);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(daemon.server.listening).toBe(true);
+      expect(daemon.admission.inFlight).toBe(1);
+
+      release();
+      const completed = await inflight;
+      expect(completed.statusCode).toBe(200);
+      expect(JSON.parse(completed.body)).toMatchObject({
+        exitCode: 0,
+        stdout: 'drained-at-ceiling\n',
+      });
+      await drainDone;
+      expect(daemon.server.listening).toBe(false);
+    } finally {
+      release();
+      await daemon.stop();
+    }
   });
 });
 
