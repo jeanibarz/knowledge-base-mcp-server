@@ -317,30 +317,25 @@ export async function applyRelevanceGate<T extends RelevanceGateCandidate>(
       dropped,
       lexicalHitIds,
     );
-    if (gateRows.length === 0) {
-      survivors = [];
-      judge = { status: 'skipped', reason: 'all candidates excluded by no_llm_context policy' };
-    } else {
-      const judged = await applyStageB({
-        rows: afterA1,
-        dropped,
-        query: input.query,
-        taskContext: guardTaskContext(taskContext),
-        lexicalHitIds,
-        config,
-        seed: cacheKey,
-        fetchImpl: input.fetchImpl,
-        llmMetrics,
-      });
-      survivors = judged.survivors;
-      judge = judged.judge;
-      state = judged.state;
-      if (judged.lowConfidence) lowConfidence = true;
-      judgePromptHash = judged.judgePromptHash;
-      shuffledOrder = judged.shuffledOrder;
-      if (judged.degraded) {
-        survivors = applyA2(afterA1, dropped, effectiveInput.denseDistanceById);
-      }
+    const judged = await applyStageB({
+      rows: afterA1,
+      dropped,
+      query: input.query,
+      taskContext: guardTaskContext(taskContext),
+      lexicalHitIds,
+      config,
+      seed: cacheKey,
+      fetchImpl: input.fetchImpl,
+      llmMetrics,
+    });
+    survivors = judged.survivors;
+    judge = judged.judge;
+    state = judged.state;
+    if (judged.lowConfidence) lowConfidence = true;
+    judgePromptHash = judged.judgePromptHash;
+    shuffledOrder = judged.shuffledOrder;
+    if (judged.degraded) {
+      survivors = applyA2(afterA1, dropped, effectiveInput.denseDistanceById);
     }
   }
 

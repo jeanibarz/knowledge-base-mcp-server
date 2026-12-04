@@ -18,7 +18,15 @@ import { QueryEmbeddingCache, queryCachePaths } from './query-cache.js';
 import { AnswerCache, answerCacheDir } from './ask-answer-cache.js';
 import { LexicalIndex, lexicalIndexFilePath } from './lexical-index.js';
 import { KBError } from './errors.js';
-import { rerankCacheModelId } from './reranker.js';
+import {
+  InMemoryRerankScoreCache,
+  getDefaultReranker,
+  rerankCacheModelId,
+  rerankFusedResults,
+  setRerankerFactoryForTests,
+  type RerankableDocument,
+} from './reranker.js';
+import { Document } from '@langchain/core/documents';
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-disk-cache-utils-test-'));
@@ -70,6 +78,7 @@ describe('DiskTieredJsonCache and consolidated cache hardening (#1354)', () => {
         expect(readdirSpy).not.toHaveBeenCalled();
         // Lazy reconciliation happens only when diskSizeBytes() or stats() is queried.
         expect(cache.diskSizeBytes()).toBe(0);
+        expect(readdirSpy).toHaveBeenCalled();
       } finally {
         readdirSpy.mockRestore();
       }
@@ -197,5 +206,85 @@ describe('DiskTieredJsonCache and consolidated cache hardening (#1354)', () => {
     expect(cudaFp32).toBe('Xenova/bge-reranker-base@cuda:fp32');
     expect(cudaFp16).toBe('Xenova/bge-reranker-base@cuda:fp16');
     expect(new Set([quantized, cudaFp32, cudaFp16]).size).toBe(3);
+  });
+
+  it('isolates rerankFusedResults score-cache entries by reranker.cacheKeyId', async () => {
+    const cache = new InMemoryRerankScoreCache({ maxEntries: 32 });
+    const docs: RerankableDocument[] = [
+      new Document({ pageContent: 'candidate alpha', metadata: { source: 'a.md' } }),
+    ];
+    const quantizedRerank = jest.fn(async () => [0.25]);
+    const fp32Rerank = jest.fn(async () => [0.95]);
+
+    const first = await rerankFusedResults({
+      query: 'alpha',
+      fused: docs,
+      k: 1,
+      topN: 1,
+      cache,
+      reranker: {
+        id: 'Xenova/bge-reranker-base',
+        cacheKeyId: 'Xenova/bge-reranker-base@quantized',
+        rerank: quantizedRerank,
+      },
+    });
+    const second = await rerankFusedResults({
+      query: 'alpha',
+      fused: docs,
+      k: 1,
+      topN: 1,
+      cache,
+      reranker: {
+        id: 'Xenova/bge-reranker-base',
+        cacheKeyId: 'Xenova/bge-reranker-base@cuda:fp32',
+        rerank: fp32Rerank,
+      },
+    });
+
+    expect(quantizedRerank).toHaveBeenCalledTimes(1);
+    expect(fp32Rerank).toHaveBeenCalledTimes(1);
+    expect(first.cacheHits).toBe(0);
+    expect(second.cacheHits).toBe(0);
+    expect(first.results[0].rerankScore).toBe(0.25);
+    expect(second.results[0].rerankScore).toBe(0.95);
+    expect(second.model).toBe('Xenova/bge-reranker-base');
+  });
+
+  it('keys getDefaultReranker provider cache by KB_RERANK_DEVICE and KB_RERANK_DTYPE', async () => {
+    const prevDevice = process.env.KB_RERANK_DEVICE;
+    const prevDtype = process.env.KB_RERANK_DTYPE;
+    const factory = jest.fn(async (cfg: { model: string }) => ({
+      id: cfg.model,
+      cacheKeyId: rerankCacheModelId(cfg.model, process.env),
+      rerank: async (_q: string, cands: string[]) => cands.map(() => 0.5),
+    }));
+    const restoreFactory = setRerankerFactoryForTests(factory);
+    try {
+      delete process.env.KB_RERANK_DEVICE;
+      delete process.env.KB_RERANK_DTYPE;
+      const baseConfig = {
+        enabled: true,
+        model: 'Xenova/bge-reranker-base',
+        topN: 10,
+      };
+
+      const r1 = await getDefaultReranker(baseConfig);
+      const r1Again = await getDefaultReranker(baseConfig);
+      expect(r1Again).toBe(r1);
+      expect(factory).toHaveBeenCalledTimes(1);
+
+      process.env.KB_RERANK_DEVICE = 'cuda';
+      process.env.KB_RERANK_DTYPE = 'fp32';
+      const r2 = await getDefaultReranker(baseConfig);
+      expect(r2).not.toBe(r1);
+      expect(r2.cacheKeyId).toBe('Xenova/bge-reranker-base@cuda:fp32');
+      expect(factory).toHaveBeenCalledTimes(2);
+    } finally {
+      restoreFactory();
+      if (prevDevice === undefined) delete process.env.KB_RERANK_DEVICE;
+      else process.env.KB_RERANK_DEVICE = prevDevice;
+      if (prevDtype === undefined) delete process.env.KB_RERANK_DTYPE;
+      else process.env.KB_RERANK_DTYPE = prevDtype;
+    }
   });
 });

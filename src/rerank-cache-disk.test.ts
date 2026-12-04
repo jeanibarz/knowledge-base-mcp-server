@@ -106,6 +106,7 @@ describe('DiskTieredRerankScoreCache (#646)', () => {
       // The first write performs the single lazy disk-size initialization scan.
       cache.set(MODEL, 'query-init', 'candidate-init', 0.5);
       const scansAfterFirstWrite = readdirSpy.mock.calls.length;
+      expect(scansAfterFirstWrite).toBeGreaterThan(0);
 
       for (let index = 0; index < 40; index += 1) {
         cache.set(MODEL, `query-${index}`, `candidate-${index}`, index / 100);

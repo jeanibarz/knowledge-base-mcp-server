@@ -9,16 +9,10 @@
 // `import type` (and the type-only half of a mixed import, e.g.
 // `import { foo, type Bar } from './x.js'`, which still contributes a
 // value edge for `foo`) is erased by the TypeScript compiler and never
-// participates in a runtime load, so a cycle built only from type-only
-// edges is harmless and is deliberately NOT flagged here (it can still
-// show up in a `madge --circular` scan, which does not distinguish
-// `import type`; that's expected and tracked separately from this guard).
-// Likewise, a dynamic `await import(...)` call deliberately defers the
-// load past module-init time (see `cli-bug-report.ts`'s lazy load of
-// `cli-doctor.ts`, which exists specifically to avoid a static cycle) and
-// is intentionally excluded from the static edge graph below — flagging
-// it would re-introduce the exact coupling the lazy load was written to
-// avoid.
+// participates in a runtime load. The runtime-edge check keeps that
+// distinction explicit, while the issue #1354 full-graph check below
+// additionally enforces zero cycles across all static, type-only, and
+// dynamic `import(...)` edges combined.
 //
 // Definitions used by the scan mirror `non-cli-import-boundary.test.ts`:
 //   * "production module" — any `.ts` file under `src/` that is not a
@@ -131,7 +125,7 @@ function allImportSpecifiers(source: string): string[] {
   return found;
 }
 
-/** Collect all `.ts` files under `dir` (including tests, excluding fixtures). */
+/** Collect every `.ts` file under `dir` (production, tests, and fixtures). */
 function collectAllTsFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -221,6 +215,25 @@ describe('issue #1006 runtime import-cycle guard: detector', () => {
     expect(runtimeImportSpecifiers(source).sort()).toEqual(
       ["./errors.js", './baz.js', './side-effect.js'].sort(),
     );
+  });
+
+  it('extracts static, type-only, and dynamic import() edges in allImportSpecifiers', () => {
+    const source = [
+      "import { KBError, type KBErrorCode } from './errors.js';",
+      "import type { Foo } from './foo-types.js';",
+      "export type { Bar } from './bar-types.js';",
+      "export { Baz } from './baz.js';",
+      "import './side-effect.js';",
+      "const mod = await import('./lazy.js');",
+    ].join('\n');
+    expect(allImportSpecifiers(source).sort()).toEqual([
+      './bar-types.js',
+      './baz.js',
+      './errors.js',
+      './foo-types.js',
+      './lazy.js',
+      './side-effect.js',
+    ]);
   });
 });
 
