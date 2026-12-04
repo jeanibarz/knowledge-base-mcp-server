@@ -328,7 +328,7 @@ async function inspectTarget(target: ResolvedInspectTarget): Promise<InspectPayl
       extraction_cache: extractionCache.status,
     },
     splitter: {
-      type: extension === '.md' ? 'markdown' : 'recursive_character',
+      type: extension === '.md' || extension === '.markdown' ? 'markdown' : 'recursive_character',
       chunk_size: chunkSize,
       chunk_overlap: chunkOverlap,
     },

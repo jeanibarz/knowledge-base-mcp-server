@@ -123,6 +123,31 @@ describe('kb inspect', () => {
     expect(JSON.parse(localResult.stdout).relativePath).toBe('alpha/docs/note.md');
   });
 
+  it('reports markdown splitter for .markdown files and keeps .ipynb inspection read-only (#1351)', async () => {
+    const markdownPath = path.join(path.dirname(notePath), 'guide.markdown');
+    await fsp.writeFile(markdownPath, '# Heading\n\nBody paragraph.\n', 'utf-8');
+    const mdRes = runInspect(['alpha/docs/guide.markdown', '--json']);
+    expect(mdRes.code).toBe(0);
+    expect(JSON.parse(mdRes.stdout).splitter.type).toBe('markdown');
+
+    const ipynbPath = path.join(path.dirname(notePath), 'nb.ipynb');
+    await fsp.writeFile(
+      ipynbPath,
+      JSON.stringify({ nbformat: 4, cells: [{ cell_type: 'markdown', source: ['# Hi'] }] }),
+      'utf-8',
+    );
+    const cacheDir = path.join(path.dirname(notePath), '..', '..', '..', 'inspect-ipynb-cache');
+    const nbRes = runInspect(['alpha/docs/nb.ipynb', '--json'], {
+      EXTRACTION_TEXT_CACHE_DIR: cacheDir,
+    });
+    expect(nbRes.code).toBe(0);
+    expect(JSON.parse(nbRes.stdout).loader.extraction_cache).toMatchObject({
+      applies: true,
+      may_write_on_miss: false,
+    });
+    await expect(fsp.readdir(cacheDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('reports secret-detected files as an inspect verdict instead of crashing', async () => {
     await fsp.writeFile(notePath, [
       '# Secret fixture',

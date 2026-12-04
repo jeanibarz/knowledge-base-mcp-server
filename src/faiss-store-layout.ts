@@ -977,7 +977,8 @@ export async function resolveActiveIndexFilePath(
       if (await pathExists(candidate)) return candidate;
     }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
   }
 
   if (backend === 'hnsw') return null;

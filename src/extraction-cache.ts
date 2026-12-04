@@ -26,12 +26,13 @@
 // back to the cold path (re-parse), so a misconfigured `EXTRACTION_TEXT_CACHE_DIR`
 // or a full disk degrades to "no cache" rather than failing the ingest.
 
-import { createHash, randomBytes } from 'crypto';
+import { createHash } from 'crypto';
 import type { Stats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { KB_EXTRACTION_CACHE_DISK_MAX_BYTES } from './config/cache.js';
 import { FAISS_INDEX_PATH } from './config/paths.js';
+import { writeFileAtomicDurable } from './file-utils.js';
 import { logger } from './logger.js';
 
 /**
@@ -52,6 +53,13 @@ export interface ExtractionCacheKeyInput {
   loaderVersion: number;
   ext: string;
   contentSha256: string;
+  /**
+   * Optional filename discriminator for loaders whose extracted text embeds
+   * `path.basename(filePath)` (for example `.csv`, `.tsv`, `.ipynb`
+   * `source_path:` headers). Omit for purely content-derived loaders so
+   * renamed copies still share one cache entry.
+   */
+  basename?: string;
 }
 
 /** sha256 over the raw file bytes — hex, 64 chars. */
@@ -66,14 +74,17 @@ export function computeContentSha256(buffer: Buffer): string {
  * characters from `loaderName`, no Windows path-length surprises).
  */
 export function computeExtractionCacheKey(input: ExtractionCacheKeyInput): string {
-  const composite = [
+  const parts = [
     `schema=${EXTRACTION_CACHE_SCHEMA_VERSION}`,
     `loader=${input.loaderName}`,
     `loaderVersion=${input.loaderVersion}`,
     `ext=${input.ext.toLowerCase()}`,
     `content=${input.contentSha256}`,
-  ].join('|');
-  return createHash('sha256').update(composite).digest('hex');
+  ];
+  if (input.basename !== undefined) {
+    parts.push(`basename=${input.basename}`);
+  }
+  return createHash('sha256').update(parts.join('|')).digest('hex');
 }
 
 /**
@@ -127,22 +138,9 @@ export async function writeCachedExtraction(
   text: string,
 ): Promise<void> {
   const targetPath = cacheEntryPath(cacheDir, cacheKey);
-  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomBytes(8).toString('hex')}`;
   try {
     await fsp.mkdir(cacheDir, { recursive: true });
-    const handle = await fsp.open(tmpPath, 'w');
-    try {
-      await handle.writeFile(text, 'utf-8');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await fsp.rename(tmpPath, targetPath);
-    } catch (renameErr) {
-      await fsp.unlink(tmpPath).catch(() => {});
-      throw renameErr;
-    }
+    await writeFileAtomicDurable(targetPath, text, { encoding: 'utf-8' });
   } catch (err) {
     logger.warn(
       `extraction-cache: write failed for ${cacheKey}: ${(err as Error).message}`,
@@ -161,6 +159,11 @@ export interface CachedLoadOptions {
   cacheDir?: string;
   /** When false, return parsed text on a miss without populating the cache. */
   writeOnMiss?: boolean;
+  /**
+   * When true, fold `path.basename(filePath)` into the cache key. Use for
+   * loaders whose extracted text embeds the file basename.
+   */
+  includeBasenameInKey?: boolean;
   /**
    * Disk byte cap enforced after a write-on-miss: once total cache bytes exceed
    * it, oldest entries are evicted until back under the cap. `<= 0` disables
@@ -276,6 +279,7 @@ export async function loadWithExtractionCache(opts: CachedLoadOptions): Promise<
     loaderVersion: opts.loaderVersion,
     ext,
     contentSha256,
+    ...(opts.includeBasenameInKey ? { basename: path.basename(opts.filePath) } : {}),
   });
   const cacheDir = opts.cacheDir ?? defaultExtractionCacheDir();
 

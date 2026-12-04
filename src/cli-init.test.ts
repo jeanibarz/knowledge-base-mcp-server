@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { INIT_HELP, nextStepCommands, runInit } from './cli-init.js';
+import { INIT_HELP, nextStepCommands, renderNextSteps, runInit } from './cli-init.js';
 import { parseSearchArgs } from './cli-search.js';
 import { KBError } from './errors.js';
 import {
@@ -102,6 +102,11 @@ describe('createKnowledgeBase', () => {
     // rejects it first; the path.isAbsolute guard is belt-and-suspenders.
     ['absolute path', path.resolve(os.tmpdir(), 'abs')],
     ['null byte', 'bad\0name'],
+    ['uppercase characters', 'MyNotes'],
+    ['leading dash', '-notes'],
+    ['whitespace', 'my notes'],
+    ['apostrophe', "it's"],
+    ['over 64 chars', 'a'.repeat(65)],
   ])('rejects the unsafe name (%s) with a VALIDATION error', async (_label, name) => {
     await withTempRoot(async (root) => {
       const pending = createKnowledgeBase(root, name);
@@ -265,35 +270,27 @@ describe('kb init next-steps hint (issue #1311)', () => {
     });
   });
 
-  it('shell-quotes a shelf name that contains a space', async () => {
+  it('rejects names rejected by isValidKbName with exit 2 (#1351)', async () => {
     await withTempRoot(async (root) => {
-      const init = runCli(['init', 'my notes'], { KNOWLEDGE_BASES_ROOT_DIR: root });
-      expect(init.code).toBe(0);
-      expect(init.stdout).toContain("kb remember '--kb=my notes' ");
-      expect(init.stdout).toContain("kb search 'your question' '--kb=my notes' --refresh");
-      expect(init.stdout).not.toContain('--kb=my notes --');
+      for (const bad of ['MyNotes', 'my notes', "it's", 'a'.repeat(65)]) {
+        const res = runCli(['init', bad], { KNOWLEDGE_BASES_ROOT_DIR: root });
+        expect(res.code).toBe(2);
+        expect(res.stderr).toContain('Invalid knowledge base name');
+      }
+      expect(await fsp.readdir(root)).toEqual([]);
     });
   });
 
-  it('escapes an apostrophe in the shelf name so the printed command still parses', async () => {
-    await withTempRoot(async (root) => {
-      const env = { KNOWLEDGE_BASES_ROOT_DIR: root };
-      const init = runCli(['init', "it's"], env);
-      expect(init.code).toBe(0);
-      expect(init.stdout).toContain("kb remember '--kb=it'\\''s' ");
+  it('shell-quotes a shelf name that contains a space in renderNextSteps', () => {
+    const output = renderNextSteps('my notes', '/tmp/kbs/my notes');
+    expect(output).toContain("kb remember '--kb=my notes' ");
+    expect(output).toContain("kb search 'your question' '--kb=my notes' --refresh");
+    expect(output).not.toContain('--kb=my notes --');
+  });
 
-      // Run the printed note line through a real shell, with `kb` resolved to
-      // the built CLI, and check the note lands in the apostrophe shelf.
-      const line = init.stdout.split('\n').find((l) => l.includes('| kb remember '));
-      expect(line).toBeDefined();
-      const script = `kb() { node ${JSON.stringify(cliPath)} "$@"; }\n${line!.trim()}\n`;
-      const sh = spawnSync('sh', ['-c', script], {
-        env: { PATH: process.env.PATH ?? '', KB_LOG_FORMAT: 'text', ...env },
-        encoding: 'utf-8',
-      });
-      expect(sh.status).toBe(0);
-      expect((await fsp.stat(path.join(root, "it's", 'first-note.md'))).isFile()).toBe(true);
-    });
+  it('escapes an apostrophe in renderNextSteps so printed commands remain shell-safe', () => {
+    const output = renderNextSteps("it's", "/tmp/kbs/it's");
+    expect(output).toContain("kb remember '--kb=it'\\''s' ");
   });
 
   it('prints only commands the real CLI accepts', async () => {

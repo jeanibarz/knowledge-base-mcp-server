@@ -610,6 +610,72 @@ describe('.reindex.run.json + PID liveness', () => {
     await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
   });
 
+  it('does not overwrite or delete a live peer run-state file on write-lock contention (#1351)', async () => {
+    const modelDir = path.join(tempDir, 'faiss', 'models', 'test-model');
+    const lockPath = path.join(modelDir, '.kb-write.lock');
+    await fsp.mkdir(modelDir, { recursive: true });
+    const release = await properLockfile.lock(modelDir, { lockfilePath: lockPath });
+    const peerState = {
+      schema_version: runner.REINDEX_RUN_SCHEMA_VERSION,
+      pid: process.pid,
+      started_at: '2026-05-15T01:02:03.456Z',
+      kbs_in_scope: ['peer-kb'],
+      hostname: os.hostname(),
+    };
+    let injectedPeerFile = false;
+    try {
+      const result = await runner.runReindex({
+        knowledgeBases: [],
+        force: true,
+        resolveKbs: async () => ['alpha'],
+        manager: {
+          get modelDir() {
+            if (!injectedPeerFile) {
+              injectedPeerFile = true;
+              // Simulate a peer writing `.reindex.run.json` right after the
+              // pre-lock check while still holding `.kb-write.lock`.
+              // eslint-disable-next-line @typescript-eslint/no-require-imports
+              const fsSync = require('fs') as typeof import('fs');
+              fsSync.mkdirSync(path.dirname(runner.runStateFilePath()), { recursive: true });
+              fsSync.writeFileSync(runner.runStateFilePath(), JSON.stringify(peerState, null, 2));
+            }
+            return modelDir;
+          },
+          updateIndex: async () => undefined,
+          getLastIndexUpdateSummary: () => makeNeverRunSummary(),
+        } as unknown as import('./FaissIndexManager.js').FaissIndexManager,
+      });
+
+      expect(result.outcome).toBe('lock_held');
+      const survivingRaw = await fsp.readFile(runner.runStateFilePath(), 'utf-8');
+      expect(JSON.parse(survivingRaw)).toEqual(peerState);
+    } finally {
+      await release();
+    }
+  });
+
+  it('does not delete a peer run-state file whose pid/started_at differs on cleanup (#1351)', async () => {
+    const peerState = {
+      schema_version: runner.REINDEX_RUN_SCHEMA_VERSION,
+      pid: process.pid,
+      started_at: '2026-05-15T09:00:00.000Z',
+      kbs_in_scope: ['other-kb'],
+      hostname: os.hostname(),
+    };
+    const result = await runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        await fsp.writeFile(runner.runStateFilePath(), JSON.stringify(peerState, null, 2));
+        return makeNeverRunSummary();
+      },
+    });
+    expect(result.outcome).toBe('completed');
+    const surviving = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8'));
+    expect(surviving).toEqual(peerState);
+  });
+
   it('writes the run-state file during a run and removes it on success', async () => {
     let stateAtMidRun: unknown = null;
     const result = await runner.runReindex({

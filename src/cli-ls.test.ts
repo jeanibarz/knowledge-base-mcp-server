@@ -170,6 +170,65 @@ describe('TS-CLI-857: shared ingestable document listing', () => {
     ]);
   });
 
+  it('lists an exact file path in subtree mode while enforcing exclusions, trailing slash, and symlink guards (#1351)', async () => {
+    const rootDir = await makeRoot();
+    await writeFile(rootDir, 'work/docs/guide.md', '# Guide\n');
+    await writeFile(rootDir, 'work/docs/skip.pdf', 'pdf\n');
+    await writeFile(rootDir, 'work/logs/ignored.md', '# Ignored\n');
+    await fsp.symlink(
+      path.join(rootDir, 'work', 'logs', 'ignored.md'),
+      path.join(rootDir, 'work', 'docs', 'alias.md'),
+    );
+    const outsideFile = path.join(tempDir!, 'outside.md');
+    await fsp.writeFile(outsideFile, '# Outside\n', 'utf8');
+    await fsp.symlink(outsideFile, path.join(rootDir, 'work', 'docs', 'escape.md'));
+
+    const exact = await listKnowledgeBaseDocuments({
+      rootDir,
+      kbName: 'work',
+      prefix: 'docs/guide.md',
+    });
+    expect(exact.documents.map((d) => d.relativePath)).toEqual(['docs/guide.md']);
+
+    // A trailing slash requests a directory subtree, not an exact file.
+    const trailingSlash = await listKnowledgeBaseDocuments({
+      rootDir,
+      kbName: 'work',
+      prefix: 'docs/guide.md/',
+    });
+    expect(trailingSlash.documents).toEqual([]);
+
+    // Excluded / non-ingestable / in-KB symlink files stay hidden.
+    const excluded = await listKnowledgeBaseDocuments({
+      rootDir,
+      kbName: 'work',
+      prefix: 'logs/ignored.md',
+    });
+    expect(excluded.documents).toEqual([]);
+
+    const nonIngestable = await listKnowledgeBaseDocuments({
+      rootDir,
+      kbName: 'work',
+      prefix: 'docs/skip.pdf',
+    });
+    expect(nonIngestable.documents).toEqual([]);
+
+    const inKbSymlink = await listKnowledgeBaseDocuments({
+      rootDir,
+      kbName: 'work',
+      prefix: 'docs/alias.md',
+    });
+    expect(inKbSymlink.documents).toEqual([]);
+
+    await expect(
+      listKnowledgeBaseDocuments({
+        rootDir,
+        kbName: 'work',
+        prefix: 'docs/escape.md',
+      }),
+    ).rejects.toThrow('resolves outside');
+  });
+
   it('a model-scoped provider failure does not hide the document; a KB-wide record does (#1258)', async () => {
     const rootDir = await makeRoot();
     await writeFile(rootDir, 'work/docs/one-model-timed-out.md', '# Fine\n');

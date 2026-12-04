@@ -200,7 +200,9 @@ async function enumerateKbForPrefix(
     }
     throw error;
   }
-  if (!stat.isDirectory()) {
+  const isExactFileCandidate =
+    !prefix.endsWith('/') && options.prefixMode !== 'resource-prefix' && stat.isFile();
+  if (!stat.isDirectory() && !isExactFileCandidate) {
     return { kbName, kbPath, filePaths: [], diagnostics: { failure_count: 0, failures: [] } };
   }
 
@@ -218,6 +220,18 @@ async function enumerateKbForPrefix(
   // `logs/**`) from being bypassed through an in-KB alias such as `log-alias`.
   if (await pathContainsSymlink(kbPath, searchRoot)) {
     return { kbName, kbPath, filePaths: [], diagnostics: { failure_count: 0, failures: [] } };
+  }
+
+  if (isExactFileCandidate) {
+    return {
+      kbName,
+      kbPath,
+      filePaths: filterIngestablePaths([searchRoot], kbPath, {
+        extraExtensions: options.extraExtensions ?? INGEST_EXTRA_EXTENSIONS,
+        excludePaths: options.excludePaths ?? INGEST_EXCLUDE_PATHS,
+      }),
+      diagnostics: { failure_count: 0, failures: [] },
+    };
   }
 
   const enumeration = await getFilesRecursivelyWithDiagnostics(searchRoot);

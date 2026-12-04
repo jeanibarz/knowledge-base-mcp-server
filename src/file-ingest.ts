@@ -228,8 +228,9 @@ export async function buildChunkDocuments(
   const generateContextualPrefaces = options.generateContextualPrefaces ?? true;
   const enforceSecretScan = options.enforceSecretScan ?? true;
   const ext = path.extname(filePath).toLowerCase();
+  const isMarkdown = ext === '.md' || ext === '.markdown';
   const { chunkSize, chunkOverlap } = resolveChunkSize();
-  const splitter = ext === '.md'
+  const splitter = isMarkdown
     ? new MarkdownTextSplitter({
         chunkSize,
         chunkOverlap,
@@ -265,10 +266,10 @@ export async function buildChunkDocuments(
     ? liftFrontmatter(frontmatter, filePath)
     : { kb_policy: { no_llm_context: true } };
 
-  // RFC 011 §5.3.4: detect a sibling PDF for `.md` files. Once per file,
-  // before the splitter loop; attached to every chunk via the metadata
+  // RFC 011 §5.3.4: detect a sibling PDF for `.md` / `.markdown` files. Once per
+  // file, before the splitter loop; attached to every chunk via the metadata
   // spread below.
-  const pdfPath = ext === '.md'
+  const pdfPath = isMarkdown
     ? detectSiblingPdfPath(filePath, knowledgeBaseName)
     : undefined;
 
