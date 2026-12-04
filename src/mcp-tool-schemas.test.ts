@@ -56,6 +56,16 @@ describe('MCP tool JSON Schema contract', () => {
       }
       const expected = JSON.parse(await readFile(fixturePath, 'utf8')) as JsonValue;
       expect(emitted).toEqual(expected);
+
+      // Issue #1372 — export_citations fails closed on malformed frontmatter
+      // and resource-read policy / quarantine / ingest-filter denials; keep
+      // the model-facing description aligned with runtime enforcement.
+      const exportCitationsTool = response.tools.find((tool) => tool.name === 'export_citations');
+      expect(exportCitationsTool?.description).toBeDefined();
+      expect(exportCitationsTool?.description).not.toMatch(/missing or invalid frontmatter/i);
+      expect(exportCitationsTool?.description).toMatch(/malformed/i);
+      expect(exportCitationsTool?.description).toContain('PERMISSION_DENIED');
+      expect(exportCitationsTool?.description).toContain('kb_policy.resource_read');
     } finally {
       await client.close();
       await mcp.close();
