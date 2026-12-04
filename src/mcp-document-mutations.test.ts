@@ -253,7 +253,44 @@ describe('mcp-document-mutations', () => {
     });
   });
 
-  itSymlink('refuses to overwrite or delete .kb-policy.json via symlinks, directory aliases, or case variants', async () => {
+  it('refuses to overwrite or delete .kb-policy.json via case variants', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-case-'));
+    const kbDir = path.join(tempDir, 'alpha');
+    const policyPath = path.join(kbDir, KB_WRITE_POLICY_FILENAME);
+    await fsp.mkdir(kbDir, { recursive: true });
+    await fsp.writeFile(policyPath, '{"mutations":"allow"}\n', 'utf-8');
+    const { manager, updateIndex } = createManager(tempDir);
+    const { context } = createContext(tempDir, manager);
+
+    const addResult = await handleAddDocument(
+      { knowledge_base_name: 'alpha', path: '.KB-POLICY.JSON', content: '{"mutations":"allow"}\n' },
+      context,
+    );
+    expect(addResult.isError).toBe(true);
+    expect(parseTextPayload(addResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('cannot modify .kb-policy.json'),
+      },
+    });
+
+    const deleteResult = await handleDeleteDocument(
+      { knowledge_base_name: 'alpha', path: '.KB-POLICY.JSON' },
+      context,
+    );
+    expect(deleteResult.isError).toBe(true);
+    expect(parseTextPayload(deleteResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('cannot modify .kb-policy.json'),
+      },
+    });
+
+    await expect(fsp.readFile(policyPath, 'utf-8')).resolves.toBe('{"mutations":"allow"}\n');
+    expect(updateIndex).not.toHaveBeenCalled();
+  });
+
+  itSymlink('refuses to overwrite or delete .kb-policy.json via symlinks or directory aliases', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-bypass-'));
     const kbDir = path.join(tempDir, 'alpha');
     const policyPath = path.join(kbDir, KB_WRITE_POLICY_FILENAME);
@@ -264,7 +301,7 @@ describe('mcp-document-mutations', () => {
     const { manager, updateIndex } = createManager(tempDir);
     const { context } = createContext(tempDir, manager);
 
-    for (const target of ['link.md', 'alias/.kb-policy.json', '.KB-POLICY.JSON']) {
+    for (const target of ['link.md', 'alias/.kb-policy.json']) {
       const addResult = await handleAddDocument(
         { knowledge_base_name: 'alpha', path: target, content: '{"mutations":"allow"}\n' },
         context,
@@ -294,7 +331,44 @@ describe('mcp-document-mutations', () => {
     expect(updateIndex).not.toHaveBeenCalled();
   });
 
-  itSymlink('refuses to overwrite or delete .index/ internals (including quarantine.jsonl) directly or via symlink', async () => {
+  it('refuses to overwrite or delete .index/ internals directly', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-index-direct-'));
+    const kbDir = path.join(tempDir, 'alpha');
+    const quarantinePath = path.join(kbDir, '.index', 'quarantine.jsonl');
+    await fsp.mkdir(path.dirname(quarantinePath), { recursive: true });
+    await fsp.writeFile(quarantinePath, '{"relative_path":"secret.md","error_category":"secret_detected"}\n', 'utf-8');
+    const { manager, updateIndex } = createManager(tempDir);
+    const { context } = createContext(tempDir, manager);
+
+    const delResult = await handleDeleteDocument(
+      { knowledge_base_name: 'alpha', path: '.index/quarantine.jsonl' },
+      context,
+    );
+    expect(delResult.isError).toBe(true);
+    expect(parseTextPayload(delResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('.index/'),
+      },
+    });
+
+    const addResult = await handleAddDocument(
+      { knowledge_base_name: 'alpha', path: '.index/quarantine.jsonl', content: '' },
+      context,
+    );
+    expect(addResult.isError).toBe(true);
+    expect(parseTextPayload(addResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('.index/'),
+      },
+    });
+
+    await expect(fsp.readFile(quarantinePath, 'utf-8')).resolves.toContain('secret_detected');
+    expect(updateIndex).not.toHaveBeenCalled();
+  });
+
+  itSymlink('refuses to overwrite or delete .index/ internals via symlink', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-index-internal-'));
     const kbDir = path.join(tempDir, 'alpha');
     const quarantinePath = path.join(kbDir, '.index', 'quarantine.jsonl');
@@ -304,34 +378,66 @@ describe('mcp-document-mutations', () => {
     const { manager, updateIndex } = createManager(tempDir);
     const { context } = createContext(tempDir, manager);
 
-    for (const target of ['.index/quarantine.jsonl', 'q-link.jsonl']) {
-      const delResult = await handleDeleteDocument(
-        { knowledge_base_name: 'alpha', path: target },
-        context,
-      );
-      expect(delResult.isError).toBe(true);
-      expect(parseTextPayload(delResult)).toMatchObject({
-        error: {
-          code: 'PERMISSION_DENIED',
-          message: expect.stringContaining('.index/'),
-        },
-      });
+    const delResult = await handleDeleteDocument(
+      { knowledge_base_name: 'alpha', path: 'q-link.jsonl' },
+      context,
+    );
+    expect(delResult.isError).toBe(true);
+    expect(parseTextPayload(delResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('.index/'),
+      },
+    });
 
-      const addResult = await handleAddDocument(
-        { knowledge_base_name: 'alpha', path: target, content: '' },
-        context,
-      );
-      expect(addResult.isError).toBe(true);
-      expect(parseTextPayload(addResult)).toMatchObject({
-        error: {
-          code: 'PERMISSION_DENIED',
-          message: expect.stringContaining('.index/'),
-        },
-      });
-    }
+    const addResult = await handleAddDocument(
+      { knowledge_base_name: 'alpha', path: 'q-link.jsonl', content: '' },
+      context,
+    );
+    expect(addResult.isError).toBe(true);
+    expect(parseTextPayload(addResult)).toMatchObject({
+      error: {
+        code: 'PERMISSION_DENIED',
+        message: expect.stringContaining('.index/'),
+      },
+    });
 
     await expect(fsp.readFile(quarantinePath, 'utf-8')).resolves.toContain('secret_detected');
     expect(updateIndex).not.toHaveBeenCalled();
+  });
+
+  it('handleDeleteDocument preserves .index/ top-level ledgers when deleting colliding root filenames', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-ledger-collision-'));
+    const kbDir = path.join(tempDir, 'alpha');
+    const quarantineLedger = path.join(kbDir, '.index', 'quarantine.jsonl');
+    const feedbackLedger = path.join(kbDir, '.index', 'relevance-feedback.jsonl');
+    await fsp.mkdir(path.dirname(quarantineLedger), { recursive: true });
+    await fsp.writeFile(quarantineLedger, '{"relative_path":"secret.md","error_category":"secret_detected"}\n', 'utf-8');
+    await fsp.writeFile(feedbackLedger, '{"query":"q","helpful":true}\n', 'utf-8');
+    const { manager } = createManager(tempDir);
+    const { context } = createContext(tempDir, manager);
+
+    for (const filename of ['quarantine.jsonl', 'QUARANTINE.JSONL', 'relevance-feedback.jsonl']) {
+      const addResult = await handleAddDocument(
+        { knowledge_base_name: 'alpha', path: filename, content: 'decoy\n' },
+        context,
+      );
+      expect(addResult.isError).toBeUndefined();
+
+      const delResult = await handleDeleteDocument(
+        { knowledge_base_name: 'alpha', path: filename },
+        context,
+      );
+      expect(delResult.isError).toBeUndefined();
+      expect(parseTextPayload(delResult)).toMatchObject({
+        deleted: true,
+        sidecar_path: null,
+      });
+      await expect(exists(path.join(kbDir, filename))).resolves.toBe(false);
+    }
+
+    await expect(fsp.readFile(quarantineLedger, 'utf-8')).resolves.toContain('secret_detected');
+    await expect(fsp.readFile(feedbackLedger, 'utf-8')).resolves.toContain('"helpful":true');
   });
 
   it('handleDeleteDocument maps missing files and directories to VALIDATION without leaking host paths', async () => {

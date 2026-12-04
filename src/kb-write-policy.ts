@@ -79,6 +79,8 @@ async function readSymlinkTargetIfLink(target: string): Promise<string | null> {
   }
 }
 
+const MAX_CANONICAL_SYMLINK_DEPTH = 16;
+
 async function resolveCanonicalPath(targetPath: string, depth = 0): Promise<string> {
   const resolved = path.resolve(targetPath);
   const directReal = await realpathIfExists(resolved);
@@ -86,11 +88,15 @@ async function resolveCanonicalPath(targetPath: string, depth = 0): Promise<stri
     return directReal;
   }
 
-  if (depth < 16) {
-    const leafLinkTarget = await readSymlinkTargetIfLink(resolved);
-    if (leafLinkTarget !== null) {
-      return resolveCanonicalPath(leafLinkTarget, depth + 1);
+  const leafLinkTarget = await readSymlinkTargetIfLink(resolved);
+  if (leafLinkTarget !== null) {
+    if (depth >= MAX_CANONICAL_SYMLINK_DEPTH) {
+      throw new KBError(
+        'VALIDATION',
+        'too many symlink indirections while resolving mutation target path',
+      );
     }
+    return resolveCanonicalPath(leafLinkTarget, depth + 1);
   }
 
   const tail: string[] = [];
@@ -106,11 +112,15 @@ async function resolveCanonicalPath(targetPath: string, depth = 0): Promise<stri
     if (ancestorReal !== null) {
       return path.join(ancestorReal, ...tail);
     }
-    if (depth < 16) {
-      const ancestorLinkTarget = await readSymlinkTargetIfLink(current);
-      if (ancestorLinkTarget !== null) {
-        return resolveCanonicalPath(path.join(ancestorLinkTarget, ...tail), depth + 1);
+    const ancestorLinkTarget = await readSymlinkTargetIfLink(current);
+    if (ancestorLinkTarget !== null) {
+      if (depth >= MAX_CANONICAL_SYMLINK_DEPTH) {
+        throw new KBError(
+          'VALIDATION',
+          'too many symlink indirections while resolving mutation target path',
+        );
       }
+      return resolveCanonicalPath(path.join(ancestorLinkTarget, ...tail), depth + 1);
     }
   }
 }

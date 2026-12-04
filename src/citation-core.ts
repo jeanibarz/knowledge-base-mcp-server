@@ -325,8 +325,8 @@ function formatRis(entry: CitationEntry): string {
 }
 
 // Collapse whitespace and treat an empty result as absent, so RIS never emits a
-// tag with no value (e.g. a malformed `doi: "doi:"` that normalizeDoi reduces to
-// "" must not surface as a bare `DO  - ` line or promote the type to JOUR).
+// tag with no value (e.g. a hand-constructed entry with `doi: ""` must not
+// surface as a bare `DO  - ` line or promote the type to JOUR).
 function nonEmptyCollapsed(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const collapsed = collapseWhitespace(value);

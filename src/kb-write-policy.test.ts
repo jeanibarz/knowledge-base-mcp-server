@@ -386,17 +386,13 @@ describe('KB write policy', () => {
     }
   });
 
-  itSymlink('rejects .index/ internals, hidden dot-prefixed paths, symlinks into .index/, and the KB root', async () => {
+  it('rejects .index/ internals, hidden dot-prefixed paths, and the KB root', async () => {
     const { tempDir, kbDir } = await makeKb();
     try {
       const indexDir = path.join(kbDir, '.index');
       const quarantinePath = path.join(indexDir, 'quarantine.jsonl');
       await fsp.mkdir(indexDir, { recursive: true });
       await fsp.writeFile(quarantinePath, '{"relative_path":"secret.md"}\n', 'utf-8');
-      const quarantineLink = path.join(kbDir, 'q-link.jsonl');
-      const indexAlias = path.join(kbDir, 'idx-alias');
-      await fsp.symlink(quarantinePath, quarantineLink);
-      await fsp.symlink(indexDir, indexAlias, 'dir');
 
       await expect(assertKbWritePolicyAllowsMutation(kbDir, quarantinePath)).rejects.toMatchObject({
         code: 'PERMISSION_DENIED',
@@ -408,6 +404,31 @@ describe('KB write policy', () => {
         code: 'PERMISSION_DENIED',
         message: expect.stringContaining('.index/'),
       });
+      await expect(
+        assertKbWritePolicyAllowsMutation(kbDir, path.join(kbDir, 'notes', '.hidden.md')),
+      ).rejects.toMatchObject({
+        code: 'PERMISSION_DENIED',
+      });
+      await expect(assertKbWritePolicyAllowsMutation(kbDir, kbDir)).rejects.toMatchObject({
+        code: 'VALIDATION',
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  itSymlink('rejects symlinks and directory aliases targeting .index/ internals', async () => {
+    const { tempDir, kbDir } = await makeKb();
+    try {
+      const indexDir = path.join(kbDir, '.index');
+      const quarantinePath = path.join(indexDir, 'quarantine.jsonl');
+      await fsp.mkdir(indexDir, { recursive: true });
+      await fsp.writeFile(quarantinePath, '{"relative_path":"secret.md"}\n', 'utf-8');
+      const quarantineLink = path.join(kbDir, 'q-link.jsonl');
+      const indexAlias = path.join(kbDir, 'idx-alias');
+      await fsp.symlink(quarantinePath, quarantineLink);
+      await fsp.symlink(indexDir, indexAlias, 'dir');
+
       await expect(assertKbWritePolicyAllowsMutation(kbDir, quarantineLink)).rejects.toMatchObject({
         code: 'PERMISSION_DENIED',
         message: expect.stringContaining('.index/'),
@@ -417,14 +438,6 @@ describe('KB write policy', () => {
       ).rejects.toMatchObject({
         code: 'PERMISSION_DENIED',
         message: expect.stringContaining('.index/'),
-      });
-      await expect(
-        assertKbWritePolicyAllowsMutation(kbDir, path.join(kbDir, 'notes', '.hidden.md')),
-      ).rejects.toMatchObject({
-        code: 'PERMISSION_DENIED',
-      });
-      await expect(assertKbWritePolicyAllowsMutation(kbDir, kbDir)).rejects.toMatchObject({
-        code: 'VALIDATION',
       });
     } finally {
       await fsp.rm(tempDir, { recursive: true, force: true });
