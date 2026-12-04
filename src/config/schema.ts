@@ -341,7 +341,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_OTEL_TRACES', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Opt into OpenTelemetry (OTLP) distributed trace export for the retrieve/ask pipeline. Off by default and zero-cost when disabled; when on, the optional @opentelemetry/* packages are lazily loaded and spans are exported via OTLP/HTTP. Honors the standard OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SERVICE_NAME env vars.' },
   { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', kind: 'url', protocols: ['http:', 'https:'], description: 'Standard OpenTelemetry OTLP collector endpoint used for trace export when KB_OTEL_TRACES is enabled (e.g. http://localhost:4318).' },
   { name: 'OTEL_SERVICE_NAME', kind: 'string', docDefault: 'knowledge-base-mcp-server', description: 'Standard OpenTelemetry service.name attached to exported traces when KB_OTEL_TRACES is enabled.' },
-  { name: 'KB_BUILD_COMMIT', kind: 'string', emptyUsesDefault: true, docDefault: 'git rev-parse HEAD (or unknown)', description: 'Build commit SHA (7-40 hex characters) reported by kb --version, doctor, and bug-report when git metadata is unavailable (falls back to SOURCE_VERSION, GIT_COMMIT, then git HEAD).' },
+  { name: 'KB_BUILD_COMMIT', kind: 'string', emptyUsesDefault: true, docDefault: 'git rev-parse HEAD (or unknown)', description: 'Build commit SHA (7-40 hex characters) reported by kb stats, kb_stats, kb serve (/health), and kb bug-report when git metadata is unavailable (falls back to SOURCE_VERSION, GIT_COMMIT, then git HEAD).' },
 ] as const;
 
 const SCHEMA_NAMES = CONFIG_SCHEMA.map((spec) => spec.name);
