@@ -14,6 +14,7 @@ import {
   redactSecrets,
   type RedactionSummary,
 } from './redaction.js';
+import { KBError } from './errors.js';
 import { formatRetrievalAsJson, type RetrievalJsonResult } from './formatter.js';
 import {
   isInjectionGuardBypassed,
@@ -332,12 +333,12 @@ export async function askKnowledge(
   onProgress?: AskProgressReporter,
 ): Promise<AskKnowledgeResult> {
   const query = input.query.trim();
-  if (query === '') throw new Error('ask_knowledge requires a non-empty query');
+  if (query === '') throw new KBError('VALIDATION', 'ask_knowledge requires a non-empty query');
   const k = input.k ?? 8;
-  if (!Number.isInteger(k) || k <= 0) throw new Error('ask_knowledge requires k to be a positive integer');
+  if (!Number.isInteger(k) || k <= 0) throw new KBError('VALIDATION', 'ask_knowledge requires k to be a positive integer');
   const contextBudgetTokens = input.context_budget_tokens ?? DEFAULT_ASK_CONTEXT_BUDGET_TOKENS;
   if (!Number.isInteger(contextBudgetTokens) || contextBudgetTokens < MIN_ASK_CONTEXT_BUDGET_TOKENS) {
-    throw new Error(`ask_knowledge requires context_budget_tokens >= ${MIN_ASK_CONTEXT_BUDGET_TOKENS}`);
+    throw new KBError('VALIDATION', `ask_knowledge requires context_budget_tokens >= ${MIN_ASK_CONTEXT_BUDGET_TOKENS}`);
   }
   const kbs = input.knowledge_base_names !== undefined && input.knowledge_base_names.length > 0
     ? input.knowledge_base_names
@@ -345,7 +346,13 @@ export async function askKnowledge(
   // Issue #974 — validate the recency bounds up front so a malformed `since`/
   // `until` fails with a clean message before any retrieval work (mirrors
   // retrieve_knowledge's early parseRecencyFilterRange guard).
-  parseRecencyFilterRange({ since: input.since, until: input.until });
+  // Issue #1347 — parseRecencyFilterRange throws plain Errors; surface them as
+  // VALIDATION like the retrieve_knowledge wrapper does.
+  try {
+    parseRecencyFilterRange({ since: input.since, until: input.until });
+  } catch (err) {
+    throw new KBError('VALIDATION', (err as Error).message, err);
+  }
   const filters = resolveAskFilters(input);
   const neighborContext = resolveAskNeighborContext(input);
   // Neighbor expansion needs the FAISS docstore: dense and hybrid support it,
@@ -357,7 +364,8 @@ export async function askKnowledge(
       ? resolveAutoSearchMode(query).mode
       : requestedMode;
     if (effectiveMode !== 'dense' && effectiveMode !== 'hybrid') {
-      throw new Error(
+      throw new KBError(
+        'VALIDATION',
         'neighbor context expansion is only supported with dense or hybrid ask_knowledge ' +
           `(effective search_mode was "${effectiveMode}"; set search_mode="dense" or "hybrid")`,
       );
@@ -1114,7 +1122,13 @@ export function packAskContext(
       return;
     }
 
-    const fullSnippet = buildAskSnippet(result, index + 1, result.content);
+    // Issue #1347 — neighbor chunks arrive nested under `context_chunks`, not
+    // as extra results. Render them inside the snippet so their text reaches
+    // the prompt, honor each chunk's no_llm_context policy, and let the same
+    // token-budget check decide whether they fit. When the budget forces the
+    // truncated path below, neighbors are the first thing sacrificed in favor
+    // of the primary matched content.
+    const fullSnippet = buildAskSnippet(result, index + 1, result.content + renderAskContextChunks(result));
     const fullTokens = estimateTokens(fullSnippet);
     const separatorTokens = included.length === 0 ? 0 : estimateTokens(ASK_SNIPPET_SEPARATOR);
     const remaining = Math.max(0, budgetTokens - estimatedTokens - separatorTokens);
@@ -1190,6 +1204,25 @@ export function packAskContext(
 
 function buildAskSnippet(result: RetrievalJsonResult, index: number, content: string): string {
   return `Snippet ${index}\nScore: ${result.score ?? 'n/a'}\nMetadata: ${JSON.stringify(result.metadata)}\nContent:\n${content}`;
+}
+
+// Issue #1347 — render a result's `context_chunks` (the neighbor window
+// expandWithNeighborContext attached) as labeled sections after the primary
+// content. Chunks whose own frontmatter carries no_llm_context are skipped —
+// top-level sensitivity hydration never descends into context chunks, so the
+// packer must enforce the policy itself or policy-blocked text would leak
+// into the prompt.
+function renderAskContextChunks(result: RetrievalJsonResult): string {
+  const chunks = (result.context_chunks ?? []).filter(
+    (chunk) => !excludesLlmContext(chunk.metadata),
+  );
+  if (chunks.length === 0) return '';
+  return chunks
+    .map(
+      (chunk) =>
+        `\n\nAdjacent chunk (${chunk.direction}, distance ${chunk.distance}):\n${chunk.content}`,
+    )
+    .join('');
 }
 
 function inferAskAbstentionReason(
