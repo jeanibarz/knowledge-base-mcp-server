@@ -200,11 +200,18 @@ export function formatRetrievalAsMarkdown(
         doc.metadata as Record<string, unknown>,
         extrasVisible,
       );
-      const guarded = guardRetrievalChunk(doc.pageContent, sanitizedMetadata, guardOptions);
-      const content = applyRetrievalHighlight(
-        applyRetrievalSnippet(guarded.content.trim(), snippet),
-        highlight,
+      // Issue #1348 — snippet/highlight run on the RAW content and the guard
+      // wraps the transformed text, so the <untrusted-doc> envelope is never
+      // line-sliced or ANSI-injected. (Reversed order corrupted the wrapper.)
+      const guarded = guardRetrievalChunk(
+        applyRetrievalHighlight(
+          applyRetrievalSnippet(doc.pageContent.trim(), snippet),
+          highlight,
+        ),
+        sanitizedMetadata,
+        guardOptions,
       );
+      const content = guarded.content;
       const citation = buildChunkCitation(guarded.metadata, editorUriMode);
       const metadata = JSON.stringify(guarded.metadata, null, 2);
       const scoreText = formatMarkdownRelevance(doc);
@@ -226,7 +233,7 @@ export function formatRetrievalGroupedBySourceAsMarkdown(
   hyperlink?: boolean,
   scoreOrder: GroupedScoreOrder = 'distance',
 ): string {
-  const grouped = groupRetrievalBySource(results, extrasVisible, editorUriMode, snippet, scoreOrder);
+  const grouped = groupRetrievalBySource(results, extrasVisible, editorUriMode, snippet, scoreOrder, highlight);
   const similarity = scoreOrder === 'similarity';
   if (grouped.length === 0) {
     return formatRetrievalEmptyAsMarkdown();
@@ -242,8 +249,11 @@ export function formatRetrievalGroupedBySourceAsMarkdown(
           const openText = openDisplay ? `\n   **Open:** ${openDisplay}` : '';
           const shieldText = formatInjectionGrouped(chunk.injection_signals);
           const typeText = chunk.match_type ? `\n   **Type:** ${chunk.match_type}` : '';
-          const content = applyRetrievalHighlight((chunk.snippet ?? chunk.content).trim(), highlight);
-          const contextText = formatJsonContextChunksForGroupedMarkdown(chunk.context_chunks, highlight);
+          // chunk.content/snippet/context_chunks already carry highlight
+          // applied pre-wrap inside groupRetrievalBySource (#1348) — applying
+          // it again here would inject ANSI into the wrapper tags.
+          const content = (chunk.snippet ?? chunk.content).trim();
+          const contextText = formatJsonContextChunksForGroupedMarkdown(chunk.context_chunks);
           const scoreLine = similarity
             ? `**Score (RRF, higher = better):** ${scoreText}` +
               (chunk.rerank_score !== undefined
@@ -388,7 +398,17 @@ export function formatRetrievalAsJson(
       score: doc.score ?? null,
       ...(doc.rerankScore !== undefined ? { rerank_score: doc.rerankScore } : {}),
       content: guarded.content,
-      ...(snippet ? { snippet: applyRetrievalSnippet(guarded.content, snippet) } : {}),
+      // Issue #1348 — slice the raw content, then wrap the slice, so the
+      // <untrusted-doc> envelope survives in the snippet field.
+      ...(snippet
+        ? {
+            snippet: guardRetrievalChunk(
+              applyRetrievalSnippet(doc.pageContent, snippet),
+              metadata,
+              guardOptions,
+            ).content,
+          }
+        : {}),
       metadata: guarded.metadata,
       ...(citation ? { chunk_id: citation.chunk_id } : {}),
       ...(citation?.editor_uri ? { editor_uri: citation.editor_uri } : {}),
@@ -413,6 +433,7 @@ export function groupRetrievalBySource(
   editorUriMode: KBEditorUriMode = KB_EDITOR_URI,
   snippet?: RetrievalSnippetOptions,
   scoreOrder: GroupedScoreOrder = 'distance',
+  highlight?: RetrievalHighlightOptions,
 ): GroupedRetrievalSource[] {
   if (!results || results.length === 0) return [];
 
@@ -435,7 +456,13 @@ export function groupRetrievalBySource(
 
     const score = doc.score ?? null;
     const location = getChunkLocation(sanitizedMetadata);
-    const guarded = guardRetrievalChunk(doc.pageContent, sanitizedMetadata, guardOptions);
+    // Issue #1348 — highlight raw content first, then wrap, so ANSI codes can
+    // never land inside the <untrusted-doc> tags themselves.
+    const guarded = guardRetrievalChunk(
+      applyRetrievalHighlight(doc.pageContent, highlight),
+      sanitizedMetadata,
+      guardOptions,
+    );
     const citation = buildChunkCitation(guarded.metadata, editorUriMode);
     const signals = getShieldSignals(doc.pageContent, sanitizedMetadata, guardOptions);
     group.chunk_count += 1;
@@ -445,7 +472,18 @@ export function groupRetrievalBySource(
       score,
       ...(scoreOrder === 'similarity' && doc.rerankScore !== undefined ? { rerank_score: doc.rerankScore } : {}),
       content: guarded.content,
-      ...(snippet ? { snippet: applyRetrievalSnippet(guarded.content, snippet) } : {}),
+      ...(snippet
+        ? {
+            snippet: guardRetrievalChunk(
+              applyRetrievalHighlight(
+                applyRetrievalSnippet(doc.pageContent, snippet),
+                highlight,
+              ),
+              sanitizedMetadata,
+              guardOptions,
+            ).content,
+          }
+        : {}),
       metadata: guarded.metadata,
       location,
       ...(citation ? { chunk_id: citation.chunk_id } : {}),
@@ -458,7 +496,7 @@ export function groupRetrievalBySource(
           }
         : {}),
       ...(doc.contextChunks && doc.contextChunks.length > 0
-        ? { context_chunks: formatContextChunksAsJson(doc.contextChunks, extrasVisible, editorUriMode) }
+        ? { context_chunks: formatContextChunksAsJson(doc.contextChunks, extrasVisible, editorUriMode, highlight) }
         : {}),
       ...(doc.contextTruncated ? { context_truncated: true } : {}),
     });
@@ -518,6 +556,9 @@ export function formatRetrievalAsCompactTable(
     );
     const guarded = guardRetrievalChunk(doc.pageContent, metadata, guardOptions);
     const identity = compactIdentity(guarded.metadata, idx);
+    // Issue #1348 — preview the inner text, not the envelope: a preview that
+    // shows "<untrusted-doc src=…>" tells the operator nothing.
+    const preview = compactPreview(doc.pageContent);
     const score = formatCompactRelevance(doc, options.mode);
     return [
       padCompact(String(idx + 1), columns.rank),
@@ -527,7 +568,7 @@ export function formatRetrievalAsCompactTable(
       padCompact(identity.lines, columns.lines),
       padCompact(options.mode, columns.mode),
       padCompact(options.gate, columns.gate),
-      padCompact(compactPreview(guarded.content), columns.preview),
+      padCompact(preview, columns.preview),
     ].join('  ');
   });
   return [
@@ -799,7 +840,13 @@ function formatContextChunksAsMarkdown(
         : citation?.chunk_id;
       const sourceText = citation ? `\n   **Source:** ${sourceChunkId}` : '';
       const shieldText = formatInjectionContext(signals);
-      const content = applyRetrievalHighlight(guarded.content.trim(), highlight);
+      // Issue #1348 — highlight the raw inner text, then wrap; highlighting
+      // the wrapped string corrupted the <untrusted-doc> tags with ANSI codes.
+      const content = guardRetrievalChunk(
+        applyRetrievalHighlight(chunk.pageContent.trim(), highlight),
+        metadata,
+        guardOptions,
+      ).content;
       return (
         `- **Context (${chunk.contextDirection}, distance ${chunk.contextDistance}):**${sourceText}${openText}\n\n` +
         `  ${indentListContent(content)}${shieldText}`
@@ -814,6 +861,7 @@ function formatContextChunksAsJson(
   chunks: ContextDocument[],
   extrasVisible: boolean,
   editorUriMode: KBEditorUriMode,
+  highlight?: RetrievalHighlightOptions,
 ): RetrievalJsonContextChunk[] {
   const guardOptions = resolveInjectionGuardOptions();
   return chunks.map((chunk) => {
@@ -821,7 +869,12 @@ function formatContextChunksAsJson(
       chunk.metadata as Record<string, unknown>,
       extrasVisible,
     );
-    const guarded = guardRetrievalChunk(chunk.pageContent, metadata, guardOptions);
+    // Issue #1348 — highlight raw content first, then wrap.
+    const guarded = guardRetrievalChunk(
+      applyRetrievalHighlight(chunk.pageContent, highlight),
+      metadata,
+      guardOptions,
+    );
     const citation = buildChunkCitation(guarded.metadata, editorUriMode);
     const signals = getShieldSignals(chunk.pageContent, metadata, guardOptions);
     return {
@@ -840,12 +893,12 @@ function formatContextChunksAsJson(
 
 function formatJsonContextChunksForGroupedMarkdown(
   chunks: RetrievalJsonContextChunk[] | undefined,
-  highlight: RetrievalHighlightOptions | undefined,
 ): string {
   if (!chunks || chunks.length === 0) return '';
   const lines = chunks
     .map((chunk) => {
-      const content = applyRetrievalHighlight(chunk.content.trim(), highlight);
+      // Highlight was applied pre-wrap when the JSON chunk was built (#1348).
+      const content = chunk.content.trim();
       return (
         `   - **Context (${chunk.direction}, distance ${chunk.distance}):**\n\n` +
         `     ${indentListContent(content)}${formatInjectionGrouped(chunk.injection_signals)}`

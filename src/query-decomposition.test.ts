@@ -381,3 +381,104 @@ describe('runQueryDecomposition', () => {
     expect(result.results.map((hit) => hit.metadata.source)).toEqual(['focused.md', 'broad.md']);
   });
 });
+
+describe('LLM query decomposition — outbound redaction (issue #1348)', () => {
+  const savedRedact = process.env.KB_ASK_REDACT_OUTBOUND;
+  const savedProvider = process.env.KB_LLM_PROVIDER;
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (savedRedact === undefined) delete process.env.KB_ASK_REDACT_OUTBOUND;
+    else process.env.KB_ASK_REDACT_OUTBOUND = savedRedact;
+    if (savedProvider === undefined) delete process.env.KB_LLM_PROVIDER;
+    else process.env.KB_LLM_PROVIDER = savedProvider;
+  });
+
+  function llmJsonResponse(payload: unknown): Response {
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(payload) } }],
+      model: 'model-a',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+
+  function outboundUserMessage(fetchMock: { mock: { calls: ReadonlyArray<readonly unknown[]> } }): string {
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+    return body.messages?.find((m) => m.role === 'user')?.content ?? '';
+  }
+
+  it('scrubs secrets from decompose prompts bound for a remote endpoint', async () => {
+    delete process.env.KB_ASK_REDACT_OUTBOUND;
+    delete process.env.KB_LLM_PROVIDER;
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValue(llmJsonResponse({ subqueries: ['hop one'] }));
+    const provider = createLocalLlmQueryDecomposer(undefined, {
+      endpoint: 'http://llm.test',
+      model: 'model-a',
+      cache: { get: () => null, set: () => undefined },
+    });
+
+    const SECRET = 'ghp_FAKE111222333444555666777888999aaa';
+    await provider.decompose(`deploy notes token=${SECRET} now`); // pragma: allowlist secret
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(outboundUserMessage(fetchMock)).not.toContain(SECRET);
+    expect(outboundUserMessage(fetchMock)).toContain('[REDACTED]');
+  });
+
+  it('leaves decompose prompts untouched for a loopback endpoint', async () => {
+    delete process.env.KB_ASK_REDACT_OUTBOUND;
+    delete process.env.KB_LLM_PROVIDER;
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValue(llmJsonResponse({ subqueries: ['hop one'] }));
+    const provider = createLocalLlmQueryDecomposer(undefined, {
+      endpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+      model: 'model-a',
+      cache: { get: () => null, set: () => undefined },
+    });
+
+    const SECRET = 'ghp_FAKE111222333444555666777888999aaa';
+    await provider.decompose(`deploy notes token=${SECRET} now`); // pragma: allowlist secret
+
+    expect(outboundUserMessage(fetchMock)).toContain(SECRET);
+  });
+
+  it('scrubs secrets inside sufficiency evidence sent to a remote endpoint', async () => {
+    delete process.env.KB_ASK_REDACT_OUTBOUND;
+    delete process.env.KB_LLM_PROVIDER;
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-query-decomposition-redact-'));
+    try {
+      const publicSource = path.join(tempDir, 'public.md');
+      await fsp.writeFile(publicSource, 'public evidence');
+
+      const fetchMock = jest.spyOn(globalThis, 'fetch')
+        .mockResolvedValue(llmJsonResponse({ sufficient: true, missing_aspects: [] }));
+      const provider = createLocalLlmQueryDecomposer(undefined, {
+        endpoint: 'http://llm.test',
+        model: 'model-a',
+      });
+
+      const SECRET = 'ghp_FAKE111222333444555666777888999aaa';
+      await provider.judgeSufficiency('what is documented?', [
+        {
+          id: 'public',
+          source: publicSource,
+          chunkIndex: 0,
+          score: 0.2,
+          firstSeenSubquery: 'what is documented?',
+          retrieverQueryCount: 1,
+          content: `public evidence token=${SECRET}`, // pragma: allowlist secret
+          metadata: { source: publicSource },
+        },
+      ], []);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(outboundUserMessage(fetchMock)).not.toContain(SECRET);
+      expect(outboundUserMessage(fetchMock)).toContain('[REDACTED]');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
