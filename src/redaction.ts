@@ -30,9 +30,13 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     if (count > 0) byType[type] = (byType[type] ?? 0) + count;
   };
 
+  // Issue #1348 — every ambiguous `*`/`+` identifier segment below is bounded
+  // (`{0,30}`/`{0,63}`/`{1,64}`/`{1,255}`). Unbounded versions degenerated to
+  // O(N²) on near-match runs ("a-" x25000 stalled ~3.8s); bounded, each start
+  // position costs O(1) and redaction stays linear.
   apply(
     'credential_url',
-    /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]{1,64}):([^/\s@]{1,255})@/gi,
     (_match, scheme) => `${scheme}${REDACTION_PLACEHOLDER}@`,
   );
   apply(
@@ -47,22 +51,31 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'json_secret',
-    /("[A-Za-z0-9_-]*(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization)[A-Za-z0-9_-]*"\s*:\s*")([^"]+)(")/gi,
+    /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")([^"]+)(")/gi,
     (_match, prefix, _value, suffix) => `${prefix}${REDACTION_PLACEHOLDER}${suffix}`,
   );
   apply(
     'dotenv_secret',
-    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]*\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
-    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
+    // Issue #1348 — the identifier prefix before the keyword is optional so
+    // bare keywords (`TOKEN=…`, `PWD=…`, `SECRET="my secret passphrase"`) are
+    // scrubbed too, and `token`/`pwd` join the keyword list. The value is
+    // quote-aware like key_value_secret: a quoted span covers spaces while a
+    // bare value stops at whitespace so trailing prose isn't swallowed.
+    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|TOKEN|PWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'"]+))/gim,
+    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
   );
   apply(
     'key_value_secret',
     // The identifier prefix before the keyword is optional so that bare fields
-    // (`password=…`, `secret: …`, `token=…`), not just prefixed ones
+    // (`password=…`, `secret: …`, `token=…`, `pwd=…`), not just prefixed ones
     // (`db_password=…`), are scrubbed — matching the shapes the ingest scanner
     // flags. The leading `\b` still anchors the match to a word boundary.
-    /\b([A-Za-z0-9_]*(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]*\s*[:=]\s*)(['"]?)(?!\[REDACTED\])([^\s'",}]+)(\2)/gi,
-    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
+    // Issue #1348 — the value alternation first tries a quote-delimited run so
+    // `password="correct horse battery staple"` redacts the whole phrase, not
+    // just the first word; group 2 is the quote so the inner class can use the
+    // backreference to stop at the matching delimiter.
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
   );
   apply(
     'bearer_token',
