@@ -2680,7 +2680,7 @@ Stable fields:
   counts shown above and a `files` array sorted by `source`.
 - `files[].status` is `complete` (every chunk has a preface) or `incomplete`.
 - `files[].error_codes` is a sorted array of distinct contextual error codes
-  (`llm_unreachable`, `llm_malformed`, `llm_refusal`, `truncated_doc`).
+  (`llm_unreachable`, `llm_malformed`, `llm_refusal`, `llm_throttled`, `truncated_doc`).
 - `totals` aggregates every reported KB.
 
 Notes:

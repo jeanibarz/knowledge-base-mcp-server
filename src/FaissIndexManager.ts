@@ -66,8 +66,8 @@ import {
   saveFaissStoreAtomic,
 } from './faiss-store-layout.js';
 import {
+  checkFreshnessManifest,
   freshnessManifestPath,
-  readFreshnessManifest,
   writeFreshnessManifest,
 } from './freshness-manifest.js';
 import {
@@ -1348,6 +1348,10 @@ export class FaissIndexManager {
       processedFiles: () => number;
       totalFiles: number;
       updateStartedAtMs: number;
+      // Issue #1345 — invoked before each insert batch mutates the adapter so
+      // the caller can flag a possibly-divergent in-memory index even when a
+      // later batch fails.
+      onMutating?: () => void;
     } | null = null,
   ): Promise<boolean> {
     if (documentsToAdd.length === 0) {
@@ -1404,6 +1408,7 @@ export class FaissIndexManager {
       embedded: EmbeddedDocumentsBatch,
       batchIndex: number,
     ): Promise<void> => {
+      opts?.onMutating?.();
       if (this.faissIndex === null) {
         logger.info(`Creating new ${this.indexBackend.toUpperCase()} index from ${embedded.documents.length} text(s)...`);
         this.faissIndex = this.indexBackend === 'hnsw'
@@ -1569,6 +1574,13 @@ export class FaissIndexManager {
     };
     try {
       const forceReindex = opts.force === true;
+      // Issue #1345 — flag the summary the moment the in-memory adapter may
+      // diverge from the persisted generation (cleared for a rebuild or
+      // appended to by an insert batch), so the catch below can restore the
+      // committed index instead of leaving a partially mutated index live.
+      const markIndexMutated = (): void => {
+        runSummary.index_mutated = true;
+      };
       let hadActiveIndexBeforeForce = false;
       // FAISS has no per-vector delete API and we keep one global store
       // across all KBs. So a forced rebuild MUST null the in-memory index
@@ -1585,6 +1597,7 @@ export class FaissIndexManager {
       let shouldPurgePersistedIndexIfEmpty = false;
       if (forceReindex) {
         hadActiveIndexBeforeForce = (await this.resolveActiveIndexFilePath()) !== null;
+        markIndexMutated();
         this.faissIndex = null;
         shouldPurgePersistedIndexIfEmpty = true;
         if (scopedKnowledgeBase !== undefined) {
@@ -1601,12 +1614,17 @@ export class FaissIndexManager {
         const activeIndexFilePath = await this.resolveActiveIndexFilePath();
         if (activeIndexFilePath !== null) {
           const indexStat = await fsp.stat(activeIndexFilePath);
-          const freshnessManifest = await readFreshnessManifest({
+          // Issue #1345 — only a recorded filter-hash mismatch proves the
+          // ingest filter changed; a missing, unreadable, or mtime-stale
+          // manifest is unverifiable state that an incremental refresh plus
+          // an unconditional manifest write repairs without re-embedding.
+          const freshnessCheck = await checkFreshnessManifest({
             modelId: this.modelId,
             modelDir: this.modelDir,
             indexMtimeMs: indexStat.mtimeMs,
           });
-          if (freshnessManifest === null) {
+          if (freshnessCheck.status === 'filter_mismatch') {
+            markIndexMutated();
             this.faissIndex = null;
             shouldPurgePersistedIndexIfEmpty = true;
             if (scopedKnowledgeBase !== undefined) {
@@ -1617,11 +1635,17 @@ export class FaissIndexManager {
               scopedKnowledgeBase = undefined;
             }
             logger.info(
-              `Freshness manifest for model ${this.modelId} is missing or stale; ` +
+              `Ingest filter changed for model ${this.modelId}; ` +
                 `rebuilding the full FAISS index to avoid stale vectors from files that ` +
                 `are no longer ingestable.`,
             );
             await this.purgeStaleSidecars('ingest_filter_changed');
+          } else if (freshnessCheck.status === 'unavailable') {
+            logger.warn(
+              `Freshness manifest for model ${this.modelId} is missing, unreadable, or ` +
+                `out of date; continuing with an incremental refresh and assuming the ` +
+                `ingest filter is unchanged. Run \`kb reindex\` to force a full rebuild.`,
+            );
           }
         }
       }
@@ -2220,6 +2244,7 @@ export class FaissIndexManager {
         deferredNonQuiescentPaths.size > 0
       ) {
         await this.reloadPersistedIndex();
+        runSummary.index_mutated = false;
         shouldPurgePersistedIndexIfEmpty = false;
         skipFallbackBuild = true;
         requiresFullRebuild = false;
@@ -2261,6 +2286,7 @@ export class FaissIndexManager {
       if (requiresFullRebuild) {
         const hadIndexBeforeFullRebuild = this.faissIndex !== null;
         const deferredCountBeforeFullRebuild = deferredNonQuiescentPaths.size;
+        markIndexMutated();
         this.faissIndex = null;
         changedFileDocuments.length = 0;
         metadataOnlyFileUpdates.length = 0;
@@ -2335,6 +2361,7 @@ export class FaissIndexManager {
           deferredNonQuiescentPaths.size > deferredCountBeforeFullRebuild
         ) {
           await this.reloadPersistedIndex();
+          runSummary.index_mutated = false;
           changedFileDocuments.length = 0;
           metadataOnlyFileUpdates.length = 0;
           runSummary.chunks_attempted = 0;
@@ -2352,6 +2379,7 @@ export class FaissIndexManager {
           processedFiles: () => processedFiles,
           totalFiles,
           updateStartedAtMs: startedAtMs,
+          onMutating: markIndexMutated,
         });
       } catch (error: unknown) {
         // Issue #1261 — the files were already loaded, chunked and scanned;
@@ -2514,6 +2542,7 @@ export class FaissIndexManager {
               processedFiles: () => processedFiles,
               totalFiles,
               updateStartedAtMs: startedAtMs,
+              onMutating: markIndexMutated,
             },
           );
         } catch (error: unknown) {
@@ -2573,6 +2602,12 @@ export class FaissIndexManager {
           : undefined;
         if (indexMutated) {
           let faissStoreCommitted = false;
+          // Issue #1345 — whether the active-index symlink already moved to
+          // the new generation. Once it has, pending-manifest.json is the
+          // only record of the still-pending sidecar commit and must survive
+          // a failed save-complete marker write for the next initialize() to
+          // recover.
+          let indexSymlinkSwapped = false;
           try {
             const saveStartedAtMs = Date.now();
             await emitProgress({
@@ -2594,11 +2629,13 @@ export class FaissIndexManager {
             await this.atomicSave({
               onCommitted: shouldPersistPendingSidecarCommit
                 ? async () => {
-                    // The save-started marker remains ambiguous until the
-                    // save-complete marker is durable. If this write fails
-                    // after the symlink swap, the finally block must clear
-                    // the live-owner marker instead of leaving recovery to
-                    // mistake a failed save for an active writer.
+                    // The index pointer has already moved by the time this
+                    // callback runs, so record that BEFORE attempting the
+                    // durable save-complete marker. If the write below fails,
+                    // the save-started manifest must stay on disk — clearing
+                    // it would leave a live index whose sidecar commit was
+                    // never recorded (#1345).
+                    indexSymlinkSwapped = true;
                     await writePendingSidecarCommitManifest({
                       modelDir: this.modelDir,
                       phase: 'save-complete',
@@ -2628,7 +2665,10 @@ export class FaissIndexManager {
               saveError,
             );
           } finally {
-            if (!faissStoreCommitted && shouldPersistPendingSidecarCommit) {
+            // Only a pre-swap failure may discard the marker. After the
+            // symlink moved, a stale save-started manifest is the recovery
+            // record for a commit that never reached save-complete (#1345).
+            if (!faissStoreCommitted && shouldPersistPendingSidecarCommit && !indexSymlinkSwapped) {
               await clearPendingSidecarCommitManifest(this.modelDir).catch(() => undefined);
             }
           }
@@ -2698,12 +2738,18 @@ export class FaissIndexManager {
           await this.purgePersistedIndexStore(
             forceReindex ? 'force_reindex' : 'ingest_filter_changed',
           );
-        } else if (activeIndexFilePath !== null && runSummary.failure_count === 0) {
+        } else if (activeIndexFilePath !== null) {
+          // Issue #1345 — write the freshness record even when the run had
+          // file-level failures: skipping it makes the next refresh misread
+          // "no manifest" as "ingest filter changed" and re-embed the whole
+          // corpus on every cycle. `complete` records whether the scan was
+          // clean so readers can still tell partial and full runs apart.
           const indexStat = await fsp.stat(activeIndexFilePath);
           await writeFreshnessManifest({
             modelId: this.modelId,
             modelDir: this.modelDir,
             indexMtimeMs: indexStat.mtimeMs,
+            complete: runSummary.failure_count === 0,
           });
         }
         await emitProgress({
@@ -2725,6 +2771,23 @@ export class FaissIndexManager {
       runSummary.status = 'failed';
       if (runSummary.failure_count === 0) {
         recordFailure(null, 'unknown', error);
+      }
+      // Issue #1345 — a failed update may have left the in-memory adapter
+      // partially mutated (an earlier embed/insert batch landed before the
+      // failure, or a rebuild cleared it). Restore the last committed
+      // generation from disk so later searches and the next updateIndex do
+      // not serve or persist the divergent state.
+      if (runSummary.index_mutated && !runSummary.saved) {
+        try {
+          await this.reloadPersistedIndex();
+        } catch (reloadError: unknown) {
+          this.faissIndex = null;
+          logger.warn(
+            `Could not restore the persisted FAISS index after a failed update for ` +
+              `${this.modelId}: ${toError(reloadError).message}. The index will be ` +
+              `rebuilt on the next refresh.`,
+          );
+        }
       }
       const err = toError(error) as Error & { __alreadyLogged?: boolean };
       if (!err.__alreadyLogged) {

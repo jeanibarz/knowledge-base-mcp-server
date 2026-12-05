@@ -53,6 +53,13 @@ export interface WriteFreshnessManifestInput {
   indexMtimeMs: number;
   kbRootDir?: string;
   filterConfig?: FreshnessManifestFilterConfig;
+  /**
+   * Issue #1345 — whether the index run that produced this manifest finished
+   * without failures. Defaults to true so existing callers keep their
+   * semantics; callers record `false` for partial runs so the record stays
+   * truthful while still pinning the ingest-filter fingerprint.
+   */
+  complete?: boolean;
   now?: Date;
 }
 
@@ -125,7 +132,7 @@ export async function writeFreshnessManifest(
       extra_extensions: [...normalizedFilter.extraExtensions],
       exclude_paths: [...normalizedFilter.excludePaths],
     },
-    complete: true,
+    complete: input.complete ?? true,
     kbs: entries,
   };
 
@@ -133,35 +140,63 @@ export async function writeFreshnessManifest(
   return manifest;
 }
 
-export async function readFreshnessManifest(
+/**
+ * Issue #1345 — discriminated freshness result. `filter_mismatch` is the only
+ * status that proves the committed index generation was built under a
+ * different ingest filter; every other failure to read or match the manifest
+ * is `unavailable` and must not be conflated with a filter change.
+ */
+export type FreshnessManifestStatus = 'fresh' | 'filter_mismatch' | 'unavailable';
+
+export interface FreshnessManifestCheck {
+  status: FreshnessManifestStatus;
+  manifest: FreshnessManifest | null;
+}
+
+export async function checkFreshnessManifest(
   input: ReadFreshnessManifestInput,
-): Promise<FreshnessManifest | null> {
+): Promise<FreshnessManifestCheck> {
   let raw: string;
   try {
     raw = await fsp.readFile(freshnessManifestPath(input.modelDir), 'utf-8');
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    return null;
+  } catch {
+    return { status: 'unavailable', manifest: null };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return null;
+    return { status: 'unavailable', manifest: null };
   }
-  if (!isFreshnessManifest(parsed)) return null;
+  if (!isFreshnessManifest(parsed)) {
+    return { status: 'unavailable', manifest: null };
+  }
 
   const kbRootDir = input.kbRootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
+  if (parsed.model_id !== input.modelId) {
+    return { status: 'unavailable', manifest: null };
+  }
+  if (parsed.kb_root !== kbRootDir) {
+    return { status: 'unavailable', manifest: null };
+  }
   const expectedFilterHash = computeFreshnessManifestFilterHash(
     input.filterConfig ?? defaultFilterConfig(),
   );
-  if (parsed.model_id !== input.modelId) return null;
-  if (parsed.kb_root !== kbRootDir) return null;
-  if (parsed.filter_hash !== expectedFilterHash) return null;
-  if (Math.abs(parsed.index_mtime_ms - input.indexMtimeMs) >= 1) return null;
-  return parsed;
+  if (parsed.filter_hash !== expectedFilterHash) {
+    return { status: 'filter_mismatch', manifest: parsed };
+  }
+  if (Math.abs(parsed.index_mtime_ms - input.indexMtimeMs) >= 1) {
+    return { status: 'unavailable', manifest: parsed };
+  }
+  return { status: 'fresh', manifest: parsed };
+}
+
+export async function readFreshnessManifest(
+  input: ReadFreshnessManifestInput,
+): Promise<FreshnessManifest | null> {
+  const check = await checkFreshnessManifest(input);
+  return check.status === 'fresh' ? check.manifest : null;
 }
 
 /** Count ingestable sources with an exact mirrored hash sidecar under `.index`. */
@@ -225,7 +260,7 @@ function isFreshnessManifest(value: unknown): value is FreshnessManifest {
   if (!isStringArray(value.filter.base_extensions)) return false;
   if (!isStringArray(value.filter.extra_extensions)) return false;
   if (!isStringArray(value.filter.exclude_paths)) return false;
-  if (value.complete !== true) return false;
+  if (typeof value.complete !== 'boolean') return false;
   if (!isRecord(value.kbs)) return false;
   return Object.values(value.kbs).every(isFreshnessManifestKbEntry);
 }

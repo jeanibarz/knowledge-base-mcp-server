@@ -104,7 +104,7 @@ export interface KbStatsContextualPrefaceBlock {
    * failed chunks whose `next_retry_after` has not elapsed — the next
    * reindex skips them, keeping the chunk embedded verbatim. `by_error_code`
    * keys are `ContextualErrorCode` values (`llm_unreachable`, `llm_malformed`,
-   * `llm_refusal`, `truncated_doc`). Additive on the wire.
+   * `llm_refusal`, `llm_throttled`, `truncated_doc`). Additive on the wire.
    */
   failures: KbStatsContextualFailureBlock;
 }

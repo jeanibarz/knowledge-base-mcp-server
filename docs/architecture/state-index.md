@@ -29,7 +29,7 @@ stateDiagram-v2
 
   Empty --> Building: updateIndex() finds ingestable chunks
   Loaded --> Updating: updateIndex() finds append-safe changed chunks
-  Loaded --> Rebuilding: force reindex, missing freshness manifest, or non-append-safe chunk drift
+  Loaded --> Rebuilding: force reindex, ingest-filter mismatch in freshness manifest, or non-append-safe chunk drift
 
   Building --> Loaded: first index version saved
   Updating --> Loaded: new docs added + index.vN saved
@@ -57,7 +57,7 @@ stateDiagram-v2
 | `Recovering -> Empty` | A legacy/ownerless, malformed, dead, or foreign-host `save-started` manifest is ambiguous, so recovery purges the store and stale sidecars. | `src/FaissIndexManager.ts` |
 | `Empty -> Building` | First refresh finds chunks for a model with no loaded index. | `src/FaissIndexManager.ts` |
 | `Loaded -> Updating` | Changed files can be appended without deleting stale vectors. | `src/file-ingest.ts`, `src/FaissIndexManager.ts` |
-| `Loaded -> Rebuilding` | Force reindex, stale freshness manifest, missing chunk manifest, or chunk drift that cannot be append-only. | `src/FaissIndexManager.ts`, `src/freshness-manifest.ts` |
+| `Loaded -> Rebuilding` | Force reindex, freshness manifest records a different ingest filter hash, missing chunk manifest, or chunk drift that cannot be append-only. A missing, unreadable, or mtime-stale manifest is unverifiable state, not proof of a filter change: the refresh continues incrementally and rewrites the manifest. | `src/FaissIndexManager.ts`, `src/freshness-manifest.ts` |
 | `Building/Updating/Rebuilding -> Loaded` | Versioned atomic save commits, sidecars/manifests are written, and freshness manifest is updated. | `src/faiss-store-layout.ts`, `src/file-ingest.ts` |
 | `Rebuilding -> Loaded` | Rebuild is deferred because quiescence checks saw a changing file; previous persisted index is reloaded. | `src/FaissIndexManager.ts` |
 
@@ -71,7 +71,12 @@ stateDiagram-v2
   `index` symlink once and load a coherent `faiss.index` plus `docstore.json`.
 - **Sidecars lag FAISS only with a recovery record.** If FAISS save completes
   before sidecars are written, `pending-manifest.json` lets the next initialize
-  roll forward.
+  roll forward — including when the `save-complete` marker write itself fails
+  after the index pointer already moved.
+- **A failed update does not poison the in-memory index.** If a mutation began
+  but no new generation was saved, the manager reloads the last committed
+  persisted index (or clears to empty when none exists) instead of serving or
+  re-saving the partially mutated adapter.
 - **Force is global for the active model.** A scoped force rebuild is upgraded to
   a global rebuild because FAISS vector deletion is unsupported here.
 - **Read-only commands can load without repair.** Strict read-only audit paths do
