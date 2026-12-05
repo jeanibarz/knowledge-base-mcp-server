@@ -10,7 +10,7 @@ TAGS_API="https://api.github.com/repos/${REPO_SLUG}/tags?per_page=100"
 # update.sh (see "fetch" below); this one is used only when that script has no
 # parseable FILES line. Keep FILES="..." on a single line at column 0: newer
 # updaters read it out of this file at older tags with sed 's/^FILES=...'.
-FILES="kb-mcp.10s.sh kb-mcp-rebuild.sh kb-mcp-reindex-status.sh kb-mcp-uninstall.sh install.sh uninstall.sh update.sh VERSION"
+FILES="kb-mcp.10s.sh kb-mcp-backfill.sh kb-mcp-rebuild.sh kb-mcp-reindex-status.sh kb-mcp-uninstall.sh install.sh uninstall.sh update.sh VERSION"
 
 # The whole body lives in main() — issue #1252: this script copies the tag's
 # update.sh over itself mid-run, and bash then resumes reading the NEW file

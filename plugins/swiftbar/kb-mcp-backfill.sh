@@ -39,14 +39,20 @@ if [[ -f $PLIST ]]; then
   done
 fi
 
-if [[ ${KB_CONTEXTUAL_RETRIEVAL:-} != "on" ]]; then
-  echo "KB_CONTEXTUAL_RETRIEVAL is not 'on' in $PLIST —"
-  echo "contextual prefaces are disabled; there is nothing to backfill."
-  echo "(Set it in the plist, restart the service, then re-run.)"
-  echo
-  read -r -n 1 -p "press any key to close…" || true
-  exit 1
-fi
+# Same truthy set as the CLI's isContextualRetrievalEnabled
+# (src/config/contextual-preface.ts): trim + lowercase, then
+# on|true|1|yes — a plist written with =true must not read as disabled.
+case "$(printf '%s' "${KB_CONTEXTUAL_RETRIEVAL:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+  on|true|1|yes) ;;
+  *)
+    echo "KB_CONTEXTUAL_RETRIEVAL is not enabled in $PLIST —"
+    echo "contextual prefaces are disabled; there is nothing to backfill."
+    echo "(Set it to on/true/1/yes in the plist, restart the service, then re-run.)"
+    echo
+    read -r -n 1 -p "press any key to close…" || true
+    exit 1
+    ;;
+esac
 
 "$NODE" "$REPO/build/cli.js" reindex --with-context --force
 echo
