@@ -231,6 +231,77 @@ describe('executeAsk answer cache read-through (#656)', () => {
     }
   });
 
+  it('folds the configured LLM model and outbound-redaction state into the cache key (#1346)', async () => {
+    const prevModel = process.env.KB_LLM_MODEL;
+    const prevRedact = process.env.KB_ASK_REDACT_OUTBOUND;
+    try {
+      process.env.KB_LLM_MODEL = 'model-a';
+      process.env.KB_ASK_REDACT_OUTBOUND = 'off';
+      const cache = new AnswerCache({ enabled: true, indexPath: dir });
+      const call = jest.fn(async () => ({ content: 'answer', model: 'model-a', raw: {} }));
+      const source = path.join(dir, 'deploys.md');
+      const deps = () => makeDeps(cache, makeManager('The deploy switched models.', source), call);
+
+      await executeAsk(askArgs('What changed?'), deps(), Date.now());
+      expect(call).toHaveBeenCalledTimes(1);
+      // The resolved model is forwarded on the LLM call so the key and the
+      // request cannot drift apart.
+      const firstCall = (call.mock.calls as unknown as Array<[{ model?: string }]>)[0][0];
+      expect(firstCall.model).toBe('model-a');
+
+      // Switching KB_LLM_MODEL must not serve the previous model's answer.
+      process.env.KB_LLM_MODEL = 'model-b';
+      await executeAsk(askArgs('What changed?'), deps(), Date.now());
+      expect(call).toHaveBeenCalledTimes(2);
+
+      // Toggling outbound redaction changes what the model saw — same rule.
+      process.env.KB_ASK_REDACT_OUTBOUND = 'on';
+      await executeAsk(askArgs('What changed?'), deps(), Date.now());
+      expect(call).toHaveBeenCalledTimes(3);
+    } finally {
+      if (prevModel === undefined) delete process.env.KB_LLM_MODEL;
+      else process.env.KB_LLM_MODEL = prevModel;
+      if (prevRedact === undefined) delete process.env.KB_ASK_REDACT_OUTBOUND;
+      else process.env.KB_ASK_REDACT_OUTBOUND = prevRedact;
+    }
+  });
+
+  it('defaults the LLM endpoint to the OpenRouter API when KB_LLM_PROVIDER=openrouter (#1346)', async () => {
+    const managed = [
+      'KB_LLM_ENDPOINT', 'KB_LLM_PROVIDER', 'KB_OPENROUTER_API_KEY',
+      'OPENROUTER_API_KEY', 'KB_LLM_CONFIG_DIR', 'KB_LLM_FAKE',
+    ] as const;
+    const saved: Record<string, string | undefined> = {};
+    for (const k of managed) saved[k] = process.env[k];
+    try {
+      delete process.env.KB_LLM_ENDPOINT;
+      delete process.env.KB_LLM_FAKE;
+      process.env.KB_LLM_PROVIDER = 'openrouter';
+      process.env.KB_OPENROUTER_API_KEY = 'sk-or-test-key';
+      // No profiles on disk -> resolution falls through to the provider default.
+      process.env.KB_LLM_CONFIG_DIR = path.join(dir, 'llm-config');
+
+      const cache = new AnswerCache({ enabled: false, indexPath: dir });
+      const call = jest.fn(async () => ({ content: 'answer', model: 'deepseek/deepseek-v4.1-flash-1017', raw: {} }));
+      const source = path.join(dir, 'deploys.md');
+      const result = await executeAsk(
+        askArgs('What changed?'),
+        makeDeps(cache, makeManager('The deploy switched models.', source), call),
+        Date.now(),
+      );
+
+      const callArgs = (call.mock.calls as unknown as Array<[{ endpoint: string }]>)[0][0];
+      expect(callArgs.endpoint).toBe('https://openrouter.ai/api/v1/chat/completions');
+      expect(result.llm.endpoint).toBe('https://openrouter.ai/api/v1/chat/completions');
+      expect(result.llm.source).toBe('default');
+    } finally {
+      for (const k of managed) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+
   it('still passes the timeout on the streaming ask-generation call (#889)', async () => {
     const prev = process.env.KB_ASK_LLM_TIMEOUT_MS;
     process.env.KB_ASK_LLM_TIMEOUT_MS = '7000';

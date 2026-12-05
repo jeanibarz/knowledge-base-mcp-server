@@ -618,6 +618,167 @@ describe('llm-client', () => {
     expect(llmCallMetrics.snapshot()).toEqual({});
   });
 
+  it('does not leak env-resolved OpenRouter credentials to a non-OpenRouter endpoint (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    process.env.KB_LLM_PROVIDER = 'openrouter';
+    process.env.KB_OPENROUTER_API_KEY = 'sk-or-secret-key';
+    process.env.KB_LLM_APP_TITLE = 'knowledge-base-mcp';
+    process.env.KB_LLM_HTTP_REFERER = 'https://kb.example';
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    // The configured provider is OpenRouter but the resolved endpoint is the
+    // local fallback — the env-derived Bearer key and attribution headers must
+    // not cross to this host.
+    await callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+
+    const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers['X-Title']).toBeUndefined();
+    expect(headers['HTTP-Referer']).toBeUndefined();
+  });
+
+  it('still sends an explicitly supplied apiKey to non-OpenRouter endpoints (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await callChatCompletion({
+      endpoint: 'https://llm.internal.example/v1/chat/completions',
+      apiKey: 'explicit-caller-key',
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+
+    const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer explicit-caller-key');
+  });
+
+  it('only pins the OpenRouter provider route for the default model (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    process.env.KB_LLM_PROVIDER = 'openrouter';
+    process.env.KB_OPENROUTER_API_KEY = 'sk-or-test-key';
+    process.env.KB_LLM_MODEL = 'acme/some-other-model';
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'acme/some-other-model',
+      choices: [{ message: { content: 'hi' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await callChatCompletion({
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+
+    const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body.model).toBe('acme/some-other-model');
+    // The Cohere-only provider pin exists solely for the operator-guardrailed
+    // default model; any other model must be routed by OpenRouter normally.
+    expect(body.provider).toBeUndefined();
+    expect(body.reasoning).toEqual({ enabled: false });
+  });
+
+  it('keeps the call deadline armed across the response body read (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    // Headers arrive promptly but the body never completes — the per-call
+    // timeout must still fire instead of hanging forever.
+    const stalledBody = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: () => new Promise<string>(() => {}),
+    } as unknown as Response;
+    const fetchMock = jest.fn(async () => stalledBody);
+
+    await expect(callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      timeoutMs: 25,
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).rejects.toMatchObject({
+      name: 'LlmClientError',
+      transient: true,
+    });
+  });
+
+  it('rejects with LlmClientError (not a raw TypeError) when the JSON body parses to null (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response('null', {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    await expect(callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).rejects.toBeInstanceOf(LlmClientError);
+    await expect(callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).rejects.toMatchObject({
+      message: expect.stringContaining('choices[0].message.content'),
+    });
+  });
+
+  it('cancels the SSE reader once [DONE] arrives so keep-alive sockets are released (#1346)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const encoder = new TextEncoder();
+    const cancelSpy = jest.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        // Deliberately never closed — the server holds the socket open after
+        // the sentinel, so the client must cancel the reader to release it.
+      },
+      cancel: cancelSpy,
+    });
+    const fetchMock = jest.fn(async () => new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const tokens: string[] = [];
+    const result = await callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      stream: { onToken: (t) => { tokens.push(t); } },
+      retry: false,
+    }, fetchMock as unknown as typeof fetch);
+
+    expect(result.content).toBe('hi');
+    expect(tokens).toEqual(['hi']);
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
   it('warns when an OpenRouter key is configured while the provider resolves local', async () => {
     delete process.env.KB_LLM_FAKE;
     delete process.env.KB_LLM_PROVIDER;

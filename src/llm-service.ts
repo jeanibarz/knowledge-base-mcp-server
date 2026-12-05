@@ -8,6 +8,7 @@ import {
   listProfiles,
   readLease,
   removeProfile,
+  type LlmLease,
   type ManagedLlmProfile,
 } from './llm-profiles.js';
 
@@ -135,7 +136,14 @@ export async function reapManagedProfiles(options: ReapOptions = {}): Promise<Re
       skipped.push(`${profile.name}: keepalive=always`);
       continue;
     }
-    const lease = await readLease(profile.name);
+    // Issue #1346 — one corrupt lease JSON must not abort the whole sweep.
+    let lease: LlmLease | null;
+    try {
+      lease = await readLease(profile.name);
+    } catch (err) {
+      skipped.push(`${profile.name}: unreadable lease (${err instanceof Error ? err.message : String(err)})`);
+      continue;
+    }
     const lastUsed = lease?.last_used_at ? Date.parse(lease.last_used_at) : 0;
     const staleLease = !Number.isFinite(lastUsed) || now.getTime() - lastUsed > ttlMs;
     const installGone = !(await exists(profile.owner.bin_path)) || !(await exists(profile.owner.install_root));
@@ -144,8 +152,14 @@ export async function reapManagedProfiles(options: ReapOptions = {}): Promise<Re
       skipped.push(`${profile.name}: fresh`);
       continue;
     }
-    await stopManagedUnit(profile, runner).catch(() => {});
-    stopped.push(profile.name);
+    // Issue #1346 — a failed `systemctl stop` was silently swallowed and the
+    // profile reported as stopped; surface it as skipped instead.
+    try {
+      await stopManagedUnit(profile, runner);
+      stopped.push(profile.name);
+    } catch (err) {
+      skipped.push(`${profile.name}: stop failed (${err instanceof Error ? err.message : String(err)})`);
+    }
   }
   return { stopped, skipped };
 }
@@ -171,8 +185,16 @@ async function assertSystemctl(runner: CommandRunner, args: string[]): Promise<v
 }
 
 function systemdQuote(value: string): string {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  // Issue #1346 — a newline would inject a second directive line into the unit.
+  if (/[\r\n]/.test(value)) {
+    throw new Error(`systemd unit argument must not contain a newline: ${JSON.stringify(value)}`);
+  }
+  // systemd expands `%` specifiers and `$VAR`/`${VAR}` env refs even inside
+  // double quotes — the only literal escapes are `%%` and `$$` (note the
+  // `$$$$` replacement: `$$` in a replacement string inserts one literal `$`).
+  const escaped = value.replace(/%/g, '%%').replace(/\$/g, '$$$$');
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(escaped)) return escaped;
+  return `"${escaped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
 async function exists(p: string): Promise<boolean> {

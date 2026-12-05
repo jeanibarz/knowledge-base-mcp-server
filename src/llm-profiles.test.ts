@@ -1,5 +1,7 @@
-import { describe, expect, it } from '@jest/globals';
-import * as fsp from 'fs/promises';
+import { describe, expect, it, jest } from '@jest/globals';
+// Default import (not `* as fsp`) yields the mutable exports object so
+// jest.spyOn can intercept `rename` (#1346 concurrent-temp-path regression).
+import fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -51,6 +53,30 @@ describe('llm-profiles', () => {
 
       await removeProfile('qwen');
       expect(await readProfile('qwen')).toBeNull();
+    });
+  });
+
+  it('uses a unique temp path per concurrent write to the same target (#1346)', async () => {
+    await withTempLlmState(async () => {
+      const profile = await createExternalProfile('p', 'http://127.0.0.1:8080');
+      const tmpPaths: string[] = [];
+      const renameSpy = jest.spyOn(fsp, 'rename').mockImplementation(async (tmp) => {
+        tmpPaths.push(String(tmp));
+      });
+      try {
+        await Promise.all([
+          writeActiveProfile('alpha'),
+          writeActiveProfile('beta'),
+          writeProfile(profile),
+          writeProfile(profile),
+        ]);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      // A PID-only `.${pid}.tmp` name makes concurrent same-process writers
+      // share one temp file — each write must get its own.
+      expect(new Set(tmpPaths).size).toBe(tmpPaths.length);
+      expect(tmpPaths).toHaveLength(4);
     });
   });
 });

@@ -162,9 +162,13 @@ const OPENAI_PROTOCOL: WireProtocol = {
   },
 };
 
-function abortReason(signal: AbortSignal): Error {
+function abortReason(signal: AbortSignal): Error | DOMException {
   const reason: unknown = signal.reason;
-  return reason instanceof Error ? reason : new Error('embedding request aborted');
+  // Issue #1346 — surface the real abort reason. DOMException is not an Error
+  // subclass in Node, so it needs its own check; an absent reason still maps
+  // to a conventional AbortError rather than a generic Error.
+  if (reason instanceof Error || reason instanceof DOMException) return reason;
+  return new DOMException('This operation was aborted', 'AbortError');
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -228,7 +232,10 @@ class FetchEmbeddings {
       try {
         return await this.requestOnce(input, signal);
       } catch (err) {
-        if (signal?.aborted) throw err;
+        // Issue #1346 — when the signal aborted (including mid error-body read,
+        // where the abort is swallowed into a TransientError below), surface
+        // the abort reason rather than the internal unexported TransientError.
+        if (signal?.aborted) throw abortReason(signal);
         const transient = err instanceof TransientError;
         if (!transient || attempt >= this.maxRetries) {
           throw transient ? err.kbError : err;
@@ -286,7 +293,8 @@ class FetchEmbeddings {
     try {
       json = await response.json();
     } catch (err) {
-      if (signal?.aborted) throw err;
+      // Same #1346 rule — an aborted caller sees the abort reason.
+      if (signal?.aborted) throw abortReason(signal);
       throw malformed(this.protocol.label, 'body is not valid JSON');
     }
     return this.protocol.parse(json, input.length);

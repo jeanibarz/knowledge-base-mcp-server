@@ -1,5 +1,9 @@
 import { callFakeChatCompletion, isFakeLlmEnabled } from './llm-fake-stub.js';
-import { resolveLlmProvider } from './config/llm-provider.js';
+import {
+  isOpenRouterEndpoint,
+  OPENROUTER_DEFAULT_MODEL,
+  resolveLlmProvider,
+} from './config/llm-provider.js';
 import { llmCallMetrics } from './metrics-recording.js';
 import { normalizeLlmProvider, type LlmCallOperation } from './llm-taxonomy.js';
 import { providerBreakerRegistry } from './provider-breaker.js';
@@ -115,7 +119,11 @@ export async function callChatCompletion(
     // explicitly, so every call site (contextual prefaces, the gate judge, the
     // probe) picks up the OpenRouter provider switch centrally.
     const provider = providerResolution;
-    const apiKey = options.apiKey ?? provider.apiKey;
+    // Issue #1346 — the env-resolved OpenRouter key must never leak to a
+    // non-OpenRouter host (e.g. the local fallback endpoint). An explicitly
+    // passed `options.apiKey` is caller intent and is always sent.
+    const openrouterTarget = isOpenRouterEndpoint(endpoint);
+    const apiKey = options.apiKey ?? (openrouterTarget ? provider.apiKey : undefined);
     const remote = apiKey !== undefined;
     const payload: Record<string, unknown> = {
       model: requestedModel,
@@ -128,18 +136,25 @@ export async function callChatCompletion(
     if (!remote) {
       payload.chat_template_kwargs = { enable_thinking: false };
     }
-    // The operator's OpenRouter guardrail only allows the default model served
-    // by Cohere, so pin the provider (no fallback to a blocked one). Hidden
-    // reasoning tokens count against max_tokens and can leave `content` null,
-    // so reasoning is switched off.
     if (provider.provider === 'openrouter') {
-      payload.provider = { only: ['cohere'], allow_fallbacks: false };
+      // Issue #1346 — the operator's OpenRouter guardrail only allows the
+      // DEFAULT model served by Cohere, so the provider pin (no fallback to a
+      // blocked provider) applies to that model alone; other configured models
+      // route normally. Hidden reasoning tokens count against max_tokens and
+      // can leave `content` null, so reasoning stays off for every model.
+      if (requestedModel === OPENROUTER_DEFAULT_MODEL) {
+        payload.provider = { only: ['cohere'], allow_fallbacks: false };
+      }
       payload.reasoning = { enabled: false };
     }
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey !== undefined) {
       headers.Authorization = `Bearer ${apiKey}`;
+    }
+    // OpenRouter attribution headers are only meaningful to (and only safe for)
+    // the OpenRouter host — they ride along with the env-resolved credential.
+    if (openrouterTarget && apiKey !== undefined) {
       headers['X-Title'] = options.appTitle ?? provider.appTitle;
       const referer = options.httpReferer ?? provider.httpReferer;
       if (referer !== undefined) headers['HTTP-Referer'] = referer;
@@ -261,12 +276,10 @@ async function callChatCompletionOnce(
     const msg = err instanceof Error ? err.message : String(err);
     throw new LlmClientError(`local LLM request failed: ${msg}`, { transient: true });
   }
-  if (stream === undefined) clearTimeout(timeout);
-  else resetStreamingIdleTimeout();
-
   if (stream !== undefined) {
+    resetStreamingIdleTimeout();
     try {
-      return await readStreamingChatCompletion(response, stream, onStreamTokenEmitted, resetStreamingIdleTimeout);
+      return await readStreamingChatCompletion(response, stream, onStreamTokenEmitted, resetStreamingIdleTimeout, controller.signal);
     } catch (err) {
       if (err instanceof LlmClientError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -276,32 +289,39 @@ async function callChatCompletionOnce(
     }
   }
 
-  const body = await readResponseBody(response);
+  // Issue #1346 — the deadline stays armed across the body read: clearing it
+  // when headers arrive left `readResponseBody` unbounded, so a server that
+  // stalls mid-body hung the call forever. `controller.signal` is threaded
+  // into the read so an abort there also classifies as a transient timeout
+  // instead of a non-JSON response.
+  try {
+    const body = await readResponseBody(response, controller.signal);
 
-  if (!response.ok) {
-    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
-    const message = body.ok
-      ? extractErrorMessage(body.data)
-      : body.text ?? body.errorMessage;
-    throw new LlmClientError(
-      `local LLM returned HTTP ${response.status}: ${message}`,
-      { status: response.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) },
-    );
-  }
+    if (!response.ok) {
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+      const message = body.ok
+        ? extractErrorMessage(body.data)
+        : body.text ?? body.errorMessage;
+      throw new LlmClientError(
+        `local LLM returned HTTP ${response.status}: ${message}`,
+        { status: response.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) },
+      );
+    }
 
-  if (!body.ok) {
-    throw new LlmClientError(`local LLM returned non-JSON response: ${body.errorMessage}`, { transient: false });
-  }
+    if (!body.ok) {
+      throw new LlmClientError(`local LLM returned non-JSON response: ${body.errorMessage}`, { transient: false });
+    }
 
-  const data = body.data;
-  const content = extractAssistantContent(data);
-  if (content === null || content.trim() === '') {
-    throw new LlmClientError('local LLM response did not contain choices[0].message.content', { transient: false });
+    const data = body.data;
+    const content = extractAssistantContent(data);
+    if (content === null || content.trim() === '') {
+      throw new LlmClientError('local LLM response did not contain choices[0].message.content', { transient: false });
+    }
+    const model = isRecord(data) && typeof data.model === 'string' ? data.model : null;
+    return { content: content.trim(), model, raw: data };
+  } finally {
+    clearTimeout(timeout);
   }
-  const model = typeof (data as { model?: unknown }).model === 'string'
-    ? (data as { model: string }).model
-    : null;
-  return { content: content.trim(), model, raw: data };
 }
 
 async function readStreamingChatCompletion(
@@ -309,9 +329,10 @@ async function readStreamingChatCompletion(
   stream: ChatCompletionStreamOptions,
   onStreamTokenEmitted: () => void,
   onChunk: () => void,
+  signal?: AbortSignal,
 ): Promise<ChatCompletionResult> {
   if (!response.ok) {
-    const body = await readResponseBody(response);
+    const body = await readResponseBody(response, signal);
     const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
     const message = body.ok
       ? extractErrorMessage(body.data)
@@ -365,6 +386,13 @@ async function readStreamingChatCompletion(
     }
     throw err;
   } finally {
+    // Issue #1346 — exiting on `data: [DONE]` without cancelling left the
+    // keep-alive socket open; release it explicitly.
+    try {
+      await reader.cancel();
+    } catch {
+      // Best effort — an already-errored/cancelled stream rejects here.
+    }
     reader.releaseLock();
   }
 
@@ -393,8 +421,8 @@ async function handleStreamingBlock(
   if (data.trim() === '[DONE]') return true;
   const parsedEvent = parseStreamingEvent(data);
   state.rawEvents.push(parsedEvent);
-  const eventModel = typeof (parsedEvent as { model?: unknown }).model === 'string'
-    ? (parsedEvent as { model: string }).model
+  const eventModel = isRecord(parsedEvent) && typeof parsedEvent.model === 'string'
+    ? parsedEvent.model
     : null;
   if (eventModel !== null) state.model = eventModel;
   const delta = extractStreamingDelta(parsedEvent);
@@ -465,7 +493,9 @@ function sseData(block: string): string | null {
 function parseStreamingEvent(data: string): unknown {
   try {
     const parsed = JSON.parse(data) as unknown;
-    const err = (parsed as { error?: unknown }).error;
+    // Issue #1346 — parsed JSON may be null/array/primitive; only objects can
+    // carry an `error` field.
+    const err = isRecord(parsed) ? parsed.error : undefined;
     if (err !== undefined) {
       throw new LlmClientError(`local LLM streaming response returned error: ${extractErrorMessage(parsed)}`, {
         transient: false,
@@ -480,27 +510,34 @@ function parseStreamingEvent(data: string): unknown {
 }
 
 function extractStreamingDelta(data: unknown): string | null {
-  const choices = (data as { choices?: unknown }).choices;
+  // Issue #1346 — parsed events may be null/arrays/primitives.
+  if (!isRecord(data)) return null;
+  const choices = data.choices;
   if (!Array.isArray(choices) || choices.length === 0) return null;
-  const first = choices[0] as {
-    delta?: { content?: unknown };
-    message?: { content?: unknown };
-    text?: unknown;
-  };
-  if (typeof first.delta?.content === 'string') return first.delta.content;
-  if (typeof first.message?.content === 'string') return first.message.content;
+  const first = choices[0];
+  if (!isRecord(first)) return null;
+  const delta = first.delta;
+  const message = first.message;
+  if (isRecord(delta) && typeof delta.content === 'string') return delta.content;
+  if (isRecord(message) && typeof message.content === 'string') return message.content;
   if (typeof first.text === 'string') return first.text;
   return null;
 }
 
-async function readResponseBody(response: Response): Promise<
+async function readResponseBody(response: Response, signal?: AbortSignal): Promise<
   | { ok: true; data: unknown }
   | { ok: false; text?: string; errorMessage: string }
 > {
   let raw: string;
   try {
-    raw = await response.text();
+    raw = await raceWithAbort(response.text(), signal);
   } catch (err) {
+    // Issue #1346 — a mid-read abort is a transient timeout/socket drop, not a
+    // malformed response; misclassifying it as "non-JSON" skipped retries and
+    // produced a misleading error.
+    if (signal?.aborted) {
+      throw new LlmClientError('local LLM request timed out while reading the response body', { transient: true });
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, errorMessage: msg };
   }
@@ -510,6 +547,27 @@ async function readResponseBody(response: Response): Promise<
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, text: raw, errorMessage: msg };
   }
+}
+
+/**
+ * Race a promise against an AbortSignal so the awaited work is bounded even
+ * when the underlying operation (e.g. `response.text()` on a mocked or
+ * stalled body) does not observe the signal itself.
+ */
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  // `signal.reason` is `any`-typed; callers abort with DOMException/Error.
+  const reason = (): Error => signal.reason as Error;
+  if (signal.aborted) return Promise.reject(reason());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(reason());
+    const cleanup = (): void => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { cleanup(); resolve(value); },
+      (err: unknown) => { cleanup(); reject(err instanceof Error ? err : new Error(String(err))); },
+    );
+  });
 }
 
 function resolveRetryPolicy(options: ChatCompletionOptions['retry']): ResolvedRetryPolicy | null {
@@ -645,10 +703,15 @@ export async function probeLlmEndpoint(
 }
 
 function extractAssistantContent(data: unknown): string | null {
-  const choices = (data as { choices?: unknown }).choices;
+  // Issue #1346 — a `null`/primitive body must surface as "no content", not a
+  // raw TypeError that bypasses retry classification and the circuit breaker.
+  if (!isRecord(data)) return null;
+  const choices = data.choices;
   if (!Array.isArray(choices) || choices.length === 0) return null;
-  const first = choices[0] as { message?: { content?: unknown } };
-  return typeof first.message?.content === 'string' ? first.message.content : null;
+  const first = choices[0];
+  if (!isRecord(first)) return null;
+  const message = first.message;
+  return isRecord(message) && typeof message.content === 'string' ? message.content : null;
 }
 
 function performanceNow(): number {
@@ -699,11 +762,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function extractErrorMessage(data: unknown): string {
-  const err = (data as { error?: unknown }).error;
+  // Issue #1346 — guard non-object JSON (`null`, arrays, primitives).
+  if (!isRecord(data)) return JSON.stringify(data);
+  const err = data.error;
   if (typeof err === 'string') return err;
-  if (err && typeof err === 'object') {
-    const msg = (err as { message?: unknown }).message;
-    if (typeof msg === 'string') return msg;
-  }
+  if (isRecord(err) && typeof err.message === 'string') return err.message;
   return JSON.stringify(data);
 }

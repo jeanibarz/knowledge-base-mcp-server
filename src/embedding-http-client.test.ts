@@ -285,6 +285,37 @@ describe.each(providers)('$name fetch embeddings (shared behaviour)', (p) => {
     expect(Date.now() - start).toBeLessThan(200);
     expect(calls).toHaveLength(1);
   });
+
+  it('surfaces the abort reason — not an internal TransientError — when aborted during a 5xx error body read (#1346)', async () => {
+    const ac = new AbortController();
+    const { fetchImpl } = makeFetch([
+      () => ({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+        // The error body read completes a tick after the abort lands, mimicking
+        // a socket drop mid-read.
+        text: () => new Promise<string>((resolve) => setTimeout(() => resolve('boom'), 30)),
+        json: () => Promise.reject(new Error('unused')),
+        clone() { return this; },
+      }) as unknown as Response,
+    ]);
+    const pending = p
+      .make(opts(fetchImpl, { signal: ac.signal, maxRetries: 3 }))
+      .embedDocuments(['a'])
+      .then(
+        () => 'unexpected success',
+        (e: unknown) => e,
+      );
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort(new Error('caller aborted the embed'));
+
+    const err = (await pending) as Error;
+    expect(err).toBeInstanceOf(Error);
+    // The internal TransientError wrapper must never escape to callers; the
+    // delivered error is the abort reason.
+    expect(err.message).toBe('caller aborted the embed');
+  });
 });
 
 describe.each(providers)('$name fetch embeddings per-call signal (#1264)', (p) => {

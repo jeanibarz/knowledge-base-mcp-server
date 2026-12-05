@@ -28,6 +28,22 @@ export type LlmProviderKind = 'local' | 'openrouter';
 export const OPENROUTER_DEFAULT_CHAT_URL =
   'https://openrouter.ai/api/v1/chat/completions';
 export const OPENROUTER_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+
+/**
+ * Issue #1346 — true when `endpoint` targets the OpenRouter API over HTTPS.
+ * Used to scope env-resolved OpenRouter credentials/attribution headers so a
+ * Bearer key can never leak to a local fallback or arbitrary third-party URL.
+ */
+export function isOpenRouterEndpoint(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
 export const KB_LLM_APP_TITLE_DEFAULT = 'knowledge-base-mcp';
 
 export interface LlmProviderResolution {

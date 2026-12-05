@@ -55,6 +55,18 @@ export interface AnswerCacheKeyInput {
   llmProfile: string;
   /** Resolved LLM endpoint. */
   llmEndpoint: string;
+  /**
+   * Issue #1346 — the model actually requested from the LLM. Two deployments
+   * sharing endpoint+profile but different `KB_LLM_MODEL` must not share
+   * answers.
+   */
+  llmModel: string;
+  /**
+   * Issue #1346 — whether outbound secret redaction was active for the call;
+   * a cached answer produced from an unredacted prompt must not be served
+   * (and reported as `redaction.enabled === false`) once redaction is on.
+   */
+  redactionEnabled: boolean;
   /** Generation temperature passed to the LLM. */
   temperature: number;
   /** System prompt content sent to the LLM. */
@@ -120,9 +132,10 @@ export function fingerprintPackedSnippets(
 /**
  * Compute the deterministic cache key. The key is a sha256 over a canonical
  * JSON encoding of every input that can change the answer: normalized query,
- * retrieved-context fingerprint, embedding model, LLM profile + endpoint,
- * temperature, system prompt, and task context. Conservative by design — when
- * in doubt the key changes and the cache simply misses.
+ * retrieved-context fingerprint, embedding model, LLM profile + endpoint +
+ * model, outbound-redaction state, temperature, system prompt, and task
+ * context. Conservative by design — when in doubt the key changes and the
+ * cache simply misses.
  */
 export function computeAnswerCacheKey(input: AnswerCacheKeyInput): string {
   const canonical = JSON.stringify({
@@ -131,6 +144,8 @@ export function computeAnswerCacheKey(input: AnswerCacheKeyInput): string {
     embedding_model: input.embeddingModel,
     llm_profile: input.llmProfile,
     llm_endpoint: input.llmEndpoint,
+    llm_model: input.llmModel,
+    redaction_enabled: input.redactionEnabled,
     temperature: input.temperature,
     system_prompt: input.systemPrompt,
     task_context: input.taskContext?.trim() ?? null,

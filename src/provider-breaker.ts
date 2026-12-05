@@ -100,7 +100,11 @@ export class ProviderBreakerRegistry {
       return result;
     } catch (err) {
       if (options.shouldRecordFailure?.(err) === false) {
-        this.recordSuccess(permit.key);
+        // Issue #1346 — a failure the caller does not attribute to the
+        // provider is neither success nor failure: it must not close a
+        // half-open circuit (no healthy response was observed) nor count as
+        // a provider failure. It only frees the in-flight probe slot.
+        this.releaseProbe(permit.key);
       } else {
         this.recordFailure(permit.key);
       }
@@ -162,12 +166,31 @@ export class ProviderBreakerRegistry {
     record.halfOpenProbeInFlight = false;
   }
 
+  /**
+   * Issue #1346 — an outcome the caller explicitly declined to attribute to
+   * the provider (e.g. a local policy boundary or an auth rejection). The
+   * in-flight probe slot is released so the next call may probe again, but
+   * the circuit state is untouched: only a real provider response may close
+   * a half-open circuit.
+   */
+  private releaseProbe(key: string): void {
+    if (!this.enabled) return;
+    const record = this.recordFor(key);
+    record.halfOpenProbeInFlight = false;
+  }
+
   private recordFailure(key: string): void {
     if (!this.enabled) return;
     const record = this.recordFor(key);
     record.halfOpenProbeInFlight = false;
     record.consecutiveFailures += 1;
-    if (record.state === 'half-open' || record.consecutiveFailures >= this.failureThreshold) {
+    // Issue #1346 — only the transition INTO open counts `opened_total` and
+    // stamps `opened_at_ms`; a concurrent failure that arrives after the
+    // circuit already opened must not double-count or reset the cooldown.
+    if (
+      record.state !== 'open'
+      && (record.state === 'half-open' || record.consecutiveFailures >= this.failureThreshold)
+    ) {
       record.state = 'open';
       record.openedAtMs = this.now();
       record.openedTotal += 1;

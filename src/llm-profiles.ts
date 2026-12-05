@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -203,7 +204,7 @@ export async function writeActiveProfile(name: string): Promise<void> {
   assertProfileName(name);
   await fsp.mkdir(llmConfigDir(), { recursive: true });
   const target = activeProfilePath();
-  const tmp = `${target}.${process.pid}.tmp`;
+  const tmp = uniqueTmpPath(target);
   await fsp.writeFile(tmp, `${name}\n`, 'utf-8');
   await fsp.rename(tmp, target);
 }
@@ -292,7 +293,17 @@ function defaultOwner(): ManagedLlmProfile['owner'] {
 }
 
 async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  const tmp = `${filePath}.${process.pid}.tmp`;
+  const tmp = uniqueTmpPath(filePath);
   await fsp.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
   await fsp.rename(tmp, filePath);
+}
+
+/**
+ * Issue #1346 — a PID-only `.${pid}.tmp` name collides when concurrent
+ * same-process calls (e.g. parallel `ask_knowledge` lease writes) target the
+ * same file: one writer's rename removes the other's temp out from under it.
+ * The random suffix gives every writer a private temp file.
+ */
+function uniqueTmpPath(targetPath: string): string {
+  return `${targetPath}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
 }
