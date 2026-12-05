@@ -44,6 +44,8 @@ function baseKeyInput(): AnswerCacheKeyInput {
     embeddingModel: 'ollama__nomic-embed-text-latest',
     llmProfile: 'env',
     llmEndpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+    llmModel: 'local-model',
+    redactionEnabled: false,
     temperature: 0.2,
     systemPrompt: 'system',
     context: [
@@ -69,6 +71,10 @@ describe('answer cache key (#656)', () => {
     ['embedding model', { embeddingModel: 'other-model' }],
     ['llm profile', { llmProfile: 'other' }],
     ['llm endpoint', { llmEndpoint: 'http://127.0.0.1:9000/v1/chat/completions' }],
+    // #1346 — switching the configured model or toggling outbound redaction
+    // changes what the LLM saw, so a cached answer must not carry over.
+    ['llm model', { llmModel: 'acme/other-model' }],
+    ['outbound redaction state', { redactionEnabled: true }],
     ['temperature', { temperature: 0.7 }],
     ['system prompt', { systemPrompt: 'different' }],
     ['task context', { taskContext: 'now with task context' }],

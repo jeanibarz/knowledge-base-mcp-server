@@ -2,7 +2,7 @@ import type { FaissIndexManager, NeighborContextOptions, SimilaritySearchTiming 
 import type { SearchResultDocument } from './FaissIndexManager.js';
 import { parseRecencyFilterRange, type SimilaritySearchFilters } from './search-filters.js';
 import type { resolveActiveModel } from './model-resolution.js';
-import { resolveLlmProvider } from './config/llm-provider.js';
+import { OPENROUTER_DEFAULT_CHAT_URL, resolveLlmProvider } from './config/llm-provider.js';
 import {
   FRONTMATTER_EXTRAS_WIRE_VISIBLE,
   resolveHybridRrfWeights,
@@ -783,11 +783,18 @@ export async function answerWithEvidence(
   // trades freshness for speed.
   const answerCache = deps.answerCache ?? defaultAnswerCache;
   const llmMetrics = deps.llmMetrics ?? llmCallMetrics;
+  // Issue #1346 — the model and the outbound-redaction flag both change what
+  // the LLM sees, so they fold into the cache key. Resolve them before the
+  // key is computed (redaction was previously resolved inside the miss path).
+  const llmRequestedModel = resolveLlmProvider().model ?? 'local-model';
+  const redactionEnabled = resolveOutboundRedactionEnabled();
   const answerCacheKey = computeAnswerCacheKey({
     query: args.question,
     embeddingModel: activeModelId,
     llmProfile: target.profile.name,
     llmEndpoint: target.profile.endpoint,
+    llmModel: llmRequestedModel,
+    redactionEnabled,
     temperature: ASK_TEMPERATURE,
     systemPrompt: ASK_SYSTEM_PROMPT,
     taskContext: args.taskContext,
@@ -820,8 +827,8 @@ export async function answerWithEvidence(
     // it crosses the trust boundary to the LLM endpoint. The flag defaults ON for
     // remote providers and leaves the local path untouched unless explicitly
     // requested (see resolveOutboundRedactionEnabled). Only a count is recorded —
-    // never the secret text.
-    const redactionEnabled = resolveOutboundRedactionEnabled();
+    // never the secret text. `redactionEnabled` is resolved above the cache-key
+    // computation so the flag folds into the key (#1346).
     const outbound = redactOutboundMessages(
       buildAskMessages(args.question, packedContext.included, args.taskContext),
       redactionEnabled,
@@ -851,6 +858,9 @@ export async function answerWithEvidence(
         return deps.callChatCompletion({
           endpoint: target.profile.endpoint,
           operation: 'ask',
+          // Issue #1346 — the requested model is forwarded explicitly so the
+          // answer-cache key and the actual request cannot drift apart.
+          model: llmRequestedModel,
           messages: outbound.messages,
           temperature: ASK_TEMPERATURE,
           // #889 — bound the non-streaming ask-generation call. On the streaming
@@ -1062,6 +1072,15 @@ async function resolveLlmTarget(args: Pick<AskExecutionArgs, 'endpoint' | 'llmPr
   }
   const configured = await resolveProfile(args.llmProfile);
   if (configured) return { profile: configured, source: 'profile' };
+  // Issue #1346 — an OpenRouter provider without any configured endpoint must
+  // default to the hosted API, not the local-research-agent URL (which the
+  // env-resolved Bearer key would otherwise be sent to).
+  if (resolveLlmProvider().provider === 'openrouter') {
+    return {
+      profile: await createExternalProfile('openrouter', OPENROUTER_DEFAULT_CHAT_URL),
+      source: 'default',
+    };
+  }
   return {
     profile: await createExternalProfile(
       'local-research-agent',

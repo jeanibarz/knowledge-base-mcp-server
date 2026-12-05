@@ -190,6 +190,81 @@ describe('ProviderBreakerRegistry', () => {
     })]);
   });
 
+  it('keeps the circuit half-open when the probe fails with a non-provider error (#1346)', async () => {
+    let now = 1_000;
+    const breaker = new ProviderBreakerRegistry({
+      failureThreshold: 1,
+      cooldownMs: 500,
+      now: () => now,
+    });
+    const key = 'llm:local:http://127.0.0.1:8080/v1/chat/completions:qwen';
+
+    await expect(breaker.run(key, async () => {
+      throw new Error('provider down');
+    })).rejects.toThrow('provider down');
+    now += 500;
+
+    // The half-open probe throws a failure the caller does NOT attribute to the
+    // provider (e.g. a local policy-guard or auth rejection). It must not be
+    // counted as a healthy response — the circuit stays half-open so a real
+    // provider outcome still decides the transition.
+    await expect(breaker.run(key, async () => {
+      throw new Error('caller-side abort');
+    }, { shouldRecordFailure: () => false })).rejects.toThrow('caller-side abort');
+    expect(breaker.snapshot()).toEqual([expect.objectContaining({
+      key,
+      state: 'half-open',
+      consecutive_failures: 1,
+    })]);
+
+    // A subsequent probe is still admitted (the previous one released its slot)
+    // and a genuine success closes the circuit.
+    await expect(breaker.run(key, async () => 'ok')).resolves.toBe('ok');
+    expect(breaker.snapshot()).toEqual([expect.objectContaining({
+      key,
+      state: 'closed',
+      consecutive_failures: 0,
+    })]);
+  });
+
+  it('records a single open transition when concurrent in-flight failures trip the threshold (#1346)', async () => {
+    let now = 1_000;
+    const breaker = new ProviderBreakerRegistry({
+      failureThreshold: 2,
+      cooldownMs: 500,
+      now: () => now,
+    });
+    const key = 'embedding:ollama:http://localhost:11434:nomic';
+
+    // Three actions admitted while closed, failed in order with a clock bump
+    // before the third so a stale re-open would be visible in opened_at_ms.
+    const releases: Array<() => void> = [];
+    const hold = (msg: string) => () => new Promise<never>((_resolve, reject) => {
+      releases.push(() => reject(new Error(msg)));
+    });
+    const first = breaker.run(key, hold('down once'));
+    const second = breaker.run(key, hold('down twice'));
+    const third = breaker.run(key, hold('down thrice'));
+
+    releases[0]();
+    await expect(first).rejects.toThrow('down once');
+    releases[1]();
+    await expect(second).rejects.toThrow('down twice');
+    now += 100;
+    releases[2]();
+    await expect(third).rejects.toThrow('down thrice');
+
+    // The second failure opened the circuit at t=1000; the third arrived while
+    // already open and must not bump opened_total or overwrite opened_at_ms.
+    expect(breaker.snapshot()).toEqual([expect.objectContaining({
+      key,
+      state: 'open',
+      consecutive_failures: 3,
+      opened_total: 1,
+      opened_at_ms: 1_000,
+    })]);
+  });
+
   it('bypasses all state tracking when disabled', async () => {
     const breaker = new ProviderBreakerRegistry({
       enabled: false,

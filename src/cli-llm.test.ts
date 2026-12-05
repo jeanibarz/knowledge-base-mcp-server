@@ -45,6 +45,16 @@ describe('kb llm probe', () => {
     });
   });
 
+  it('defaults the probe endpoint to the OpenRouter API when KB_LLM_PROVIDER=openrouter (#1346)', async () => {
+    delete process.env.KB_LLM_ENDPOINT;
+    process.env.KB_LLM_PROVIDER = 'openrouter';
+    process.env.KB_OPENROUTER_API_KEY = 'sk-or-test-key';
+    // The fake stub short-circuits the actual call; this test only asserts the
+    // endpoint the probe resolved.
+    await expect(runLlm(['probe'])).resolves.toBe(0);
+    expect(JSON.parse(stdout).endpoint).toBe('https://openrouter.ai/api/v1/chat/completions');
+  });
+
   it('returns exit 1 and explains a resolved provider/model mismatch', async () => {
     await expect(runLlm([
       'probe',
