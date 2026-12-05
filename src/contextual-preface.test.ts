@@ -498,6 +498,40 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
     expect(parsed.chunks[0].next_retry_after).toEqual(expect.any(String));
   });
 
+  it('classifies HTTP 429 as llm_throttled with a minutes-scale retry window', async () => {
+    FETCH_MOCK.mockImplementation(async () =>
+      new Response(JSON.stringify({ error: { message: 'Too many requests' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
+    const source = path.join(tempDir, 'note.md');
+
+    const before = Date.now();
+    const result = await resolveContextualPrefaces({
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'h',
+      documentBody: 'b',
+      chunks: ['c'],
+    });
+
+    expect(result).toEqual([null]);
+
+    const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+    expect(parsed.chunks[0]).toMatchObject({
+      preface: null,
+      error_code: 'llm_throttled',
+    });
+    const retryAt = Date.parse(parsed.chunks[0].next_retry_after);
+    const elapsed = retryAt - before;
+    // Throttled retries in minutes (~15min), not the llm_unreachable 24h or
+    // the llm_malformed 1h window.
+    expect(elapsed).toBeGreaterThanOrEqual(10 * 60 * 1_000);
+    expect(elapsed).toBeLessThanOrEqual(20 * 60 * 1_000);
+  });
+
   it('respects next_retry_after on subsequent calls (no LLM during backoff)', async () => {
     FETCH_MOCK.mockImplementation(async () => {
       throw new Error('network unreachable');

@@ -1890,7 +1890,7 @@ describe('FaissIndexManager permission handling', () => {
     });
   });
 
-  it('records enumeration failures in update summaries without writing a freshness manifest', async () => {
+  it('records enumeration failures while still writing freshness state, and does not rebuild on the next refresh (#1345)', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-faiss-enum-summary-'));
     const kbDir = path.join(tempDir, 'kb');
     const defaultKb = path.join(kbDir, 'default');
@@ -1957,9 +1957,29 @@ describe('FaissIndexManager permission handling', () => {
           code: 'EACCES',
         })],
       });
+      // Issue #1345 — the committed index generation needs its freshness
+      // record even when part of the corpus could not be enumerated;
+      // `complete: false` records that the scan was partial. Without it the
+      // next refresh misreads "no manifest" as "filter changed" and
+      // re-embeds the whole corpus on every cycle.
+      const manifest = JSON.parse(
+        await fsp.readFile(freshnessManifestPath(modelDirIn(process.env.FAISS_INDEX_PATH!)), 'utf-8'),
+      ) as { complete?: boolean };
+      expect(manifest.complete).toBe(false);
+
+      // The next refresh sees a verified manifest: the still-failing
+      // directory is retried through the normal sidecar diff, NOT via a
+      // purge of every sidecar plus a full re-embed.
+      fromTextsMock.mockClear();
+      await manager.updateIndex('default');
+      expect(manager.getLastIndexUpdateSummary()).toMatchObject({
+        status: 'partial',
+        failure_count: 1,
+      });
+      expect(fromTextsMock).not.toHaveBeenCalled();
       await expect(
-        fsp.stat(freshnessManifestPath(modelDirIn(process.env.FAISS_INDEX_PATH!))),
-      ).rejects.toMatchObject({ code: 'ENOENT' });
+        fsp.stat(path.join(defaultKb, '.index', 'doc.md')),
+      ).resolves.toBeDefined();
     } finally {
       jest.dontMock('./kb-fs.js');
       jest.resetModules();
@@ -2993,6 +3013,112 @@ describe('FaissIndexManager permission handling', () => {
       /read-only load will not create/,
     );
     await expect(fsp.stat(modelDirIn(faissDir))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reloads the persisted index after a mid-batch embed failure instead of serving a partial adapter (#1345)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-faiss-rollback-'));
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    const docA = path.join(defaultKb, 'a.md');
+    const docB = path.join(defaultKb, 'b.md');
+    const docC = path.join(defaultKb, 'c.md');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    await fsp.writeFile(docA, '# Alpha\n\nFirst document.');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    process.env.INDEXING_BATCH_SIZE = '1';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex('default');
+
+    // Reintroduce two files; with INDEXING_BATCH_SIZE=1 they are embedded in
+    // two batches. Failing the second embed leaves the in-memory adapter
+    // holding batch 1 (b.md) while index.v0 on disk was never updated.
+    await fsp.writeFile(docB, '# Bravo\n\nSecond document.');
+    await fsp.writeFile(docC, '# Charlie\n\nThird document.');
+    embedDocumentsMock
+      .mockImplementationOnce(async (texts: string[]) => texts.map(mockVectorForText))
+      .mockImplementationOnce(async () => {
+        throw new Error('embed batch exploded');
+      });
+    loadMock.mockClear();
+
+    await expect(manager.updateIndex('default')).rejects.toThrow('embed batch exploded');
+
+    expect(manager.getLastIndexUpdateSummary()).toMatchObject({
+      status: 'failed',
+      index_mutated: true,
+      saved: false,
+    });
+    // The live adapter must be the persisted generation again, not the
+    // partially mutated one. MockFaissStore.load() yields an empty docstore,
+    // so the rollback is observable as both a load call and an empty store.
+    expect(loadMock).toHaveBeenCalled();
+    const store = loadedFaissStore(manager) as {
+      docstore: { _docs: Map<string, unknown> };
+    };
+    expect(store.docstore._docs.size).toBe(0);
+  });
+
+  it('keeps pending-manifest.json when the post-swap save-complete marker write fails (#1345)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-faiss-pending-'));
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    const docPath = path.join(defaultKb, 'doc.md');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    await fsp.writeFile(docPath, '# Title\n\nSome content for embeddings.');
+    const faissDir = path.join(tempDir, '.faiss');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    jest.doMock('./pending-sidecar-commit.js', () => {
+      const actual = jest.requireActual<typeof import('./pending-sidecar-commit.js')>(
+        './pending-sidecar-commit.js',
+      );
+      return {
+        ...actual,
+        writePendingSidecarCommitManifest: jest.fn(
+          async (opts: Parameters<typeof actual.writePendingSidecarCommitManifest>[0]) => {
+            if (opts.phase === 'save-complete') {
+              throw new Error('save-complete marker write failed');
+            }
+            return actual.writePendingSidecarCommitManifest(opts);
+          },
+        ),
+      };
+    });
+    try {
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const manager = new FaissIndexManager();
+      await manager.initialize();
+
+      // The index symlink has already swapped to the new version when the
+      // save-complete marker write throws, so recovery MUST still see the
+      // save-started manifest — clearing it would leave a live index with
+      // unrecorded sidecar state (#1345).
+      await expect(manager.updateIndex()).rejects.toThrow('save-complete marker write failed');
+      const pending = JSON.parse(
+        await fsp.readFile(pendingManifestPathIn(faissDir), 'utf-8'),
+      ) as { phase?: string };
+      expect(pending.phase).toBe('save-started');
+      expect(manager.getLastIndexUpdateSummary()).toMatchObject({
+        status: 'failed',
+        saved: false,
+      });
+    } finally {
+      jest.dontMock('./pending-sidecar-commit.js');
+      jest.resetModules();
+    }
   });
 
   it('initialize() (default) writes model_name.txt atomically', async () => {

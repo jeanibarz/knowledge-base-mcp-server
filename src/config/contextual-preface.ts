@@ -34,9 +34,10 @@ export function resolveContextualMaxTokens(): number {
 // Preface LLM calls are issued with bounded concurrency per source file
 // (RFC 017). Each chunk is an independent (document, chunk) call, so they
 // parallelize cleanly; the dominant cost is network round-trips to the LLM.
-// Default 10 — safe for hosted providers (OpenRouter/DeepSeek) and a ~10x
-// speedup over the original serial loop. Set to 1 to restore serial behavior.
-const DEFAULT_CONTEXTUAL_CONCURRENCY = 10;
+// Default 3 — fits the most common paid tier of hosted providers (Ollama
+// Cloud Pay-as-you-go/Pro cap at 3 concurrent requests); Max/Team users and
+// local endpoints can opt up. Set to 1 to restore serial behavior.
+const DEFAULT_CONTEXTUAL_CONCURRENCY = 3;
 
 export function resolveContextualConcurrency(): number {
   const raw = process.env.KB_CONTEXTUAL_CONCURRENCY;
@@ -66,6 +67,7 @@ export const CONTEXTUAL_RETRY_AFTER_MS = {
   llm_unreachable: 24 * 60 * 60 * 1_000,  // 24h
   llm_malformed: 60 * 60 * 1_000,         // 1h
   llm_refusal: 72 * 60 * 60 * 1_000,      // 72h
+  llm_throttled: 15 * 60 * 1_000,         // 15min — provider quota frees as in-flight calls drain
   truncated_doc: Number.POSITIVE_INFINITY, // never until file changes
 } as const;
 
