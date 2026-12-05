@@ -22,6 +22,8 @@ interface Doc {
   pageContent: string;
   metadata: Record<string, unknown>;
   score: number;
+  /** Real expandWithNeighborContext nests neighbors here (serialized as context_chunks). */
+  contextChunks?: Array<Record<string, unknown>>;
 }
 
 // Point `source` at a real, readable repo file so the sensitivity-policy
@@ -223,10 +225,20 @@ describe('ask_knowledge metadata filters + neighbor windows (#974)', () => {
     const neighborText = 'NEIGHBOR-CHUNK-SENTINEL around the hit.';
     const manager = makeManager({
       denseResults: [doc('runbooks/a.md', 'Dense hit.', 0.1)],
-      // The real expandWithNeighborContext pulls in adjacent chunks; the spy
-      // returns the hit plus one neighbor so we can assert it was applied AND
-      // that the neighbor's content actually reached the packed LLM prompt.
-      expandReturn: [doc('runbooks/a.md', 'Dense hit.', 0.1), doc('runbooks/a.md', neighborText, 0.1)],
+      // The real expandWithNeighborContext nests adjacent chunks under each
+      // hit's `contextChunks` (serialized as `context_chunks`) — a flat second
+      // result here would mask a packer that never reads the nested field
+      // (#1347). The neighbor rides inside the hit, like production.
+      expandReturn: [{
+        ...doc('runbooks/a.md', 'Dense hit.', 0.1),
+        contextChunks: [{
+          ...doc('runbooks/a.md', neighborText, 0.1),
+          matchType: 'context',
+          semanticMatch: false,
+          contextDirection: 'after',
+          contextDistance: 1,
+        }],
+      }],
     });
     const callChatCompletion = jest.fn(async (..._args: any[]) => ({ content: 'answer', model: 'qwen3', raw: {} }));
     const deps = makeDeps(manager, {
@@ -242,11 +254,60 @@ describe('ask_knowledge metadata filters + neighbor windows (#974)', () => {
       expect.any(Array),
       { before: 2, after: 2 },
     );
-    // The neighbor chunk is packed as additional evidence...
-    expect(result.context_packing.chunks.length).toBe(2);
+    // One semantic hit is packed; the neighbor rides inside its context.
+    expect(result.context_packing.chunks.length).toBe(1);
     // ...and its text crosses into the actual LLM prompt.
     const promptText = JSON.stringify(callChatCompletion.mock.calls[0]?.[0]);
     expect(promptText).toContain(neighborText);
+  });
+
+  it('skips neighbor chunks whose frontmatter policy excludes llm context (#1347)', async () => {
+    const secretText = 'NO-LLM-CONTEXT-SENTINEL must never reach the prompt.';
+    const visibleText = 'VISIBLE-NEIGHBOR-SENTINEL around the hit.';
+    const manager = makeManager({
+      denseResults: [doc('runbooks/a.md', 'Dense hit.', 0.1)],
+      expandReturn: [{
+        ...doc('runbooks/a.md', 'Dense hit.', 0.1),
+        contextChunks: [
+          {
+            ...doc('runbooks/visible.md', visibleText, 0.1),
+            matchType: 'context',
+            semanticMatch: false,
+            contextDirection: 'before',
+            contextDistance: 1,
+          },
+          {
+            pageContent: secretText,
+            metadata: {
+              ...doc('runbooks/secret.md', secretText, 0.1).metadata,
+              // no_llm_context lives on the chunk's own frontmatter; top-level
+              // sensitivity hydration never descends into contextChunks, so a
+              // packer that ignores it would leak policy-blocked text (#1347).
+              frontmatter: { kb_policy: { no_llm_context: true } },
+            },
+            score: 0.1,
+            matchType: 'context',
+            semanticMatch: false,
+            contextDirection: 'after',
+            contextDistance: 1,
+          },
+        ],
+      }],
+    });
+    const callChatCompletion = jest.fn(async (..._args: any[]) => ({ content: 'answer', model: 'qwen3', raw: {} }));
+    const deps = makeDeps(manager, {
+      callChatCompletion: callChatCompletion as unknown as RunAskCoreDeps['callChatCompletion'],
+    });
+
+    const result = await askKnowledge(
+      { query: 'rollback', knowledge_base_name: 'ops', search_mode: 'dense', context_window: 1 },
+      deps,
+    );
+
+    expect(result.context_packing.included_chunks).toBe(1);
+    const promptText = JSON.stringify(callChatCompletion.mock.calls[0]?.[0]);
+    expect(promptText).toContain(visibleText);
+    expect(promptText).not.toContain(secretText);
   });
 
   it('context_after overrides context_window on its side only', async () => {

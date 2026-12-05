@@ -869,6 +869,29 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(JSON.parse(result.content[0].text).error.code).toBe('VALIDATION');
   });
 
+  // Issue #1347 — ask_knowledge client-validation errors must map to
+  // VALIDATION like retrieve_knowledge's do, not INTERNAL. Each row is an
+  // input askKnowledge rejects before any retrieval work happens.
+  it.each<[string, Record<string, unknown>]>([
+    ['empty query', { query: '' }],
+    ['whitespace-only query', { query: '   ' }],
+    ['non-positive k', { query: 'q', k: 0 }],
+    ['non-integer k', { query: 'q', k: 1.5 }],
+    ['context_budget_tokens below minimum', { query: 'q', context_budget_tokens: 1 }],
+    ['unparseable since', { query: 'q', since: 'not-a-date' }],
+    ['since after until', { query: 'q', since: '2030-01-01', until: '2020-01-01' }],
+    ['lexical search_mode with context_window', { query: 'q', search_mode: 'lexical', context_window: 1 }],
+  ])('handleAskKnowledge maps client validation errors to VALIDATION — %s (#1347)', async (_label, args) => {
+    const tempDir = await setRetrieveEnv();
+    await seedKbs(tempDir, ['alpha']);
+
+    const server = await freshServer();
+    const result = await server['handleAskKnowledge'](args);
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe('VALIDATION');
+  });
+
   it('handleRetrieveKnowledge expands neighbor context only when requested', async () => {
     await setRetrieveEnv();
     updateIndexMock.mockResolvedValue(undefined);
