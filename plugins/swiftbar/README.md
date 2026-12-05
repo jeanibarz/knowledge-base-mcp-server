@@ -84,6 +84,7 @@ launchd plist / `mcp_config.json`.
 | `kb-mcp.10s.sh` | SwiftBar plugin (refresh every 10 s), symlinked into `~/Library/Application Support/SwiftBar/Plugins/` — repo edits go live on the next refresh, no reinstall needed |
 | `kb-mcp-rebuild.sh` | `npm run build` + `launchctl kickstart -k` + health check |
 | `kb-mcp-reindex-status.sh` | `kb reindex status` (progress ledger) in a Terminal window |
+| `kb-mcp-backfill.sh` | `kb reindex --with-context --force` contextual-preface backfill in a Terminal window; exports embedding/contextual env from the launchd plist |
 | `install.sh` | preflight + config resolution + install |
 | `uninstall.sh` | removes plugin files + `menubar.env` only |
 | `kb-mcp-uninstall.sh` | menu-invoked uninstall (dialog confirm, delegates to `uninstall.sh`) |
@@ -92,7 +93,7 @@ launchd plist / `mcp_config.json`.
 ## Testing
 
 ```bash
-plugins/swiftbar/test.sh                  # full suite (104 checks on a live setup)
+plugins/swiftbar/test.sh                  # full suite (113 checks on a live setup)
 KB_SKIP_LIVE=1 plugins/swiftbar/test.sh   # CI mode: skips checks needing the live launchd service
 ```
 
@@ -109,12 +110,13 @@ Coverage per script — every section header in `test.sh` maps to behavior:
 | Script | Scenarios covered |
 |---|---|
 | `install.sh` | missing SwiftBar, service absent/unhealthy, config resolution precedence (plist > mcp_config > env), `%q` quoting round-trip, unresolvable repo, `--install-swiftbar` with/without brew, idempotent reinstall, no secrets in `menubar.env`, symlink layout |
-| `kb-mcp.10s.sh` | green/red/amber menubar, `state`/`pid`/`health` lines, health `|` truncation, update check (newer/same/older/offline/throttle/cache fallback), release-tag pinning, indexing signals (run marker live/dead/cross-host/no-host, fresh/stale/root lock, owner command + pipe/control-char/length hardening, marker-beats-lock), missing-helper repair action |
+| `kb-mcp.10s.sh` | green/red/amber menubar, `state`/`pid`/`health` lines, health `|` truncation, update check (newer/same/older/offline/throttle/cache fallback), release-tag pinning, indexing signals (run marker live/dead/cross-host/no-host, fresh/stale/root lock, owner command + pipe/control-char/length hardening, marker-beats-lock), missing-helper repair action, Context backfill menu item (helper presence, `files_pending` count, zero/absent ledger) |
 | `update.sh` | fetch failure, tag resolution (default pin, explicit tag, main fallback, non-swiftbar tags ignored), file list from target tag, unsafe-name abort, no-FILES fallback, bad-syntax abort, chmod, real `v1.0.0 → current` self-overwrite upgrade |
 | `uninstall.sh` | removes plugin/env/legacy `helpers/`, refuses repo-like `PLUGIN_DST`, dangling symlink, idempotent "nothing to remove" |
 | `kb-mcp-uninstall.sh` | dialog cancel, confirm → delegates to `uninstall.sh`, confirm + missing repo → self-removal |
 | `kb-mcp-rebuild.sh` | `npm run build` in repo, `launchctl kickstart`, health probe, abort sequence without service |
 | `kb-mcp-reindex-status.sh` | `reindex status` argv, `KNOWLEDGE_BASES_ROOT_DIR`/`FAISS_INDEX_PATH` exports |
+| `kb-mcp-backfill.sh` | `KB_CONTEXTUAL_RETRIEVAL` guard (refuses unset/`off`, accepts `on`/`true`/`1`/`yes`/`ON`), launchd plist env export, `reindex --with-context --force` argv |
 
 ### Tested on
 
