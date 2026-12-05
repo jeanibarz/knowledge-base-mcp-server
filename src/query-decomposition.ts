@@ -4,6 +4,10 @@ import { chunkIdFromMetadata } from './rrf.js';
 import { defaultDecompositionCache } from './decomposition-cache.js';
 import type { DecompositionCache } from './decomposition-cache.js';
 import { resolveLlmProvider } from './config/llm-provider.js';
+import {
+  redactOutboundLlmMessages,
+  resolveLlmOutboundRedactionEnabled,
+} from './outbound-redaction.js';
 import { readLlmContextPolicy } from './sensitivity-policy.js';
 
 export const QUERY_DECOMPOSITION_SCHEMA_VERSION = 'kb.search.query-decomposition.v1';
@@ -195,13 +199,18 @@ export function createLocalLlmQueryDecomposer(
           temperature: 0,
           timeoutMs: options.timeoutMs ?? 30_000,
           retry: false,
-          messages: [
-            {
-              role: 'system',
-              content: 'Return strict JSON: {"subqueries":["..."]}. Split multi-hop retrieval questions into concise evidence-seeking subqueries.',
-            },
-            { role: 'user', content: query },
-          ],
+          // Issue #1348 — the query text can carry secrets; scrub before the
+          // payload crosses the boundary to a remote endpoint.
+          messages: redactOutboundLlmMessages(
+            [
+              {
+                role: 'system',
+                content: 'Return strict JSON: {"subqueries":["..."]}. Split multi-hop retrieval questions into concise evidence-seeking subqueries.',
+              },
+              { role: 'user', content: query },
+            ],
+            resolveLlmOutboundRedactionEnabled(process.env, endpoint),
+          ),
         });
         const parsed = parseLlmSubqueries(result.content);
         if (parsed.length === 0) return fallback.decompose(query);
@@ -239,24 +248,29 @@ export function createLocalLlmQueryDecomposer(
           temperature: 0,
           timeoutMs: options.timeoutMs ?? 30_000,
           retry: false,
-          messages: [
-            {
-              role: 'system',
-              content: 'Return strict JSON: {"sufficient":boolean,"missing_aspects":["..."]}. Judge whether the evidence set, as a set, covers the question.',
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({
-                query,
-                subqueries: history.map((entry) => entry.query),
-                evidence: llmEvidence.slice(0, 20).map((entry) => ({
-                  id: entry.id,
-                  source: entry.source,
-                  text: entry.content.slice(0, 800),
-                })),
-              }),
-            },
-          ],
+          // Issue #1348 — evidence text is arbitrary KB content; scrub secrets
+          // before the payload reaches a remote endpoint.
+          messages: redactOutboundLlmMessages(
+            [
+              {
+                role: 'system',
+                content: 'Return strict JSON: {"sufficient":boolean,"missing_aspects":["..."]}. Judge whether the evidence set, as a set, covers the question.',
+              },
+              {
+                role: 'user',
+                content: JSON.stringify({
+                  query,
+                  subqueries: history.map((entry) => entry.query),
+                  evidence: llmEvidence.slice(0, 20).map((entry) => ({
+                    id: entry.id,
+                    source: entry.source,
+                    text: entry.content.slice(0, 800),
+                  })),
+                }),
+              },
+            ],
+            resolveLlmOutboundRedactionEnabled(process.env, endpoint),
+          ),
           beforeAttempt: assertEvidencePolicy,
         });
         const parsed = parseLlmSufficiency(result.content);

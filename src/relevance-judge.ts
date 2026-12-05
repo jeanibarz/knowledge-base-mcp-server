@@ -4,8 +4,8 @@ import {
   type ChatCompletionResult,
   type LlmChatMessage,
 } from './llm-client.js';
-import { resolveLlmProvider } from './config/llm-provider.js';
 import { wrapUntrustedContent } from './injection-guard.js';
+import { resolveLlmOutboundRedactionEnabled } from './outbound-redaction.js';
 import { redactSecrets } from './redaction.js';
 import { excludesLlmContext, readLlmContextPolicy } from './sensitivity-policy.js';
 
@@ -96,9 +96,6 @@ const STOP_WORDS = new Set([
   'would',
 ]);
 
-const REDACT_TRUTHY_VALUES = new Set(['on', 'true', '1', 'yes']);
-const REDACT_FALSY_VALUES = new Set(['off', 'false', '0', 'no']);
-
 export async function judgeRelevance(options: RelevanceJudgeOptions): Promise<RelevanceJudgeResult> {
   // Reject unverifiable/protected candidates before constructing the prompt;
   // the shared boundary callback below repeats this check for retries.
@@ -106,7 +103,10 @@ export async function judgeRelevance(options: RelevanceJudgeOptions): Promise<Re
   const shuffled = deterministicShuffle(options.candidates, options.seed);
   const messages = redactJudgeMessages(
     buildJudgeMessages(options.query, options.taskContext, shuffled),
-    resolveJudgeRedactionEnabled(),
+    // Pass the resolved endpoint so a remote KB_GATE_LLM_ENDPOINT /
+    // KB_LLM_ENDPOINT counts as remote egress without requiring
+    // KB_LLM_PROVIDER=openrouter (#1348).
+    resolveJudgeRedactionEnabled(process.env, options.endpoint),
   );
   const response = await callChatCompletion({
     endpoint: options.endpoint,
@@ -152,13 +152,17 @@ async function assertCandidatesLlmContextAllowed(
   }));
 }
 
-export function resolveJudgeRedactionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.KB_ASK_REDACT_OUTBOUND?.trim().toLowerCase();
-  if (raw !== undefined && raw !== '') {
-    if (REDACT_TRUTHY_VALUES.has(raw)) return true;
-    if (REDACT_FALSY_VALUES.has(raw)) return false;
-  }
-  return resolveLlmProvider(env).remote;
+export function resolveJudgeRedactionEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  endpoint?: string,
+): boolean {
+  // Issue #1348 — shared egress rule: the explicit tri-state wins, otherwise
+  // the scrubber defaults ON for any remote endpoint (provider remote OR a
+  // non-loopback resolved URL), not just KB_LLM_PROVIDER=openrouter.
+  return resolveLlmOutboundRedactionEnabled(
+    env,
+    endpoint ?? env.KB_GATE_LLM_ENDPOINT ?? env.KB_LLM_ENDPOINT,
+  );
 }
 
 function redactJudgeMessages(

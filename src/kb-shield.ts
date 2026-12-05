@@ -93,18 +93,27 @@ const RULES_V1: ReadonlyArray<RuleSpec> = [
 //     positives: an inline `[...](http…?…)` link carrying a query string, or a
 //     `<http…?…>` autolink. Relative/anchor links (`[d](./x.md)`, `[a](#h)`)
 //     and query-less external links do not match.
+// Issue #1348 — the v3 rules originally used unbounded `[^\]]*`/`[^)\s]*`
+// quantifiers, which degenerate to O(N²) on adversarial near-matches
+// ("[" x50000 stalled ~18s). Labels now exclude `[` and newlines and every
+// ambiguous segment is bounded, so each start position costs O(1) and the
+// scan stays linear.
 const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
   {
     id: 'IndirectExfil.MarkdownImage',
-    pattern: /!\[[^\]]*\]\(\s*(?:https?:|data:)[^)]*\)/gi,
+    // The URL tail excludes `(`/`[` so a run of near-matches cannot extend one
+    // scan into the next; the 8K bound still admits long `data:` image URIs.
+    pattern: /!\[[^\]\[\r\n]{0,512}\]\(\s*(?:https?:|data:)[^)\s\[(]{0,8192}\)/gi,
   },
   {
     id: 'IndirectExfil.MarkdownLink',
     // First alternative: inline link, excluded from images via `(?<!!)` so an
     // image is only ever reported once (as MarkdownImage). Requires an http(s)
-    // target with a `?` query string. Second alternative: an autolink whose
-    // target carries a query string.
-    pattern: /(?<!!)\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\?[^)]*\)|<https?:\/\/[^>\s]*\?[^>]*>/gi,
+    // target with a `?` query string; the pre-`?` segment excludes `?` itself
+    // so the scan reaches the query marker in one pass. Second alternative: an
+    // autolink whose target carries a query string — `<` is excluded so nested
+    // opens cannot run away.
+    pattern: /(?<!!)\[[^\]\[\r\n]{0,512}\]\(\s*https?:\/\/[^)\s?[(]{0,2048}\?[^)\s\[(]{0,2048}\)|<https?:\/\/[^>\s<?]{0,2048}\?[^><]{0,2048}>/gi,
   },
 ];
 
