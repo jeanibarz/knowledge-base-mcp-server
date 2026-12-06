@@ -93,18 +93,40 @@ const RULES_V1: ReadonlyArray<RuleSpec> = [
 //     positives: an inline `[...](http…?…)` link carrying a query string, or a
 //     `<http…?…>` autolink. Relative/anchor links (`[d](./x.md)`, `[a](#h)`)
 //     and query-less external links do not match.
+// Issue #1348 — the v3 rules originally used unbounded `[^\]]*`/`[^)\s]*`
+// quantifiers, which degenerate to O(N²) on adversarial near-matches
+// ("[" x50000 stalled ~18s). The linearity fix is *alternation shape*, not
+// truncation: URL tails accept every character except the `](` sequence
+// that would open the next construct (`[^)\]]|\](?!\()`), so brackets,
+// IPv6 hosts, whitespace, titles and `(` are all still flagged; labels
+// exclude `[`/`]` (and `\\` on images, so escaped `\[` alts still match).
+// Each alternative pair is mutually exclusive per position, so every scan
+// position costs O(distance-to-next-construct) and stays linear.
 const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
   {
     id: 'IndirectExfil.MarkdownImage',
-    pattern: /!\[[^\]]*\]\(\s*(?:https?:|data:)[^)]*\)/gi,
+    // The label accepts escaped brackets (`\\[\s\S]`) — `![a\[b](…)` —
+    // plus newlines and arbitrary length. `\\` is itself excluded so a
+    // lone backslash cannot smuggle a bracket. Escaped brackets are only
+    // handled here, not in MarkdownLink, because the `![` prefix gates the
+    // label engine — an escape-aware label reachable from bare `[` opens
+    // would rescan `\[`-runs quadratically.
+    pattern: /!\[(?:\\[\s\S]|[^\[\]\\])*\]\(\s*(?:https?:|data:)(?:[^)\]]|\](?!\())*\)/gi,
   },
   {
     id: 'IndirectExfil.MarkdownLink',
     // First alternative: inline link, excluded from images via `(?<!!)` so an
     // image is only ever reported once (as MarkdownImage). Requires an http(s)
-    // target with a `?` query string. Second alternative: an autolink whose
-    // target carries a query string.
-    pattern: /(?<!!)\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\?[^)]*\)|<https?:\/\/[^>\s]*\?[^>]*>/gi,
+    // target with a `?` query string; the pre-`?` segment excludes `?` itself
+    // so the scan reaches the query marker in one pass, while the post-`?`
+    // segment still accepts whitespace/titles/brackets. An escaped opening
+    // bracket in a link label (`[a\[b](...?...`) can still flag from the
+    // inner `[b](...)` start, with a narrower span than main; an escaped
+    // closing bracket like `[a\]b](...)` is not flagged on main or here.
+    // An escape-aware label here would rescan `\[` runs quadratically.
+    // Second alternative: an autolink whose target carries a query string —
+    // `<` is excluded so nested opens cannot run away.
+    pattern: /(?<!!)\[[^\[\]]*\]\(\s*https?:\/\/(?:[^)\s?\]]|\](?!\())*\?(?:[^)\]]|\](?!\())*\)|<https?:\/\/[^>\s<?]*\?[^><]*>/gi,
   },
 ];
 

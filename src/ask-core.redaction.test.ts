@@ -140,6 +140,23 @@ describe('outbound redaction (#650)', () => {
     expect(result.redaction.enabled).toBe(true);
     expect(result.redaction.total).toBeGreaterThanOrEqual(1);
   });
+
+  it('scrubs on a remote --endpoint even without an openrouter provider (#1348)', async () => {
+    // No KB_LLM_PROVIDER: the resolved endpoint itself must flip the flag.
+    // This also pins the hoisted cache-key resolution to the same endpoint —
+    // the key input and the actual scrub decision must agree (#1346 review).
+    const capture: { messages?: Array<{ role: string; content: string }> } = {};
+    const deps = buildDeps(capture);
+
+    const args = { ...baseArgs(), endpoint: 'https://llm.example.com/v1/chat/completions' };
+    const result = await executeAsk(args, deps, nowMs());
+
+    const userMessage = capture.messages!.find((m) => m.role === 'user')!;
+    expect(userMessage.content).toContain('[REDACTED]');
+    expect(userMessage.content).not.toContain(FAKE_SECRET);
+    expect(result.redaction.enabled).toBe(true);
+    expect(result.redaction.total).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe('resolveOutboundRedactionEnabled', () => {
@@ -186,5 +203,51 @@ describe('redactOutboundMessages', () => {
     expect(out.messages[1].content).not.toContain(FAKE_SECRET);
     // The original array is not mutated.
     expect(messages[1].content).toContain(FAKE_SECRET);
+  });
+});
+
+describe('resolveOutboundRedactionEnabled — remote endpoint detection (issue #1348)', () => {
+  // A non-OpenRouter remote endpoint must count as remote just like
+  // KB_LLM_PROVIDER=openrouter does: prompts bound for it leave the machine.
+  it('defaults ON for a non-loopback KB_LLM_ENDPOINT without openrouter', () => {
+    expect(
+      resolveOutboundRedactionEnabled({ KB_LLM_ENDPOINT: 'https://llm.example.com/v1/chat/completions' } as NodeJS.ProcessEnv),
+    ).toBe(true);
+    expect(
+      resolveOutboundRedactionEnabled({ KB_LLM_ENDPOINT: 'http://192.168.1.20:8080/v1/chat/completions' } as NodeJS.ProcessEnv),
+    ).toBe(true);
+  });
+
+  it('accepts an explicit resolved endpoint (covers the --endpoint flag)', () => {
+    expect(
+      resolveOutboundRedactionEnabled({} as NodeJS.ProcessEnv, 'https://llm.example.com/v1/chat/completions'),
+    ).toBe(true);
+  });
+
+  it('stays OFF for loopback, mock, and non-http endpoints', () => {
+    const off = [
+      'http://127.0.0.1:8080/v1/chat/completions',
+      'http://localhost:11434/v1/chat/completions',
+      'http://[::1]:8080/v1/chat/completions',
+      'mock://kb-llm-fake/v1/chat/completions',
+    ];
+    for (const endpoint of off) {
+      expect(
+        resolveOutboundRedactionEnabled({ KB_LLM_ENDPOINT: endpoint } as NodeJS.ProcessEnv),
+      ).toBe(false);
+    }
+  });
+
+  it('lets an explicit override win over endpoint remoteness', () => {
+    expect(
+      resolveOutboundRedactionEnabled(
+        { KB_LLM_ENDPOINT: 'https://llm.example.com/x', KB_ASK_REDACT_OUTBOUND: 'off' } as NodeJS.ProcessEnv,
+      ),
+    ).toBe(false);
+    expect(
+      resolveOutboundRedactionEnabled(
+        { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/x', KB_ASK_REDACT_OUTBOUND: 'on' } as NodeJS.ProcessEnv,
+      ),
+    ).toBe(true);
   });
 });

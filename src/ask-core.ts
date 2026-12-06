@@ -3,6 +3,7 @@ import type { SearchResultDocument } from './FaissIndexManager.js';
 import { parseRecencyFilterRange, type SimilaritySearchFilters } from './search-filters.js';
 import type { resolveActiveModel } from './model-resolution.js';
 import { OPENROUTER_DEFAULT_CHAT_URL, resolveLlmProvider } from './config/llm-provider.js';
+import { resolveLlmOutboundRedactionEnabled } from './outbound-redaction.js';
 import {
   FRONTMATTER_EXTRAS_WIRE_VISIBLE,
   resolveHybridRrfWeights,
@@ -786,8 +787,11 @@ export async function answerWithEvidence(
   // Issue #1346 — the model and the outbound-redaction flag both change what
   // the LLM sees, so they fold into the cache key. Resolve them before the
   // key is computed (redaction was previously resolved inside the miss path).
+  // Pass the resolved endpoint so a remote --endpoint flag or profile URL
+  // counts as remote egress even without KB_LLM_PROVIDER=openrouter (#1348) —
+  // the cache key and the actual scrubbing then agree.
   const llmRequestedModel = resolveLlmProvider().model ?? 'local-model';
-  const redactionEnabled = resolveOutboundRedactionEnabled();
+  const redactionEnabled = resolveOutboundRedactionEnabled(process.env, target.profile.endpoint);
   const answerCacheKey = computeAnswerCacheKey({
     query: args.question,
     embeddingModel: activeModelId,
@@ -835,7 +839,7 @@ export async function answerWithEvidence(
     );
     outboundSummary = outbound.summary;
     if (timing) timing.outbound_redactions = outbound.summary.total;
-    if (outbound.summary.enabled) {
+    if (outbound.summary.total > 0) {
       logger.info(
         `kb ask: redacted ${outbound.summary.total} outbound secret(s) before LLM send`,
         JSON.stringify({ by_type: outbound.summary.by_type }),
@@ -975,28 +979,23 @@ export function resolveAskLlmTimeoutMs(
   return Math.min(value, MAX_ASK_LLM_TIMEOUT_MS);
 }
 
-const ASK_REDACT_OUTBOUND_ENV = 'KB_ASK_REDACT_OUTBOUND';
-const REDACT_TRUTHY_VALUES = new Set(['on', 'true', '1', 'yes']);
-const REDACT_FALSY_VALUES = new Set(['off', 'false', '0', 'no']);
-
 /**
  * Decide whether the assembled ask prompt is scrubbed before it leaves the
  * machine (#650). `KB_ASK_REDACT_OUTBOUND` is a tri-state: when explicitly set
  * it wins for every provider (so a local-Ollama user can opt in, or a remote
- * user can opt out), and when unset it defaults ON for remote providers and OFF
+ * user can opt out), and when unset it defaults ON for remote egress and OFF
  * for local — i.e. the local path is never altered unless explicitly requested.
- * Provider remoteness is resolved via {@link resolveLlmProvider}
- * (src/config/llm-provider.ts).
+ * Issue #1348 — egress counts as remote when the provider resolves remote
+ * (OpenRouter) OR when the resolved endpoint is a non-loopback http(s) URL, so
+ * arbitrary remote `--endpoint`/`KB_LLM_ENDPOINT` targets are scrubbed too.
+ * The shared logic lives in {@link resolveLlmOutboundRedactionEnabled}
+ * (src/outbound-redaction.ts).
  */
 export function resolveOutboundRedactionEnabled(
   env: NodeJS.ProcessEnv = process.env,
+  endpoint?: string,
 ): boolean {
-  const raw = env[ASK_REDACT_OUTBOUND_ENV]?.trim().toLowerCase();
-  if (raw !== undefined && raw !== '') {
-    if (REDACT_TRUTHY_VALUES.has(raw)) return true;
-    if (REDACT_FALSY_VALUES.has(raw)) return false;
-  }
-  return resolveLlmProvider(env).remote;
+  return resolveLlmOutboundRedactionEnabled(env, endpoint ?? env.KB_LLM_ENDPOINT);
 }
 
 interface OutboundMessages {

@@ -779,7 +779,9 @@ describe('judgeRelevance orchestration (issue #1028 mutation coverage)', () => {
     it('leaves outbound message content intact when redaction is disabled', async () => {
       mockResolveLlmProvider.mockReturnValue(provider(false)); // local → redaction off
       const candidates = [candidate('cand-a', `leaked ${SECRET} token`, { source: '/kb/note.md' })];
-      await judgeRelevance(judgeOptions({ candidates }));
+      // #1348 — judgeOptions' default http://judge.local endpoint counts as
+      // remote egress; a loopback endpoint keeps the verbatim local path.
+      await judgeRelevance(judgeOptions({ candidates, endpoint: 'http://127.0.0.1:8080/v1' }));
       const [callOpts] = mockCallChatCompletion.mock.calls[0];
       const joined = callOpts.messages.map((m) => m.content).join('\n');
       expect(joined).toContain(SECRET);
@@ -861,5 +863,53 @@ describe('resolveJudgeRedactionEnabled', () => {
     expect(resolveJudgeRedactionEnabled({} as NodeJS.ProcessEnv)).toBe(true);
     mockResolveLlmProvider.mockReturnValue(provider(false));
     expect(resolveJudgeRedactionEnabled({} as NodeJS.ProcessEnv)).toBe(false);
+  });
+});
+
+describe('resolveJudgeRedactionEnabled — remote endpoint detection (issue #1348)', () => {
+  // The judge honors the same egress rule as ask: a resolved endpoint that
+  // leaves the machine defaults the scrubber ON even when
+  // KB_LLM_PROVIDER is not openrouter.
+  it('returns true when KB_GATE_LLM_ENDPOINT is a remote URL', () => {
+    mockResolveLlmProvider.mockReturnValue(provider(false));
+    expect(
+      resolveJudgeRedactionEnabled({ KB_GATE_LLM_ENDPOINT: 'https://judge.example.com/v1/chat' } as NodeJS.ProcessEnv),
+    ).toBe(true);
+  });
+
+  it('falls back to KB_LLM_ENDPOINT when the gate endpoint is unset', () => {
+    mockResolveLlmProvider.mockReturnValue(provider(false));
+    expect(
+      resolveJudgeRedactionEnabled({ KB_LLM_ENDPOINT: 'https://shared.example.com/v1/chat' } as NodeJS.ProcessEnv),
+    ).toBe(true);
+  });
+
+  it('stays false for loopback and mock endpoints when the provider is local', () => {
+    mockResolveLlmProvider.mockReturnValue(provider(false));
+    for (const endpoint of [
+      'http://127.0.0.1:8080/v1/chat',
+      'http://localhost:11434/v1/chat',
+      'mock://kb-llm-fake/v1/chat/completions',
+    ]) {
+      expect(
+        resolveJudgeRedactionEnabled({ KB_GATE_LLM_ENDPOINT: endpoint } as NodeJS.ProcessEnv),
+      ).toBe(false);
+    }
+  });
+
+  it('lets the explicit override win over endpoint remoteness', () => {
+    mockResolveLlmProvider.mockReturnValue(provider(false));
+    expect(
+      resolveJudgeRedactionEnabled({
+        KB_GATE_LLM_ENDPOINT: 'https://judge.example.com/x',
+        KB_ASK_REDACT_OUTBOUND: 'off',
+      } as NodeJS.ProcessEnv),
+    ).toBe(false);
+    expect(
+      resolveJudgeRedactionEnabled({
+        KB_GATE_LLM_ENDPOINT: 'http://127.0.0.1:8080/x',
+        KB_ASK_REDACT_OUTBOUND: 'on',
+      } as NodeJS.ProcessEnv),
+    ).toBe(true);
   });
 });

@@ -383,3 +383,152 @@ describe('redactSecrets / secret-scanner parity', () => {
     },
   );
 });
+
+describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', () => {
+  // credential_url's unbounded scheme/userinfo quantifiers degenerated to
+  // O(N^2) on near-match runs ("a-" x25000 took ~3.8s). The bounded versions
+  // finish in microseconds; 2s is a generous ceiling for a loaded CI node.
+  const PERF_BUDGET_MS = 2_000;
+
+  it.each<[string, string]>([
+    ['scheme-ish runs without ://', 'a-'.repeat(25_000)],
+    ['scheme-ish runs with dots', 'a.'.repeat(25_000)],
+    ['userinfo runs without @', 'https://a:'.repeat(15_000)],
+    ['repeated token= non-credentials', 'token='.repeat(40_000)],
+    ['repeated pwd: non-credentials', 'pwd:'.repeat(40_000)],
+    ['repeated prefixed token non-credentials', '-token=a'.repeat(40_000)],
+  ])('completes within budget on %s', (_label, input) => {
+    const startedAt = Date.now();
+    redactSecrets(input);
+    expect(Date.now() - startedAt).toBeLessThan(PERF_BUDGET_MS);
+  });
+});
+
+describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)', () => {
+  it('redacts bare token= and pwd= assignments', () => {
+    // Mid-line placement keeps these out of dotenv_secret's line-anchored
+    // reach so key_value_secret is the one that scrubs them.
+    const { text, summary } = redactSecrets(
+      'flags token=aB3xY9kL2mN5pQ8rS1tU pwd=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+    );
+    expect(text).not.toContain('aB3xY9kL2mN5pQ8rS1tU');
+    expect(text).toContain('token=[REDACTED]');
+    expect(text).toContain('pwd=[REDACTED]');
+    expect(summary.by_type.key_value_secret).toBeGreaterThanOrEqual(2);
+  });
+
+  it('redacts bare dotenv keywords and quoted multi-word passphrases', () => {
+    const { text, summary } = redactSecrets(
+      [
+        'PASSWORD="correct horse battery staple"',
+        'export SECRET="my secret passphrase"',
+        'TOKEN=Ab3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+        'PWD=Ab3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).not.toContain('correct horse battery staple');
+    expect(text).not.toContain('my secret passphrase');
+    expect(text).not.toContain('Ab3xY9kL2mN5pQ8rS1tU');
+    expect(text).toContain('PASSWORD="[REDACTED]"');
+    expect(text).toContain('export SECRET="[REDACTED]"');
+    // Bare TOKEN=/PWD= lines are the new dotenv coverage; bare PASSWORD=/SECRET=
+    // keep their original key_value_secret attribution (dotenv still requires
+    // an identifier prefix for the pre-existing keyword set).
+    expect(summary.by_type.dotenv_secret).toBeGreaterThanOrEqual(2);
+    expect(summary.by_type.key_value_secret).toBeGreaterThanOrEqual(2);
+  });
+
+  it('redacts an unquoted multi-word dotenv value to end of line', () => {
+    // Review on #1379 — the line-anchored dotenv rule must cover the whole
+    // assignment: stopping a bare value at whitespace leaked the tail.
+    const { text } = redactSecrets('DB_PASSWORD=correct horse battery staple'); // pragma: allowlist secret gitleaks:allow
+    expect(text).toBe('DB_PASSWORD=[REDACTED]');
+    expect(text).not.toContain('horse battery staple');
+  });
+
+  it('redacts a bare JSON token key', () => {
+    const { text } = redactSecrets('{"token":"aB3xY9kL2mN5pQ8rS1tU"}'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('aB3xY9kL2mN5pQ8rS1tU');
+    expect(text).toContain('"token":"[REDACTED]"');
+  });
+
+  it('still redacts prefixed and credential_url secrets after bounding', () => {
+    const { text } = redactSecrets(
+      [
+        'db_password=Th3-L0ng_Passw0rd!', // pragma: allowlist secret gitleaks:allow
+        'https://user:password@example.com/path',
+        'session_token=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).toContain('db_password=[REDACTED]');
+    expect(text).toContain('https://[REDACTED]@example.com/path');
+    expect(text).toContain('session_token=[REDACTED]');
+  });
+
+  it('redacts credential_url passwords longer than 255 chars', () => {
+    // Review on #1379, round 2 — bounding the password/userinfo classes to
+    // {1,255}/{1,64} regressed coverage: a 300-char password redacted on main
+    // but slipped through. Only the scheme needs a bound; userinfo/password
+    // stay unbounded because the mandatory `@` plus the `/`-excluding classes
+    // keep adversarial runs linear.
+    const password = `P${'a'.repeat(299)}9`; // pragma: allowlist secret gitleaks:allow
+    const { text } = redactSecrets(`https://oauth2accesstoken:${password}@host.example/path`);
+    expect(text).toBe('https://[REDACTED]@host.example/path');
+    expect(text).not.toContain(password);
+  });
+
+  it('leaves token/pwd prose alone unless the value is credential-shaped', () => {
+    // Review on #1379, round 2 — bare `token`/`pwd` are common prose; the
+    // value must look like a credential (≥8 chars, letter + digit).
+    const { text } = redactSecrets(
+      [
+        'note: max_tokens=512 and input tokens: 1200 are numbers',
+        'pwd: /home/x is a path, not a password',
+        'real token=aB3xY9kL2mN5pQ8rS1tU still scrubs', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).toContain('max_tokens=512');
+    expect(text).toContain('tokens: 1200');
+    expect(text).toContain('pwd: /home/x');
+    expect(text).toContain('token=[REDACTED]');
+    expect(text).not.toContain('aB3xY9kL2mN5pQ8rS1tU');
+  });
+
+  it('counts only actual token/pwd replacements', () => {
+    const { text, summary } = redactSecrets(
+      'note: max_tokens=512 and input tokens: 1200 and token=aa11bb22',
+    );
+    expect(text).toBe('note: max_tokens=512 and input tokens: 1200 and token=[REDACTED]');
+    expect(summary.by_type).toEqual({ key_value_secret: 1 });
+    expect(summary.total).toBe(1);
+  });
+
+  it('does not count matches that were already redacted', () => {
+    for (const input of [
+      'Authorization: Bearer [REDACTED]',
+      '{"token":"[REDACTED]"}',
+      'DB_PASSWORD=[REDACTED]',
+      'token="[REDACTED]"',
+    ]) {
+      const { text, summary } = redactSecrets(input);
+      expect(text).toBe(input);
+      expect(summary.total).toBe(0);
+      expect(summary.by_type).toEqual({});
+    }
+  });
+
+  it('applies the same value gate to line-anchored TOKEN=/PWD= dotenv entries', () => {
+    const { text } = redactSecrets(
+      [
+        'MAX_TOKENS=512',
+        'PWD=/home/x',
+        'GITHUB_TOKEN=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+        'TOKEN=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).toContain('MAX_TOKENS=512');
+    expect(text).toContain('PWD=/home/x');
+    expect(text).toContain('GITHUB_TOKEN=[REDACTED]');
+    expect(text).toContain('TOKEN=[REDACTED]');
+  });
+});
