@@ -428,7 +428,19 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
     expect(text).not.toContain('Ab3xY9kL2mN5pQ8rS1tU');
     expect(text).toContain('PASSWORD="[REDACTED]"');
     expect(text).toContain('export SECRET="[REDACTED]"');
-    expect(summary.by_type.dotenv_secret).toBeGreaterThanOrEqual(4);
+    // Bare TOKEN=/PWD= lines are the new dotenv coverage; bare PASSWORD=/SECRET=
+    // keep their original key_value_secret attribution (dotenv still requires
+    // an identifier prefix for the pre-existing keyword set).
+    expect(summary.by_type.dotenv_secret).toBeGreaterThanOrEqual(2);
+    expect(summary.by_type.key_value_secret).toBeGreaterThanOrEqual(2);
+  });
+
+  it('redacts an unquoted multi-word dotenv value to end of line', () => {
+    // Review on #1379 — the line-anchored dotenv rule must cover the whole
+    // assignment: stopping a bare value at whitespace leaked the tail.
+    const { text } = redactSecrets('DB_PASSWORD=correct horse battery staple'); // pragma: allowlist secret gitleaks:allow
+    expect(text).toBe('DB_PASSWORD=[REDACTED]');
+    expect(text).not.toContain('horse battery staple');
   });
 
   it('redacts a bare JSON token key', () => {

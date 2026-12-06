@@ -56,13 +56,16 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'dotenv_secret',
-    // Issue #1348 — the identifier prefix before the keyword is optional so
-    // bare keywords (`TOKEN=…`, `PWD=…`, `SECRET="my secret passphrase"`) are
-    // scrubbed too, and `token`/`pwd` join the keyword list. The value is
-    // quote-aware like key_value_secret: a quoted span covers spaces while a
-    // bare value stops at whitespace so trailing prose isn't swallowed.
-    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|TOKEN|PWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'"]+))/gim,
-    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
+    // Issue #1348 — `token`/`pwd` join the keyword list. Their identifier
+    // prefix is optional so bare `TOKEN=…`/`PWD=…` lines are scrubbed; the
+    // original keywords keep the required prefix so bare `api_key=…`-style
+    // lines still fall through to key_value_secret exactly as before. The
+    // value keeps the original quote-aware, line-anchored semantics: an
+    // optional quote, then a run to end-of-line (or the matching quote), so
+    // an unquoted multi-word value like `correct horse battery staple` is
+    // fully covered — stopping at whitespace here would leak the tail.
+    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)|(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD))[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
+    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
   );
   apply(
     'key_value_secret',

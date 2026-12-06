@@ -95,25 +95,31 @@ const RULES_V1: ReadonlyArray<RuleSpec> = [
 //     and query-less external links do not match.
 // Issue #1348 — the v3 rules originally used unbounded `[^\]]*`/`[^)\s]*`
 // quantifiers, which degenerate to O(N²) on adversarial near-matches
-// ("[" x50000 stalled ~18s). Labels now exclude `[` and newlines and every
-// ambiguous segment is bounded, so each start position costs O(1) and the
-// scan stays linear.
+// ("[" x50000 stalled ~18s). The fix is exclusion, not truncation: labels
+// exclude `[` and autolinks exclude `<`, so a run of opens cannot chain one
+// scan into the next near-match; tails exclude `[` and carry a generous
+// bound so `[`-free tails still cost O(1) per start position. Newlines,
+// link titles (`"t"`), and balanced-free `(` remain valid inside a label
+// or URL tail — only the opening delimiter of the next construct is barred.
 const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
   {
     id: 'IndirectExfil.MarkdownImage',
-    // The URL tail excludes `(`/`[` so a run of near-matches cannot extend one
-    // scan into the next; the 8K bound still admits long `data:` image URIs.
-    pattern: /!\[[^\]\[\r\n]{0,512}\]\(\s*(?:https?:|data:)[^)\s\[(]{0,8192}\)/gi,
+    // Label `[^\[\]]*` accepts newlines and any length (markdown link text
+    // cannot contain an unescaped bracket anyway). The tail accepts
+    // whitespace, `(...)` segments, and `"title"` suffixes; the 8K bound
+    // admits long `data:` image URIs.
+    pattern: /!\[[^\[\]]*\]\(\s*(?:https?:|data:)[^)\[]{0,8192}\)/gi,
   },
   {
     id: 'IndirectExfil.MarkdownLink',
     // First alternative: inline link, excluded from images via `(?<!!)` so an
     // image is only ever reported once (as MarkdownImage). Requires an http(s)
     // target with a `?` query string; the pre-`?` segment excludes `?` itself
-    // so the scan reaches the query marker in one pass. Second alternative: an
-    // autolink whose target carries a query string — `<` is excluded so nested
-    // opens cannot run away.
-    pattern: /(?<!!)\[[^\]\[\r\n]{0,512}\]\(\s*https?:\/\/[^)\s?[(]{0,2048}\?[^)\s\[(]{0,2048}\)|<https?:\/\/[^>\s<?]{0,2048}\?[^><]{0,2048}>/gi,
+    // so the scan reaches the query marker in one pass, while the post-`?`
+    // segment still accepts whitespace/titles. Second alternative: an
+    // autolink whose target carries a query string — `<` is excluded so
+    // nested opens cannot run away.
+    pattern: /(?<!!)\[[^\[\]]*\]\(\s*https?:\/\/[^)\s?\[]{0,2048}\?[^)\[]{0,2048}\)|<https?:\/\/[^>\s<?]{0,2048}\?[^><]{0,2048}>/gi,
   },
 ];
 

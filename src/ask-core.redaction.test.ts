@@ -140,6 +140,23 @@ describe('outbound redaction (#650)', () => {
     expect(result.redaction.enabled).toBe(true);
     expect(result.redaction.total).toBeGreaterThanOrEqual(1);
   });
+
+  it('scrubs on a remote --endpoint even without an openrouter provider (#1348)', async () => {
+    // No KB_LLM_PROVIDER: the resolved endpoint itself must flip the flag.
+    // This also pins the hoisted cache-key resolution to the same endpoint —
+    // the key input and the actual scrub decision must agree (#1346 review).
+    const capture: { messages?: Array<{ role: string; content: string }> } = {};
+    const deps = buildDeps(capture);
+
+    const args = { ...baseArgs(), endpoint: 'https://llm.example.com/v1/chat/completions' };
+    const result = await executeAsk(args, deps, nowMs());
+
+    const userMessage = capture.messages!.find((m) => m.role === 'user')!;
+    expect(userMessage.content).toContain('[REDACTED]');
+    expect(userMessage.content).not.toContain(FAKE_SECRET);
+    expect(result.redaction.enabled).toBe(true);
+    expect(result.redaction.total).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe('resolveOutboundRedactionEnabled', () => {
