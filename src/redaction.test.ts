@@ -461,4 +461,48 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
     expect(text).toContain('https://[REDACTED]@example.com/path');
     expect(text).toContain('session_token=[REDACTED]');
   });
+
+  it('redacts credential_url passwords longer than 255 chars', () => {
+    // Review on #1379, round 2 — bounding the password/userinfo classes to
+    // {1,255}/{1,64} regressed coverage: a 300-char password redacted on main
+    // but slipped through. Only the scheme needs a bound; userinfo/password
+    // stay unbounded because the mandatory `@` plus the `/`-excluding classes
+    // keep adversarial runs linear.
+    const password = `P${'a'.repeat(299)}9`; // pragma: allowlist secret gitleaks:allow
+    const { text } = redactSecrets(`https://oauth2accesstoken:${password}@host.example/path`);
+    expect(text).toBe('https://[REDACTED]@host.example/path');
+    expect(text).not.toContain(password);
+  });
+
+  it('leaves token/pwd prose alone unless the value is credential-shaped', () => {
+    // Review on #1379, round 2 — bare `token`/`pwd` are common prose; the
+    // value must look like a credential (≥8 chars, letter + digit).
+    const { text } = redactSecrets(
+      [
+        'note: max_tokens=512 and input tokens: 1200 are numbers',
+        'pwd: /home/x is a path, not a password',
+        'real token=aB3xY9kL2mN5pQ8rS1tU still scrubs', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).toContain('max_tokens=512');
+    expect(text).toContain('tokens: 1200');
+    expect(text).toContain('pwd: /home/x');
+    expect(text).toContain('token=[REDACTED]');
+    expect(text).not.toContain('aB3xY9kL2mN5pQ8rS1tU');
+  });
+
+  it('applies the same value gate to line-anchored TOKEN=/PWD= dotenv entries', () => {
+    const { text } = redactSecrets(
+      [
+        'MAX_TOKENS=512',
+        'PWD=/home/x',
+        'GITHUB_TOKEN=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+        'TOKEN=aB3xY9kL2mN5pQ8rS1tU', // pragma: allowlist secret gitleaks:allow
+      ].join('\n'),
+    );
+    expect(text).toContain('MAX_TOKENS=512');
+    expect(text).toContain('PWD=/home/x');
+    expect(text).toContain('GITHUB_TOKEN=[REDACTED]');
+    expect(text).toContain('TOKEN=[REDACTED]');
+  });
 });

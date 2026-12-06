@@ -36,7 +36,12 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   // position costs O(1) and redaction stays linear.
   apply(
     'credential_url',
-    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]{1,64}):([^/\s@]{1,255})@/gi,
+    // Issue #1348 — only the scheme is bounded: `a-`×N stalls came from
+    // unbounded scheme backtracking before a missing `://`. Userinfo and
+    // password stay unbounded because `@` is mandatory and both classes
+    // exclude `/`, so adversarial runs still terminate quickly — and a
+    // long password (300+ chars) must keep redacting as on main.
+    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
     (_match, scheme) => `${scheme}${REDACTION_PLACEHOLDER}@`,
   );
   apply(
@@ -56,28 +61,49 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'dotenv_secret',
-    // Issue #1348 — `token`/`pwd` join the keyword list. Their identifier
-    // prefix is optional so bare `TOKEN=…`/`PWD=…` lines are scrubbed; the
-    // original keywords keep the required prefix so bare `api_key=…`-style
-    // lines still fall through to key_value_secret exactly as before. The
-    // value keeps the original quote-aware, line-anchored semantics: an
-    // optional quote, then a run to end-of-line (or the matching quote), so
-    // an unquoted multi-word value like `correct horse battery staple` is
-    // fully covered — stopping at whitespace here would leak the tail.
-    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)|(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD))[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
+    // The identifier prefix stays mandatory so `api_key=…`-style bare names
+    // keep the narrower key_value_secret whitespace-stop rather than eating
+    // a whole line. The value keeps the original quote-aware, line-anchored
+    // semantics: an optional quote, then a run to end-of-line (or the
+    // matching quote), so an unquoted multi-word value like `correct horse
+    // battery staple` is fully covered — stopping at whitespace here would
+    // leak the tail.
+    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
+    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
+  );
+  apply(
+    'dotenv_secret',
+    // Issue #1348 — `token`/`pwd` join the keyword list with an *optional*
+    // identifier prefix so bare `TOKEN=…`/`PWD=…` lines are scrubbed too.
+    // Because both words are common prose (`MAX_TOKENS=512`, `PWD=/home/x`),
+    // the value is gated on a credential shape — ≥8 chars with a letter and
+    // a digit — before the same line-anchored EOL span applies.
+    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)(?=[^\r\n'"]{8,})(?=[^\r\n'"]*[A-Za-z])(?=[^\r\n'"]*[0-9])([^\r\n'"]+)(\2)/gim,
     (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
   );
   apply(
     'key_value_secret',
     // The identifier prefix before the keyword is optional so that bare fields
-    // (`password=…`, `secret: …`, `token=…`, `pwd=…`), not just prefixed ones
-    // (`db_password=…`), are scrubbed — matching the shapes the ingest scanner
-    // flags. The leading `\b` still anchors the match to a word boundary.
+    // (`password=…`, `secret: …`), not just prefixed ones (`db_password=…`),
+    // are scrubbed — matching the shapes the ingest scanner flags. The
+    // leading `\b` still anchors the match to a word boundary.
     // Issue #1348 — the value alternation first tries a quote-delimited run so
     // `password="correct horse battery staple"` redacts the whole phrase, not
-    // just the first word; group 2 is the quote so the inner class can use the
-    // backreference to stop at the matching delimiter.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    // just the first word; group 2 is the quote so the inner class can use
+    // the backreference to stop at the matching delimiter.
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
+  );
+  apply(
+    'key_value_secret',
+    // Issue #1348 — bare `token`/`pwd` keywords, in any identifier position
+    // (`token=…`, `max_tokens=…`). These two words are common prose, so the
+    // bare value uses a stricter shape than the other keywords: at least 8
+    // characters with a letter and a digit — `max_tokens=512`,
+    // `input tokens: 1200` and `pwd: /home/x` stay unredacted while real
+    // credential-shaped values are still caught. Quoted values keep the
+    // permissive span (a quoted assignment is an intentional secret shape).
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])(?=[^\s'",}]{8,})(?=[^\s'",}]*[A-Za-z])(?=[^\s'",}]*[0-9])[^\s'",}]+)/gi,
     (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
   );
   apply(

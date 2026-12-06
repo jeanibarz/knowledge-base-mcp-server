@@ -95,20 +95,23 @@ const RULES_V1: ReadonlyArray<RuleSpec> = [
 //     and query-less external links do not match.
 // Issue #1348 — the v3 rules originally used unbounded `[^\]]*`/`[^)\s]*`
 // quantifiers, which degenerate to O(N²) on adversarial near-matches
-// ("[" x50000 stalled ~18s). The fix is exclusion, not truncation: labels
-// exclude `[` and autolinks exclude `<`, so a run of opens cannot chain one
-// scan into the next near-match; tails exclude `[` and carry a generous
-// bound so `[`-free tails still cost O(1) per start position. Newlines,
-// link titles (`"t"`), and balanced-free `(` remain valid inside a label
-// or URL tail — only the opening delimiter of the next construct is barred.
+// ("[" x50000 stalled ~18s). The linearity fix is *alternation shape*, not
+// truncation: URL tails accept every character except the `](` sequence
+// that would open the next construct (`[^)\]]|\](?!\()`), so brackets,
+// IPv6 hosts, whitespace, titles and `(` are all still flagged; labels
+// exclude `[`/`]` (and `\\` on images, so escaped `\[` alts still match).
+// Each alternative pair is mutually exclusive per position, so every scan
+// position costs O(distance-to-next-construct) and stays linear.
 const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
   {
     id: 'IndirectExfil.MarkdownImage',
-    // Label `[^\[\]]*` accepts newlines and any length (markdown link text
-    // cannot contain an unescaped bracket anyway). The tail accepts
-    // whitespace, `(...)` segments, and `"title"` suffixes; the 8K bound
-    // admits long `data:` image URIs.
-    pattern: /!\[[^\[\]]*\]\(\s*(?:https?:|data:)[^)\[]{0,8192}\)/gi,
+    // The label accepts escaped brackets (`\\[\s\S]`) — `![a\[b](…)` —
+    // plus newlines and arbitrary length. `\\` is itself excluded so a
+    // lone backslash cannot smuggle a bracket. Escaped brackets are only
+    // handled here, not in MarkdownLink, because the `![` prefix gates the
+    // label engine — an escape-aware label reachable from bare `[` opens
+    // would rescan `\[`-runs quadratically.
+    pattern: /!\[(?:\\[\s\S]|[^\[\]\\])*\]\(\s*(?:https?:|data:)(?:[^)\]]|\](?!\())*\)/gi,
   },
   {
     id: 'IndirectExfil.MarkdownLink',
@@ -116,10 +119,13 @@ const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
     // image is only ever reported once (as MarkdownImage). Requires an http(s)
     // target with a `?` query string; the pre-`?` segment excludes `?` itself
     // so the scan reaches the query marker in one pass, while the post-`?`
-    // segment still accepts whitespace/titles. Second alternative: an
-    // autolink whose target carries a query string — `<` is excluded so
-    // nested opens cannot run away.
-    pattern: /(?<!!)\[[^\[\]]*\]\(\s*https?:\/\/[^)\s?\[]{0,2048}\?[^)\[]{0,2048}\)|<https?:\/\/[^>\s<?]{0,2048}\?[^><]{0,2048}>/gi,
+    // segment still accepts whitespace/titles/brackets. Known residual gap:
+    // an escaped bracket inside a *link* label (`[a\[b](…?x=1)`) is not
+    // flagged (an escape-aware label here would reintroduce the `\[`-run
+    // quadratic); main flags it. Second alternative: an autolink whose
+    // target carries a query string — `<` is excluded so nested opens
+    // cannot run away.
+    pattern: /(?<!!)\[[^\[\]]*\]\(\s*https?:\/\/(?:[^)\s?\]]|\](?!\())*\?(?:[^)\]]|\](?!\())*\)|<https?:\/\/[^>\s<?]*\?[^><]*>/gi,
   },
 ];
 
