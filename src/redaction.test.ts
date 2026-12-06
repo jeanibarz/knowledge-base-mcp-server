@@ -394,6 +394,9 @@ describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', ()
     ['scheme-ish runs without ://', 'a-'.repeat(25_000)],
     ['scheme-ish runs with dots', 'a.'.repeat(25_000)],
     ['userinfo runs without @', 'https://a:'.repeat(15_000)],
+    ['repeated token= non-credentials', 'token='.repeat(40_000)],
+    ['repeated pwd: non-credentials', 'pwd:'.repeat(40_000)],
+    ['repeated prefixed token non-credentials', '-token=a'.repeat(40_000)],
   ])('completes within budget on %s', (_label, input) => {
     const startedAt = Date.now();
     redactSecrets(input);
@@ -489,6 +492,29 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
     expect(text).toContain('pwd: /home/x');
     expect(text).toContain('token=[REDACTED]');
     expect(text).not.toContain('aB3xY9kL2mN5pQ8rS1tU');
+  });
+
+  it('counts only actual token/pwd replacements', () => {
+    const { text, summary } = redactSecrets(
+      'note: max_tokens=512 and input tokens: 1200 and token=aa11bb22',
+    );
+    expect(text).toBe('note: max_tokens=512 and input tokens: 1200 and token=[REDACTED]');
+    expect(summary.by_type).toEqual({ key_value_secret: 1 });
+    expect(summary.total).toBe(1);
+  });
+
+  it('does not count matches that were already redacted', () => {
+    for (const input of [
+      'Authorization: Bearer [REDACTED]',
+      '{"token":"[REDACTED]"}',
+      'DB_PASSWORD=[REDACTED]',
+      'token="[REDACTED]"',
+    ]) {
+      const { text, summary } = redactSecrets(input);
+      expect(text).toBe(input);
+      expect(summary.total).toBe(0);
+      expect(summary.by_type).toEqual({});
+    }
   });
 
   it('applies the same value gate to line-anchored TOKEN=/PWD= dotenv entries', () => {

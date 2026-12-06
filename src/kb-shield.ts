@@ -119,12 +119,13 @@ const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
     // image is only ever reported once (as MarkdownImage). Requires an http(s)
     // target with a `?` query string; the pre-`?` segment excludes `?` itself
     // so the scan reaches the query marker in one pass, while the post-`?`
-    // segment still accepts whitespace/titles/brackets. Known residual gap:
-    // an escaped bracket inside a *link* label (`[a\[b](…?x=1)`) is not
-    // flagged (an escape-aware label here would reintroduce the `\[`-run
-    // quadratic); main flags it. Second alternative: an autolink whose
-    // target carries a query string — `<` is excluded so nested opens
-    // cannot run away.
+    // segment still accepts whitespace/titles/brackets. An escaped opening
+    // bracket in a link label (`[a\[b](...?...`) can still flag from the
+    // inner `[b](...)` start, with a narrower span than main; an escaped
+    // closing bracket like `[a\]b](...)` is not flagged on main or here.
+    // An escape-aware label here would rescan `\[` runs quadratically.
+    // Second alternative: an autolink whose target carries a query string —
+    // `<` is excluded so nested opens cannot run away.
     pattern: /(?<!!)\[[^\[\]]*\]\(\s*https?:\/\/(?:[^)\s?\]]|\](?!\())*\?(?:[^)\]]|\](?!\())*\)|<https?:\/\/[^>\s<?]*\?[^><]*>/gi,
   },
 ];

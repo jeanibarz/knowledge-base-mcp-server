@@ -24,8 +24,9 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   ): void => {
     let count = 0;
     text = text.replace(pattern, (...args: string[]) => {
-      count++;
-      return replacer(...args);
+      const replacement = replacer(...args);
+      if (replacement !== args[0]) count++;
+      return replacement;
     });
     if (count > 0) byType[type] = (byType[type] ?? 0) + count;
   };
@@ -103,8 +104,16 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // `input tokens: 1200` and `pwd: /home/x` stay unredacted while real
     // credential-shaped values are still caught. Quoted values keep the
     // permissive span (a quoted assignment is an intentional secret shape).
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])(?=[^\s'",}]{8,})(?=[^\s'",}]*[A-Za-z])(?=[^\s'",}]*[0-9])[^\s'",}]+)/gi,
-    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    (match, prefix, quote, _quotedValue, bare) => {
+      if (
+        bare !== undefined &&
+        !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))
+      ) {
+        return match;
+      }
+      return `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`;
+    },
   );
   apply(
     'bearer_token',
