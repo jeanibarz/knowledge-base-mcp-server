@@ -937,16 +937,21 @@ export class FaissIndexManager {
       batches.push(documentsToAdd.slice(offset, offset + this.indexingBatchSize));
     }
 
+    let twoPhaseProgress = false;
     const emitEmbeddingProgress = async (
       batch: readonly Document[],
       batchIndex: number,
     ): Promise<void> => {
       processedChunks += batch.length;
       if (!opts?.onProgress) return;
+      // Two-phase (SQ8 pre-embed) builds count each chunk once when embedded
+      // and once when inserted, so the bar only reaches 100% after the last
+      // insert.
+      const reportedChunks = twoPhaseProgress ? Math.floor(processedChunks / 2) : processedChunks;
 
       const phaseElapsedMs = Date.now() - embedStartedAtMs;
       const throughputChunksPerSecond = phaseElapsedMs > 0
-        ? processedChunks / (phaseElapsedMs / 1000)
+        ? reportedChunks / (phaseElapsedMs / 1000)
         : null;
       const lastSource = batch[batch.length - 1]?.metadata?.source;
       await opts.onProgress({
@@ -956,7 +961,7 @@ export class FaissIndexManager {
         modelId: this.modelId,
         phase: 'embed',
         phaseStatus: 'progress',
-        processedChunks,
+        processedChunks: reportedChunks,
         totalChunks: documentsToAdd.length,
         batchIndex,
         batchCount,
@@ -976,7 +981,6 @@ export class FaissIndexManager {
     // range. No extra embedding calls: the sample is drawn from vectors we
     // already hold. Inserts then run in order from the embedded batches.
     let sq8TrainingVectors: number[] | undefined;
-    let preEmbedded: EmbeddedDocumentsBatch[] | null = null;
 
     const insertEmbeddedBatch = async (
       embedded: EmbeddedDocumentsBatch,
@@ -998,7 +1002,7 @@ export class FaissIndexManager {
       } else {
         await this.faissIndex.addEmbeddedDocuments(embedded);
       }
-      if (preEmbedded === null) await emitEmbeddingProgress(embedded.documents, batchIndex);
+      await emitEmbeddingProgress(embedded.documents, batchIndex);
     };
 
     if (
@@ -1007,6 +1011,7 @@ export class FaissIndexManager {
       this.indexType === 'sq8' &&
       batches.length > 1
     ) {
+      twoPhaseProgress = true;
       const results: EmbeddedDocumentsBatch[] = new Array(batches.length);
       let nextBatch = 0;
       const worker = async (): Promise<void> => {
@@ -1025,7 +1030,6 @@ export class FaissIndexManager {
       await Promise.all(
         Array.from({ length: Math.min(this.indexingConcurrency, batches.length) }, () => worker()),
       );
-      preEmbedded = results;
       sq8TrainingVectors = buildTrainingVectors(
         results.flatMap((batch) => batch.vectors),
         SQ8_TRAINING_SAMPLE_SIZE,

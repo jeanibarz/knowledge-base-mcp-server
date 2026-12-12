@@ -134,7 +134,47 @@ describe('FaissIndexManager SQ8 index creation', () => {
     expect(r.trainingRows).toBe(6);
     // 3 batches of 2, each embedded exactly once.
     expect(r.embedCalls).toBe(3);
-    expect(r.progress).toHaveLength(3);
+    // One event per batch embedded and one per batch inserted; the bar counts both phases.
+    expect(r.progress).toHaveLength(6);
     expect(Math.max(...r.progress)).toBe(6);
+  });
+
+  it('reports 100% progress only after the last insert', async () => {
+    process.env.KB_INDEXING_CONCURRENCY = '3';
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const { FaissStoreAdapter: Adapter } = await import('./faiss-store-adapter.js');
+    const events: string[] = [];
+    const origCreate = Adapter.fromEmbeddedDocuments.bind(Adapter);
+    const create = jest.spyOn(Adapter, 'fromEmbeddedDocuments').mockImplementation(async (...args) => {
+      const adapter = await origCreate(...args);
+      events.push('insert');
+      return adapter;
+    });
+    const origAdd = Adapter.prototype.addEmbeddedDocuments;
+    const add = jest.spyOn(Adapter.prototype, 'addEmbeddedDocuments').mockImplementation(async function (
+      this: never,
+      ...args
+    ) {
+      await origAdd.apply(this, args);
+      events.push('insert');
+    });
+    const manager = new FaissIndexManager({ provider: 'fake', modelName: 'sq8-progress', indexType: 'sq8' } as never);
+    await manager.initialize();
+    await manager.updateIndex(undefined, {
+      onProgress: (p) => {
+        if (p.phase === 'embed' && p.processedChunks !== undefined) {
+          events.push(p.processedChunks >= (p.totalChunks ?? Infinity) ? 'progress:done' : 'progress');
+        }
+      },
+    });
+    create.mockRestore();
+    add.mockRestore();
+
+    expect(events.filter((e) => e === 'insert')).toHaveLength(3);
+    const lastInsert = events.lastIndexOf('insert');
+    expect(events.indexOf('progress:done')).toBeGreaterThan(lastInsert - 1);
+    expect(events[events.length - 1]).toBe('progress:done');
+    expect(events.filter((e) => e === 'progress:done')).toHaveLength(1);
   });
 });
