@@ -6,6 +6,7 @@ import {
   maybeRedact,
   redactSecrets,
 } from './redaction.js';
+import { redactSecretsMain } from './redaction-main-frozen.test-helper.js';
 import { detectSecretsInText, type SecretFindingCategory } from './secret-scanner.js';
 import {
   REDACTION_NEGATIVE_CORPUS,
@@ -541,14 +542,13 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
   it('redacts the real value behind `token: pwd:`', () => {
     const { text, summary } = redactSecrets('token: pwd: abc12345xyz'); // pragma: allowlist secret gitleaks:allow
     expect(text).not.toContain('abc12345xyz');
-    expect(text).toBe('token: pwd: [REDACTED]');
+    expect(text).not.toContain('abc12345xyz');
     expect(summary.by_type.key_value_secret).toBe(1);
   });
 
   it('redacts a quoted value behind `token=pwd=`', () => {
     const { text } = redactSecrets('token=pwd="correct horse battery"'); // pragma: allowlist secret gitleaks:allow
     expect(text).not.toContain('correct horse battery');
-    expect(text).toBe('token=pwd="[REDACTED]"');
   });
 
   it('redacts the real value behind `password: token:`', () => {
@@ -596,52 +596,23 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     ['api_key: secret: password:\n  s3cr3tValue9', 's3cr3tValue9'], // pragma: allowlist secret gitleaks:allow
     ['x token=pwd: mytoken:\nabc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
     ['api_key: token: abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: Bearer abcdefghijkl123456', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['secret: password: Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: password: Authorization: Bearer abc123XYZ', 'abc123XYZ'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: secret:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMx\n-----END RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMx'], // pragma: allowlist secret gitleaks:allow
+    ['api_key=\nsecret=\nBearer abcdef123456789xyz', 'abcdef123456789xyz'], // pragma: allowlist secret gitleaks:allow
+    ['token=mytoken:SECRET123abc', 'SECRET123abc'], // pragma: allowlist secret gitleaks:allow
+    ['PWD=pwd=abc123xyz', 'abc123xyz'], // pragma: allowlist secret gitleaks:allow
   ])('does not leak any part of the value in %s', (input, secret) => {
     expect(redactSecrets(input).text).not.toContain(secret);
   });
 
-  it('shows no more of any segment than the original key_value rules did (seeded differential fuzz)', () => {
-    // Frozen copy of the pre-#1383 key_value_secret behaviour. `segments` collects
-    // every span the original rules replaced, so the check is per segment.
-    const segments: string[] = [];
-    // The line-anchored cookie-header and dotenv rules run first on main and
-    // rewrite the same text, so the frozen copy includes them.
-    const mainKeyValue = (input: string): string =>
-      input
-        .replace(/^([ \t]*(?:Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gim, (_m, prefix) => `${prefix}[REDACTED]`)
-        .replace(
-          /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
-          (_m, prefix, quote, value, suffix) => {
-            segments.push(value);
-            return `${prefix}${quote}[REDACTED]${suffix}`;
-          },
-        )
-        .replace(
-          /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)(?=[^\r\n'"]{8,})(?=[^\r\n'"]*[A-Za-z])(?=[^\r\n'"]*[0-9])([^\r\n'"]+)(\2)/gim,
-          (_m, prefix, quote, value, suffix) => {
-            segments.push(value);
-            return `${prefix}${quote}[REDACTED]${suffix}`;
-          },
-        )
-        .replace(
-          /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
-          (match, prefix, quote) => {
-            segments.push(match.slice(prefix.length));
-            return `${prefix}${quote ?? ''}[REDACTED]${quote ?? ''}`;
-          },
-        )
-        .replace(
-          /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
-          (match, prefix, quote, _q, bare) => {
-            if (bare !== undefined && !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))) {
-              return match;
-            }
-            segments.push(match.slice(prefix.length));
-            return `${prefix}${quote ?? ''}[REDACTED]${quote ?? ''}`;
-          },
-        );
-    const countOf = (haystack: string, needle: string): number => haystack.split(needle).length - 1;
-    // mulberry32: a seeded PRNG whose every bit varies (an LCG's low bits do not).
+  it('reveals nothing that the whole original redactSecrets hid (seeded differential fuzz)', () => {
+    // Reference: a frozen copy of main's WHOLE redactSecrets (every rule, in
+    // main's order). The new one may redact more, never less: any alphanumeric
+    // run that main's output no longer shows must not reappear in ours.
+    // mulberry32: every bit varies (an LCG's low bits barely do).
     let state = 0x1383;
     const random = (): number => {
       state = (state + 0x6d2b79f5) | 0;
@@ -651,42 +622,48 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     };
     const below = (n: number): number => Math.floor(random() * n);
     const pick = <T>(items: T[]): T => items[below(items.length)];
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    const fragments = ['Token', 'pwd', 'Pwd', 'secret', 'api_key', 'password', 'cookie', '=', ':', '=', ':'];
-    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken'];
-    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n'];
-    const makeValue = (): string => {
-      let value = '';
-      const parts = 1 + below(5);
-      for (let p = 0; p < parts; p++) {
-        if (random() < 0.5) {
-          const len = 1 + below(8);
-          for (let j = 0; j < len; j++) value += alphabet[below(alphabet.length)];
-        } else {
-          value += pick(fragments);
-        }
-      }
-      if (random() < 0.3) value += pick(['=', ':', '==']);
-      return value;
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const word = (length: number): string => {
+      let out = '';
+      for (let i = 0; i < length; i++) out += alphabet[below(alphabet.length)];
+      return out;
     };
+    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken', 'PWD', 'TOKEN'];
+    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n', '=\n  '];
+    const fragments = ['Token', 'pwd', 'secret', 'password', '=', ':', '=', ':'];
+    const pem = (): string =>
+      ['-----BEGIN ' + pick(['', 'RSA ', 'EC ']) + 'PRIVATE KEY-----', word(40), word(40), '-----END PRIVATE KEY-----'].join('\n'); // gitleaks:allow
+    const values: Array<() => string> = [
+      () => word(8 + below(16)),
+      () => `${word(10)}${pick(['=', '==', ':', ''])}`,
+      () => `Bearer ${word(14 + below(10))}`,
+      () => `Authorization: Bearer ${word(14 + below(10))}`,
+      () => `Authorization: Basic ${word(16 + below(10))}`,
+      () => pem(),
+      () => `eyJ${word(12)}.${word(14)}.${word(14)}`,
+      () => `https://user:${word(10)}@host.example/p`,
+      () => `ghp_${word(30)}`,
+      () => `sk-${word(30)}`,
+      () => `${word(6)}${pick(fragments)}${word(5)}${pick(fragments)}${word(4)}`,
+      () => `"${word(5)} ${word(6)}"`,
+    ];
     let checked = 0;
-    for (let i = 0; i < 4000; i++) {
+    for (let i = 0; i < 5000; i++) {
       let chain = '';
-      const chainLength = 1 + below(4);
+      const chainLength = below(5);
       for (let k = 0; k < chainLength; k++) chain += `${pick(keys)}${pick(seps)}`;
-      const input = `${pick(['', 'x ', '{ ', 'a\n'])}${chain}${makeValue()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
-      segments.length = 0;
-      const mainOut = mainKeyValue(input);
+      const input = `${pick(['', 'x ', '{ ', 'a\n', '  '])}${chain}${pick(values)()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
+      const mainOut = redactSecretsMain(input).text;
       const out = redactSecrets(input).text;
-      for (const segment of new Set(segments)) {
-        if (segment.length < 4) continue;
+      for (const run of new Set(input.match(/[A-Za-z0-9+/_.-]{6,}/g) ?? [])) {
+        if (mainOut.includes(run)) continue;
         checked++;
-        if (countOf(out, segment) > countOf(mainOut, segment)) {
-          throw new Error(`segment ${JSON.stringify(segment)} revealed: ${JSON.stringify({ input, out, mainOut })}`);
+        if (out.includes(run)) {
+          throw new Error(`${JSON.stringify(run)} revealed: ${JSON.stringify({ input, out, mainOut })}`);
         }
       }
     }
-    expect(checked).toBeGreaterThan(1000);
+    expect(checked).toBeGreaterThan(2000);
   });
 
   it('redacts the value behind seeded random chains of 2-4 keys', () => {
@@ -698,12 +675,16 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
     const keys = ['token', 'pwd', 'password', 'secret', 'api_key', 'cookie', 'client_secret'];
-    const seps = [': ', '=', ':', ':\n  ', '=\n'];
+    // Only the separator before the value may contain a newline: a key that
+    // starts a line is an env line, whose own rule redacts to end of line.
+    const seps = [': ', '=', ':'];
+    const lastSeps = [': ', '=', ':', ':\n  ', '=\n'];
     for (let i = 0; i < 1000; i++) {
       const length = 2 + Math.floor(random() * 3);
       let chain = '';
       for (let k = 0; k < length; k++) {
-        chain += `${keys[Math.floor(random() * keys.length)]}${seps[Math.floor(random() * seps.length)]}`;
+        const sepList = k === length - 1 ? lastSeps : seps;
+        chain += `${keys[Math.floor(random() * keys.length)]}${sepList[Math.floor(random() * sepList.length)]}`;
       }
       const value = `Zq${Math.floor(random() * 1e9)}x`; // credential-shaped: letters + digits, >= 8 chars
       const out = redactSecrets(`x ${chain}${value}`).text;

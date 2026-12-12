@@ -22,9 +22,11 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
 // It never edits a key, a separator or any other text, so it cannot reveal
 // anything the original rules would have redacted: it only removes the value
 // that the original rules' match swallowed the inner key in front of.
-// Doing it before the original rules (rather than after) matters for
-// `password: token: <value>`, where the generic rule would otherwise replace the
-// inner `token:` key and erase the chain it needs to see.
+// It runs after the URL/header/JSON rules and before the env-line and
+// `key_value_secret` rules. Earlier would hide text the header rules key on; later
+// is too late for `password: token: <value>` (the generic rule replaces the inner
+// `token:` key and erases the chain) and for env lines like `api_key=\nsecret=`
+// whose `\s*` swallows the next line.
 //
 // The scan is linear: each key element is consumed once by a sticky regex, and
 // every repetition is bounded by the `{0,63}` identifier limits (#1348).
@@ -37,6 +39,10 @@ const CHAIN_KEY_NEXT = new RegExp(CHAIN_KEY_SOURCE, 'iy');
 const UNGATED_KEYWORD =
   /(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)/i;
 const CHAIN_KEY_PROBE = new RegExp(CHAIN_KEY_SOURCE, 'i');
+// Values that start a multi-token secret redacted by a rule that runs AFTER
+// key_value_secret (`Bearer <token>`, PEM blocks). Replacing only their first
+// word here would hide the start the later rule keys on and leave the rest.
+const LATER_RULE_VALUE = /^(?:Bearer|-----BEGIN)/i;
 const CHAIN_QUOTED_VALUE = /(['"])((?!\1)[^\r\n])+\1/y;
 const CHAIN_BARE_VALUE = /[^\s'",}]+/y;
 
@@ -44,7 +50,20 @@ const containsChainKey = (value: string): boolean => {
   return CHAIN_KEY_PROBE.test(value);
 };
 
-function redactChainedKeyValues(input: string): { text: string; count: number } {
+// True when `index` is the first non-blank character of its line, i.e. where the
+// line-anchored env-line rules could start matching.
+function startsLine(input: string, index: number): boolean {
+  let j = index - 1;
+  while (j >= 0 && (input[j] === ' ' || input[j] === '\t')) j--;
+  return j < 0 || input[j] === '\n' || input[j] === '\r';
+}
+
+// `deferLineStart` is set for the call that runs before the env-line rules: it
+// leaves chains with a line-anchored key to the call after them.
+function redactChainedKeyValues(
+  input: string,
+  deferLineStart: boolean,
+): { text: string; count: number } {
   let out = '';
   let last = 0;
   let count = 0;
@@ -54,6 +73,11 @@ function redactChainedKeyValues(input: string): { text: string; count: number } 
     const first = CHAIN_KEY_FIND.exec(input);
     if (!first) break;
     let end = first.index + first[0].length;
+    // Everything after the first key's separator (the inner keys and the value)
+    // is redacted together, as main does when the first key's value run is
+    // `pwd:value` — hiding inner key text main would also have hidden.
+    const innerStart = end;
+    let lineAnchored = startsLine(input, first.index);
     let keys = 1;
     let lastKey = first[0];
     for (;;) {
@@ -61,11 +85,15 @@ function redactChainedKeyValues(input: string): { text: string; count: number } 
       const next = CHAIN_KEY_NEXT.exec(input);
       if (!next) break;
       keys++;
+      lineAnchored ||= startsLine(input, end);
       lastKey = next[0];
       end += next[0].length;
     }
     pos = end;
     if (keys < 2) continue;
+    // A line-anchored chain is left for the call after the env-line rules,
+    // which redact such a line to its end (and need its text intact to do so).
+    if (deferLineStart && lineAnchored) continue;
 
     CHAIN_QUOTED_VALUE.lastIndex = end;
     const quoted = CHAIN_QUOTED_VALUE.exec(input);
@@ -73,7 +101,7 @@ function redactChainedKeyValues(input: string): { text: string; count: number } 
     // original rules: they find that inner key on their own, and replacing the
     // token here would erase the key (and its value) they would have redacted.
     if (quoted && !containsChainKey(quoted[0])) {
-      out += `${input.slice(last, end)}${quoted[1]}${REDACTION_PLACEHOLDER}${quoted[1]}`;
+      out += `${input.slice(last, innerStart)}${REDACTION_PLACEHOLDER}`;
       last = end + quoted[0].length;
       pos = last;
       count++;
@@ -81,10 +109,17 @@ function redactChainedKeyValues(input: string): { text: string; count: number } 
     }
     CHAIN_BARE_VALUE.lastIndex = end;
     const bare = CHAIN_BARE_VALUE.exec(input)?.[0];
-    if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER) || containsChainKey(bare)) continue;
+    if (
+      bare === undefined ||
+      bare.startsWith(REDACTION_PLACEHOLDER) ||
+      LATER_RULE_VALUE.test(bare) ||
+      containsChainKey(bare)
+    ) {
+      continue;
+    }
     const gated = !UNGATED_KEYWORD.test(lastKey);
     if (gated && !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))) continue;
-    out += `${input.slice(last, end)}${REDACTION_PLACEHOLDER}`;
+    out += `${input.slice(last, innerStart)}${REDACTION_PLACEHOLDER}`;
     last = end + bare.length;
     pos = last;
     count++;
@@ -114,11 +149,12 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   // (`{0,30}`/`{0,63}`/`{1,64}`/`{1,255}`). Unbounded versions degenerated to
   // O(N²) on near-match runs ("a-" x25000 stalled ~3.8s); bounded, each start
   // position costs O(1) and redaction stays linear.
-  {
-    const chained = redactChainedKeyValues(text);
+  const applyChain = (deferLineStart: boolean): void => {
+    const chained = redactChainedKeyValues(text, deferLineStart);
     text = chained.text;
     if (chained.count > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + chained.count;
-  }
+  };
+
   apply(
     'credential_url',
     // Issue #1348 — only the scheme is bounded: `a-`×N stalls came from
@@ -144,6 +180,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")([^"]+)(")/gi,
     (_match, prefix, _value, suffix) => `${prefix}${REDACTION_PLACEHOLDER}${suffix}`,
   );
+  applyChain(true);
   apply(
     'dotenv_secret',
     // The identifier prefix stays mandatory so `api_key=…`-style bare names
@@ -166,6 +203,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)(?=[^\r\n'"]{8,})(?=[^\r\n'"]*[A-Za-z])(?=[^\r\n'"]*[0-9])([^\r\n'"]+)(\2)/gim,
     (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
   );
+  applyChain(false);
   apply(
     'key_value_secret',
     // The identifier prefix before the keyword is optional so that bare fields
