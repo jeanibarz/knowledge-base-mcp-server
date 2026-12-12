@@ -127,10 +127,22 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
         continue;
       }
       if (isDanglingKey(bare)) {
+        // Main redacted the value itself whenever the gate passed; keep that.
+        const valueRedacted = !gated || hasCredentialShape(bare);
         const tail = scanChainTail(src, matchEnd, gated, !gated);
+        if (!tail.redacted && gated) {
+          if (!valueRedacted) {
+            pattern.lastIndex = tail.end;
+            continue;
+          }
+          out += `${src.slice(last, m.index)}${prefix}${REDACTION_PLACEHOLDER}`;
+          last = matchEnd;
+          pattern.lastIndex = matchEnd;
+          count++;
+          continue;
+        }
         pattern.lastIndex = tail.end;
-        if (gated && !tail.redacted) continue;
-        const head = gated ? match : `${prefix}${REDACTION_PLACEHOLDER}`;
+        const head = valueRedacted ? `${prefix}${REDACTION_PLACEHOLDER}` : match;
         const replacement = `${head}${tail.out}`;
         out += `${src.slice(last, m.index)}${replacement}`;
         last = tail.end;

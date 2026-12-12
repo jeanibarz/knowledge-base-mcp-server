@@ -586,28 +586,87 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     ['access_token=refresh_token=abc', 'refresh_token=abc'], // pragma: allowlist secret gitleaks:allow
     ['password=mypassword=abc123XYZ', 'abc123XYZ'], // pragma: allowlist secret gitleaks:allow
     ['api-key=apikey=12345678abc', '12345678abc'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9=', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9= foo', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
+    ['x pwd=Pwd12345abc:', 'Pwd12345abc'], // pragma: allowlist secret gitleaks:allow
+    ['{ token: Ab1pwdCDEFG= }', 'Ab1pwdCDEFG'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9= secret1234ab', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
   ])('does not leak any part of the value in %s', (input, secret) => {
     expect(redactSecrets(input).text).not.toContain(secret);
   });
 
-  it('never leaks random base64url values behind secret keys (seeded fuzz)', () => {
+  it('reveals nothing that the original key_value rules redacted (seeded differential fuzz)', () => {
+    // Frozen copy of the pre-#1383 key_value_secret behaviour: the reference
+    // for "what main redacted".
+    const mainKeyValue = (input: string): string =>
+      input
+        .replace(
+          /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+          (_m, prefix, quote) => `${prefix}${quote ?? ''}[REDACTED]${quote ?? ''}`,
+        )
+        .replace(
+          /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+          (match, prefix, quote, _q, bare) =>
+            bare !== undefined && !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))
+              ? match
+              : `${prefix}${quote ?? ''}[REDACTED]${quote ?? ''}`,
+        );
     let seed = 0x1383;
     const next = (): number => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed;
     };
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=:';
-    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd'];
-    for (const key of keys) {
-      for (let i = 0; i < 300; i++) {
-        let value = '';
-        const len = 8 + (next() % 24);
-        for (let j = 0; j < len; j++) value += alphabet[next() % alphabet.length];
-        // Anchor to a real credential shape: a letter, a digit, no edge separators.
-        value = `Q7${value.replace(/^[:=]+|[:=]+$/g, '')}z9`;
-        const input = `${key}=${value}`;
-        expect(redactSecrets(input).text).not.toContain(value);
+    const pick = <T>(items: T[]): T => items[next() % items.length];
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const fragments = ['Token', 'pwd', 'Pwd', 'secret', 'api_key', 'password', 'cookie', '=', ':', '=', ':'];
+    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token'];
+    const templates = [
+      (k: string, v: string) => `${k}=${v}`,
+      (k: string, v: string) => `x ${k}=${v}`,
+      (k: string, v: string) => `x ${k}: ${v} foo`,
+      (k: string, v: string) => `{ ${k}: ${v} }`,
+      (k: string, v: string) => `x ${k}=${v} y${k}=zz`,
+    ];
+    let checked = 0;
+    for (let i = 0; i < 2000; i++) {
+      let value = '';
+      const parts = 1 + (next() % 5);
+      for (let p = 0; p < parts; p++) {
+        if (next() % 2 === 0) {
+          const len = 1 + (next() % 8);
+          for (let j = 0; j < len; j++) value += alphabet[next() % alphabet.length];
+        } else {
+          value += pick(fragments);
+        }
       }
+      if (next() % 3 === 0) value += pick(['=', ':', '==']);
+      const input = pick(templates)(pick(keys), value);
+      const mainOut = mainKeyValue(input);
+      if (mainOut === input) continue;
+      // The text main replaced is whatever sits between the common prefix and
+      // suffix of input and mainOut.
+      let head = 0;
+      while (head < input.length && input[head] === mainOut[head]) head++;
+      let tail = 0;
+      while (
+        tail < input.length - head &&
+        input[input.length - 1 - tail] === mainOut[mainOut.length - 1 - tail]
+      ) {
+        tail++;
+      }
+      const redactedByMain = input.slice(head, input.length - tail);
+      if (redactedByMain.length < 4) continue;
+      const out = redactSecrets(input).text;
+      // Text before the redacted span is untouched by both; the span itself
+      // (and what follows) must not survive. Skipping the shared prefix keeps
+      // a key name that happens to equal the value from being a false hit.
+      if (!out.startsWith(input.slice(0, head))) continue;
+      checked++;
+      expect({ input, out: out.slice(head) }).toEqual({
+        input,
+        out: expect.not.stringContaining(redactedByMain),
+      });
     }
+    expect(checked).toBeGreaterThan(500);
   });
 });
