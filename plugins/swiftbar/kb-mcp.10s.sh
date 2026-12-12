@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <xbar.title>KB MCP</xbar.title>
-# <xbar.version>v1.1</xbar.version>
+# <xbar.version>v1.2</xbar.version>
 # <xbar.author>Svend Gundestrup</xbar.author>
 # <xbar.desc>Status + control for the launchd-managed knowledge-base MCP server</xbar.desc>
 # <xbar.dependencies>bash,curl</xbar.dependencies>
@@ -31,6 +31,13 @@ STATUS_HELPER="$REPO/plugins/swiftbar/kb-mcp-reindex-status.sh"
 BACKFILL_HELPER="$REPO/plugins/swiftbar/kb-mcp-backfill.sh"
 UNINSTALL="$REPO/plugins/swiftbar/kb-mcp-uninstall.sh"
 UPDATER="$REPO/plugins/swiftbar/update.sh"
+
+# SwiftBar splits a menu line on whitespace, so a path with a space must be
+# wrapped in quotes: bash="/a b/x.sh" param1="/c d". Pick the quote char the
+# value does not contain.
+sbq() {
+  if [[ $1 == *\"* && $1 != *\'* ]]; then printf "'%s'" "$1"; else printf '"%s"' "$1"; fi
+}
 
 # Remote version check — tracks the highest vetted swiftbar/v* release tag,
 # falling back to main's VERSION until the first tag is cut. Throttled to once
@@ -149,32 +156,32 @@ else
   echo "index: idle | size=11 color=gray"
 fi
 echo "---"
-echo "Rebuild + restart | bash=$HELPER terminal=true refresh=true"
+echo "Rebuild + restart | bash=$(sbq "$HELPER") terminal=true refresh=true"
 if [[ -f $STATUS_HELPER ]]; then
-  echo "Reindex status… | bash=$STATUS_HELPER terminal=true refresh=true"
+  echo "Reindex status… | bash=$(sbq "$STATUS_HELPER") terminal=true refresh=true"
 else
   # Backstop for issue #1242: a v1.0 update.sh fetches only the files on its
   # own (older) list. It usually runs on into the newer update.sh it just
   # copied over itself, which fetches the full set (test.sh pins that), but if
   # the helper is still missing, re-running the installed update.sh repairs it.
-  echo "Reindex status… (helper missing — repair) | bash=$UPDATER terminal=true refresh=true"
+  echo "Reindex status… (helper missing — repair) | bash=$(sbq "$UPDATER") terminal=true refresh=true"
 fi
 if [[ -f $BACKFILL_HELPER ]]; then
-  echo "Context backfill${CTX_PENDING} | bash=$BACKFILL_HELPER terminal=true refresh=true"
+  echo "Context backfill${CTX_PENDING} | bash=$(sbq "$BACKFILL_HELPER") terminal=true refresh=true"
 fi
 echo "Restart | bash=/bin/launchctl param1=kickstart param2=-k param3=$DOMAIN terminal=false refresh=true"
 echo "Stop | bash=/bin/launchctl param1=bootout param2=$DOMAIN terminal=false refresh=true"
-echo "Start | bash=/bin/launchctl param1=bootstrap param2=gui/$(id -u) param3=$PLIST terminal=false refresh=true"
+echo "Start | bash=/bin/launchctl param1=bootstrap param2=gui/$(id -u) param3=$(sbq "$PLIST") terminal=false refresh=true"
 echo "---"
-echo "Open error log | bash=/usr/bin/open param1=-a param2=Console param3=$LOG_ERR terminal=false"
-echo "Open out log | bash=/usr/bin/open param1=-a param2=Console param3=$LOG_OUT terminal=false"
-echo "Edit Devin MCP config | bash=/usr/bin/open param1=-t param2=$MCP_CFG terminal=false"
+echo "Open error log | bash=/usr/bin/open param1=-a param2=Console param3=$(sbq "$LOG_ERR") terminal=false"
+echo "Open out log | bash=/usr/bin/open param1=-a param2=Console param3=$(sbq "$LOG_OUT") terminal=false"
+echo "Edit Devin MCP config | bash=/usr/bin/open param1=-t param2=$(sbq "$MCP_CFG") terminal=false"
 echo "---"
 echo "Health endpoint | href=$HEALTH" # NOSONAR
 echo "Advanced"
 if [[ $UPDATE_AVAIL -eq 1 ]]; then
   echo "-- Update available: $LOCAL_VER → $REMOTE_VER | color=#c62828"
-  echo "-- Run update | bash=$UPDATER terminal=true refresh=true"
+  echo "-- Run update | bash=$(sbq "$UPDATER") terminal=true refresh=true"
 fi
-echo "-- Check for updates | bash=/bin/rm param1=-f param2=$CACHE terminal=false refresh=true"
-echo "-- Uninstall plugin… | bash=$UNINSTALL terminal=false refresh=true"
+echo "-- Check for updates | bash=/bin/rm param1=-f param2=$(sbq "$CACHE") terminal=false refresh=true"
+echo "-- Uninstall plugin… | bash=$(sbq "$UNINSTALL") terminal=false refresh=true"

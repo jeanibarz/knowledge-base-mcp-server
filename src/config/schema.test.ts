@@ -772,3 +772,14 @@ describe('CONFIG_SCHEMA alignment & bounds (#1352)', () => {
     ]));
   });
 });
+
+describe('KB_ASK_REDACT_OUTBOUND displayed default is endpoint-aware (#1384)', () => {
+  const spec = CONFIG_SCHEMA.find((s) => s.name === 'KB_ASK_REDACT_OUTBOUND');
+
+  it('defaults on when an env-configured LLM endpoint is remote, off otherwise', () => {
+    expect(spec?.defaultValue?.({ KB_GATE_LLM_ENDPOINT: 'https://x.example/v1' })).toBe('on');
+    expect(spec?.defaultValue?.({ KB_LLM_PROVIDER: 'openrouter' })).toBe('on');
+    expect(spec?.defaultValue?.({ KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/v1' })).toBe('off');
+    expect(spec?.defaultValue?.({})).toBe('off');
+  });
+});

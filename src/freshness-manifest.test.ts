@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  checkFreshnessManifest,
   computeFreshnessManifestFilterHash,
   freshnessManifestPath,
   readFreshnessManifest,
@@ -187,6 +188,49 @@ describe('freshness manifest', () => {
       kbRootDir: kbRoot,
       indexMtimeMs: 2000,
     })).resolves.toBeNull();
+  });
+
+  it('classifies kb_root and model_id changes as root_mismatch but mtime drift as unavailable (#1381)', async () => {
+    const tempDir = await mkTempDir();
+    const kbRoot = path.join(tempDir, 'kbs');
+    const modelDir = path.join(tempDir, '.faiss', 'models', 'huggingface__test');
+    await fsp.mkdir(path.join(kbRoot, 'alpha'), { recursive: true });
+    await fsp.writeFile(path.join(kbRoot, 'alpha', 'doc.md'), '# doc\n', 'utf-8');
+    await writeFreshnessManifest({
+      modelId: 'huggingface__test',
+      modelDir,
+      kbRootDir: kbRoot,
+      indexMtimeMs: 1000,
+    });
+    const base = { modelId: 'huggingface__test', modelDir, kbRootDir: kbRoot, indexMtimeMs: 1000 };
+
+    expect((await checkFreshnessManifest(base)).status).toBe('fresh');
+    expect((await checkFreshnessManifest({ ...base, kbRootDir: path.join(tempDir, 'moved') })).status)
+      .toBe('root_mismatch');
+    expect((await checkFreshnessManifest({ ...base, modelId: 'huggingface__other' })).status)
+      .toBe('root_mismatch');
+    expect((await checkFreshnessManifest({ ...base, indexMtimeMs: 2000 })).status)
+      .toBe('unavailable');
+  });
+
+  it('treats a trailing slash or a symlinked kb root as the same root (#1381)', async () => {
+    const tempDir = await mkTempDir();
+    const kbRoot = path.join(tempDir, 'kbs');
+    const link = path.join(tempDir, 'kbs-link');
+    const modelDir = path.join(tempDir, '.faiss', 'models', 'huggingface__test');
+    await fsp.mkdir(path.join(kbRoot, 'alpha'), { recursive: true });
+    await fsp.writeFile(path.join(kbRoot, 'alpha', 'doc.md'), '# doc\n', 'utf-8');
+    await fsp.symlink(kbRoot, link);
+    await writeFreshnessManifest({
+      modelId: 'huggingface__test',
+      modelDir,
+      kbRootDir: kbRoot,
+      indexMtimeMs: 1000,
+    });
+    const base = { modelId: 'huggingface__test', modelDir, indexMtimeMs: 1000 };
+
+    expect((await checkFreshnessManifest({ ...base, kbRootDir: `${kbRoot}/` })).status).toBe('fresh');
+    expect((await checkFreshnessManifest({ ...base, kbRootDir: link })).status).toBe('fresh');
   });
 
   it('hashes filter config deterministically', () => {
