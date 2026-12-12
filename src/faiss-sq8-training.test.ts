@@ -8,21 +8,24 @@ import * as path from 'path';
 import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { Document } from '@langchain/core/documents';
 import { FaissStoreAdapter } from './faiss-store-adapter.js';
-import { selectTrainingSample } from './faiss-indexing-embeddings.js';
+import { buildTrainingVectors } from './faiss-indexing-embeddings.js';
 import { makeTempDir } from './test-support/tempdir.js';
 
-describe('selectTrainingSample', () => {
-  it('returns every item when the list fits under the cap', () => {
-    expect(selectTrainingSample([1, 2, 3], 5)).toEqual([1, 2, 3]);
+describe('buildTrainingVectors', () => {
+  it('keeps every row, row-major, when the list fits under the cap', () => {
+    expect(buildTrainingVectors([[1, 2], [3, 4]], 5)).toEqual([1, 2, 3, 4]);
   });
 
   it('strides across the whole list instead of taking a prefix', () => {
-    const items = Array.from({ length: 100 }, (_, i) => i);
-    const sample = selectTrainingSample(items, 10);
-    expect(sample).toHaveLength(10);
-    expect(sample[0]).toBe(0);
-    expect(sample[sample.length - 1]).toBeGreaterThanOrEqual(90);
-    expect(new Set(sample).size).toBe(10);
+    const rows = Array.from({ length: 100 }, (_, i) => [i, -i]);
+    const out = buildTrainingVectors(rows, 10);
+    expect(out).toHaveLength(20);
+    expect(out[0]).toBe(0);
+    expect(out[out.length - 2]).toBeGreaterThanOrEqual(90);
+  });
+
+  it('returns an empty matrix for no rows', () => {
+    expect(buildTrainingVectors([], 5)).toHaveLength(0);
   });
 });
 
@@ -30,7 +33,7 @@ describe('FaissStoreAdapter SQ8 training vectors', () => {
   const embeddings = { embedDocuments: jest.fn(), embedQuery: jest.fn() };
   const doc = (name: string) => new Document({ pageContent: name, metadata: { source: `/kb/${name}.md` } });
 
-  async function exactMatchScore(trainingVectors: number[][] | undefined): Promise<number> {
+  async function exactMatchScore(trainingVectors: number[] | undefined): Promise<number> {
     // First batch lives in [0, 0.1]; the later batch spans [0, 1].
     const narrow = { documents: [doc('narrow')], vectors: [[0.05, 0.05, 0.05, 0.05]] };
     const wide = { documents: [doc('wide')], vectors: [[1, 0.9, 0.8, 1]] };
@@ -54,7 +57,7 @@ describe('FaissStoreAdapter SQ8 training vectors', () => {
   });
 
   it('stores later batches accurately when trained on a corpus-wide sample', async () => {
-    const sample = [[0.05, 0.05, 0.05, 0.05], [1, 0.9, 0.8, 1], [0, 0, 0, 0]];
+    const sample = buildTrainingVectors([[0.05, 0.05, 0.05, 0.05], [1, 0.9, 0.8, 1], [0, 0, 0, 0]], 10);
     expect(await exactMatchScore(sample)).toBeLessThan(0.01);
   });
 });
@@ -83,25 +86,55 @@ describe('FaissIndexManager SQ8 index creation', () => {
     await fsp.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it('trains on vectors from every batch, not just the first', async () => {
+  async function buildWith(concurrency: string): Promise<{
+    trainingRows: number;
+    firstBatch: number;
+    embedCalls: number;
+    progress: number[];
+    total: number;
+  }> {
+    process.env.KB_INDEXING_CONCURRENCY = concurrency;
     jest.resetModules();
     const { FaissIndexManager } = await import('./FaissIndexManager.js');
     const { FaissStoreAdapter: Adapter } = await import('./faiss-store-adapter.js');
     const create = jest.spyOn(Adapter, 'fromEmbeddedDocuments');
     const manager = new FaissIndexManager({
       provider: 'fake',
-      modelName: 'sq8-training',
+      modelName: `sq8-training-${concurrency}`,
       indexType: 'sq8',
     } as never);
     await manager.initialize();
-    await manager.updateIndex();
-
-    expect(create).toHaveBeenCalledTimes(1);
+    const embed = jest.spyOn(
+      (manager as unknown as { embeddings: { embedDocuments: (t: string[]) => Promise<number[][]> } }).embeddings,
+      'embedDocuments',
+    );
+    const progress: number[] = [];
+    await manager.updateIndex(undefined, {
+      onProgress: (p) => {
+        if (p.phase === 'embed' && p.processedChunks !== undefined) progress.push(p.processedChunks);
+      },
+    });
     const [firstBatch, , options] = create.mock.calls[0];
-    expect(firstBatch.vectors).toHaveLength(2);
-    // First batch (2) plus the strided sample, which here is all 6 chunks.
-    expect(options?.trainingVectors).toHaveLength(2 + 6);
-    expect(manager.getStats().totalChunks).toBe(6);
+    const result = {
+      trainingRows: (options?.trainingVectors?.length ?? 0) / 16,
+      firstBatch: firstBatch.vectors.length,
+      embedCalls: embed.mock.calls.filter(([texts]) => texts.length > 1).length,
+      progress,
+      total: manager.getStats().totalChunks,
+    };
     create.mockRestore();
+    return result;
+  }
+
+  it.each(['1', '3'])('trains on vectors from every batch at concurrency %s, with progress and no re-embedding', async (c) => {
+    const r = await buildWith(c);
+    expect(r.total).toBe(6);
+    expect(r.firstBatch).toBe(2);
+    // Sample is drawn from all 6 already-embedded chunks (cap not reached).
+    expect(r.trainingRows).toBe(6);
+    // 3 batches of 2, each embedded exactly once.
+    expect(r.embedCalls).toBe(3);
+    expect(r.progress).toHaveLength(3);
+    expect(Math.max(...r.progress)).toBe(6);
   });
 });

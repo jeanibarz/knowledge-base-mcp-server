@@ -1,7 +1,6 @@
 // FaissIndexManager.ts — RFC 013 M1+M2 (multi-model layout).
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import type { EmbeddingsInterface } from '@langchain/core/embeddings';
 import { Document } from "@langchain/core/documents";
 import { emitCanonicalLog, type CanonicalProcess } from './canonical-log.js';
 import { createEmbeddingsClient, embeddingTaskPrefixesFor, type EmbeddingsClient } from './embedding-provider.js';
@@ -153,7 +152,7 @@ import { purgeDeletedSourceVectorsFromAdapter } from './faiss-deleted-source-pur
 import {
   IndexingEmbeddingDeduper,
   SQ8_TRAINING_SAMPLE_SIZE,
-  selectTrainingSample,
+  buildTrainingVectors,
 } from './faiss-indexing-embeddings.js';
 import {
   progressiveFetchSizes,
@@ -907,21 +906,6 @@ export class FaissIndexManager {
     return resolveFaissStoreForPersistence(this.faissIndex);
   }
 
-  private async embedSq8TrainingVectors(
-    allDocuments: readonly Document[],
-    firstBatch: EmbeddedDocumentsBatch,
-    embeddings: EmbeddingsInterface,
-  ): Promise<number[][]> {
-    const sample = selectTrainingSample(allDocuments, SQ8_TRAINING_SAMPLE_SIZE);
-    const vectors = [...firstBatch.vectors];
-    for (let offset = 0; offset < sample.length; offset += this.indexingBatchSize) {
-      const chunk = sample.slice(offset, offset + this.indexingBatchSize);
-      const embedded = await FaissStoreAdapter.embedDocumentsForIndexing(chunk, embeddings);
-      vectors.push(...embedded.vectors);
-    }
-    return vectors;
-  }
-
   private async addDocumentsToIndex(
     documentsToAdd: Document[],
     opts: {
@@ -985,6 +969,15 @@ export class FaissIndexManager {
       });
     };
 
+    // SQ8 learns its value range once, when the index is created. When this
+    // call creates the index and more than one batch follows, embed every batch
+    // first (same pipeline and concurrency as below), then train on a strided
+    // sample of ALL the vectors so later batches are not clipped to batch 1's
+    // range. No extra embedding calls: the sample is drawn from vectors we
+    // already hold. Inserts then run in order from the embedded batches.
+    let sq8TrainingVectors: number[] | undefined;
+    let preEmbedded: EmbeddedDocumentsBatch[] | null = null;
+
     const insertEmbeddedBatch = async (
       embedded: EmbeddedDocumentsBatch,
       batchIndex: number,
@@ -992,12 +985,6 @@ export class FaissIndexManager {
       opts?.onMutating?.();
       if (this.faissIndex === null) {
         logger.info(`Creating new ${this.indexBackend.toUpperCase()} index from ${embedded.documents.length} text(s)...`);
-        // SQ8 trains once, at creation. When more batches follow, train on a
-        // strided sample of the whole corpus instead of only this first batch;
-        // the sample goes through the deduper so later batches hit its cache.
-        const trainingVectors = this.indexBackend === 'faiss' && this.indexType === 'sq8' && batches.length > 1
-          ? await this.embedSq8TrainingVectors(documentsToAdd, embedded, indexingEmbeddings)
-          : undefined;
         this.faissIndex = this.indexBackend === 'hnsw'
           ? await HnswIndexAdapter.fromEmbeddedDocuments(
               embedded,
@@ -1006,13 +993,48 @@ export class FaissIndexManager {
           : await FaissStoreAdapter.fromEmbeddedDocuments(
               embedded,
               this.embeddings,
-              { indexType: this.indexType === 'sq8' ? 'sq8' : 'flat', trainingVectors },
+              { indexType: this.indexType === 'sq8' ? 'sq8' : 'flat', trainingVectors: sq8TrainingVectors },
             );
       } else {
         await this.faissIndex.addEmbeddedDocuments(embedded);
       }
-      await emitEmbeddingProgress(embedded.documents, batchIndex);
+      if (preEmbedded === null) await emitEmbeddingProgress(embedded.documents, batchIndex);
     };
+
+    if (
+      this.faissIndex === null &&
+      this.indexBackend === 'faiss' &&
+      this.indexType === 'sq8' &&
+      batches.length > 1
+    ) {
+      const results: EmbeddedDocumentsBatch[] = new Array(batches.length);
+      let nextBatch = 0;
+      const worker = async (): Promise<void> => {
+        while (nextBatch < batches.length) {
+          const index = nextBatch;
+          nextBatch += 1;
+          try {
+            results[index] = await FaissStoreAdapter.embedDocumentsForIndexing(batches[index], indexingEmbeddings);
+            await emitEmbeddingProgress(batches[index], index + 1);
+          } catch (error) {
+            nextBatch = batches.length; // stop the other workers launching more batches
+            throw error;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(this.indexingConcurrency, batches.length) }, () => worker()),
+      );
+      preEmbedded = results;
+      sq8TrainingVectors = buildTrainingVectors(
+        results.flatMap((batch) => batch.vectors),
+        SQ8_TRAINING_SAMPLE_SIZE,
+      );
+      for (let i = 0; i < results.length; i += 1) {
+        await insertEmbeddedBatch(results[i], i + 1);
+      }
+      return true;
+    }
 
     if (this.indexingConcurrency <= 1) {
       for (let i = 0; i < batches.length; i += 1) {

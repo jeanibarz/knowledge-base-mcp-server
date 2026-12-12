@@ -50,20 +50,29 @@ export class IndexingEmbeddingDeduper implements EmbeddingsInterface {
 }
 
 /** Upper bound on documents used to train a new SQ8 quantizer. */
-export const SQ8_TRAINING_SAMPLE_SIZE = 10_000;
+export const SQ8_TRAINING_SAMPLE_SIZE = 4096;
 
 /**
- * Picks an evenly strided, deterministic sample of at most `maxSamples` items
- * spanning the whole list. SQ8 learns per-dimension min/max from its training
- * vectors, so a sample drawn from the entire corpus (rather than only the
- * first insert batch, which is often one KB or one file type) keeps later
- * batches from being clipped to the first batch's value range.
+ * Builds the flat, row-major training matrix for a new SQ8 quantizer from an
+ * evenly strided, deterministic sample of at most `maxSamples` rows spanning
+ * the whole list. SQ8 learns per-dimension min/max from its training vectors,
+ * so a sample drawn from the entire corpus (rather than only the first insert
+ * batch, which is often one KB or one file type) keeps later batches from
+ * being clipped to the first batch's value range. faiss-node's `train` accepts
+ * only a plain Array (a Float32Array throws), so the matrix is filled directly
+ * into one number[] with no intermediate per-row copies; the 4096-row cap
+ * bounds it (about 50 MB at 1536 dimensions).
  */
-export function selectTrainingSample<T>(items: readonly T[], maxSamples: number): T[] {
-  if (items.length <= maxSamples) return [...items];
-  const sample: T[] = [];
-  for (let i = 0; i < maxSamples; i += 1) {
-    sample.push(items[Math.floor((i * items.length) / maxSamples)]);
+export function buildTrainingVectors(
+  rows: readonly (readonly number[])[],
+  maxSamples: number,
+): number[] {
+  const dimension = rows[0]?.length ?? 0;
+  const count = Math.min(rows.length, maxSamples);
+  const out: number[] = new Array<number>(count * dimension);
+  for (let i = 0; i < count; i += 1) {
+    const row = rows[Math.floor((i * rows.length) / count)];
+    for (let d = 0; d < dimension; d += 1) out[i * dimension + d] = row[d];
   }
-  return sample;
+  return out;
 }

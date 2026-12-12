@@ -94,7 +94,7 @@ function flattenVectors(vectors: readonly number[][]): number[] {
 async function createIndexForVectors(
   vectors: readonly number[][],
   indexType: FaissIndexType,
-  trainingVectors?: readonly number[][],
+  trainingVectors?: number[],
 ): Promise<FaissIndexHandle | undefined> {
   const dimension = vectors[0]?.length;
   if (dimension === undefined) return undefined;
@@ -105,8 +105,8 @@ async function createIndexForVectors(
   if (index.isTrained?.() === false) {
     // SQ8 learns per-dimension min/max once, at creation. Later batches that
     // fall outside that range are clipped, so callers that know the whole corpus
-    // pass a representative sample instead of just the first batch.
-    index.train?.(flattenVectors(trainingVectors ?? vectors));
+    // pass a flat, row-major representative sample instead of just the first batch.
+    index.train?.(trainingVectors ?? flattenVectors(vectors));
   }
   return index;
 }
@@ -167,7 +167,7 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
   static async fromDocuments(
     documents: readonly Document[],
     embeddings: EmbeddingsInterface,
-    options: { indexType?: FaissIndexType; trainingVectors?: readonly number[][] } = {},
+    options: { indexType?: FaissIndexType; trainingVectors?: number[] } = {},
   ): Promise<FaissStoreAdapter> {
     // RFC 017 §3 — the embedding-input text MAY differ from the docstore
     // text. When `metadata.contextual_preface` is present, `embeddingText`
@@ -196,7 +196,7 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
   static async fromEmbeddedDocuments(
     embedded: EmbeddedDocumentsBatch,
     embeddings: EmbeddingsInterface,
-    options: { indexType?: FaissIndexType; trainingVectors?: readonly number[][] } = {},
+    options: { indexType?: FaissIndexType; trainingVectors?: number[] } = {},
   ): Promise<FaissStoreAdapter> {
     const indexType = options.indexType ?? resolveFaissIndexType();
     const index = await createIndexForVectors(embedded.vectors, indexType, options.trainingVectors);
