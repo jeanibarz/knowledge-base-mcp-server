@@ -4533,6 +4533,87 @@ describe('FaissIndexManager ingest — PDF + HTML loaders (issue #46)', () => {
     });
   });
 
+  it.each([
+    ['a global refresh', undefined],
+    ['a scoped single-KB refresh (upgraded to a global rebuild)', 'docs'],
+  ])('rebuilds with source paths under the new root when KNOWLEDGE_BASES_ROOT_DIR is relocated: %s (#1381)', async (_label, scope) => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ingest-root-moved-'));
+    const oldRoot = path.join(tempDir, 'kb-old');
+    const newRoot = path.join(tempDir, 'kb-new');
+    await fsp.mkdir(path.join(oldRoot, 'docs'), { recursive: true });
+    await fsp.writeFile(path.join(oldRoot, 'docs', 'note.md'), '# Note\n\nRelocated body.\n');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = oldRoot;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    delete process.env.INGEST_EXTRA_EXTENSIONS;
+    delete process.env.INGEST_EXCLUDE_PATHS;
+
+    jest.resetModules();
+    {
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const first = new FaissIndexManager();
+      await first.initialize();
+      await first.updateIndex();
+    }
+    expect(
+      collectIngestedDocs().metadatas.map((m) => String(m.source)),
+    ).toEqual([path.join(oldRoot, 'docs', 'note.md')]);
+
+    const modelDir = modelDirIn(process.env.FAISS_INDEX_PATH!);
+    const activeIndexPath = path.join(
+      versionedIndexPathIn(process.env.FAISS_INDEX_PATH!),
+      'faiss.index',
+    );
+    await fsp.mkdir(path.dirname(activeIndexPath), { recursive: true });
+    await fsp.writeFile(activeIndexPath, 'mock faiss bytes', 'utf-8');
+    const activeIndexStat = await fsp.stat(activeIndexPath);
+    const { writeFreshnessManifest } = await import('./freshness-manifest.js');
+    await writeFreshnessManifest({
+      modelId: DEFAULT_MODEL_ID,
+      modelDir,
+      kbRootDir: oldRoot,
+      indexMtimeMs: activeIndexStat.mtimeMs,
+    });
+
+    // Operator moves the whole KB root; hash sidecars travel with each KB.
+    await fsp.rename(oldRoot, newRoot);
+    expect(
+      await fsp.stat(path.join(newRoot, 'docs', '.index', 'note.md')),
+    ).toBeDefined();
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = newRoot;
+
+    saveMock.mockReset();
+    addDocumentsMock.mockReset();
+    fromTextsMock.mockReset();
+    loadMock.mockReset();
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const second = new FaissIndexManager();
+    await second.initialize();
+    await second.updateIndex(scope);
+
+    expect(fromTextsMock).toHaveBeenCalledTimes(1);
+    const sources = collectIngestedDocs().metadatas.map((m) => String(m.source));
+    expect(sources).toEqual([path.join(newRoot, 'docs', 'note.md')]);
+    expect(sources.some((src) => src.startsWith(oldRoot))).toBe(false);
+
+    // The rewritten manifest pins the new root, and a further refresh is a
+    // no-op instead of another full re-embed.
+    const { freshnessManifestPath } = await import('./freshness-manifest.js');
+    const rewritten = JSON.parse(
+      await fsp.readFile(freshnessManifestPath(modelDir), 'utf-8'),
+    ) as { kb_root: string };
+    expect(rewritten.kb_root).toBe(newRoot);
+    fromTextsMock.mockClear();
+    addDocumentsMock.mockClear();
+    await second.updateIndex(scope);
+    expect(fromTextsMock).not.toHaveBeenCalled();
+    expect(addDocumentsMock).not.toHaveBeenCalled();
+  });
+
   it('ingests a `.html` file via the HTML loader (tags stripped before embedding)', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ingest-html-'));
     const kbRoot = path.join(tempDir, 'kb');

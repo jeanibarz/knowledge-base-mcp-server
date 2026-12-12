@@ -141,16 +141,36 @@ export async function writeFreshnessManifest(
 }
 
 /**
- * Issue #1345 — discriminated freshness result. `filter_mismatch` is the only
- * status that proves the committed index generation was built under a
- * different ingest filter; every other failure to read or match the manifest
- * is `unavailable` and must not be conflated with a filter change.
+ * Issue #1345 / #1381 — discriminated freshness result. `filter_mismatch`
+ * proves the committed index generation was built under a different ingest
+ * filter; `root_mismatch` proves it was built for a different
+ * `KNOWLEDGE_BASES_ROOT_DIR` (or model), so its vectors carry stale absolute
+ * `source` paths. Both force a full rebuild. Every other failure to read or
+ * match the manifest (missing, unreadable, malformed, mtime-stale) is
+ * `unavailable` and must not be conflated with either.
  */
-export type FreshnessManifestStatus = 'fresh' | 'filter_mismatch' | 'unavailable';
+export type FreshnessManifestStatus =
+  | 'fresh'
+  | 'filter_mismatch'
+  | 'root_mismatch'
+  | 'unavailable';
 
 export interface FreshnessManifestCheck {
   status: FreshnessManifestStatus;
   manifest: FreshnessManifest | null;
+}
+
+/**
+ * Canonical form of a KB root for comparison: symlinks resolved when the path
+ * exists, otherwise just absolute and without a trailing slash. Keeps
+ * `/kb/`, `/kb` and a symlink to it from reading as different roots.
+ */
+async function canonicalKbRoot(dir: string): Promise<string> {
+  try {
+    return await fsp.realpath(dir);
+  } catch {
+    return path.resolve(dir);
+  }
 }
 
 export async function checkFreshnessManifest(
@@ -174,11 +194,11 @@ export async function checkFreshnessManifest(
   }
 
   const kbRootDir = input.kbRootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
-  if (parsed.model_id !== input.modelId) {
-    return { status: 'unavailable', manifest: null };
-  }
-  if (parsed.kb_root !== kbRootDir) {
-    return { status: 'unavailable', manifest: null };
+  if (
+    parsed.model_id !== input.modelId ||
+    (await canonicalKbRoot(parsed.kb_root)) !== (await canonicalKbRoot(kbRootDir))
+  ) {
+    return { status: 'root_mismatch', manifest: parsed };
   }
   const expectedFilterHash = computeFreshnessManifestFilterHash(
     input.filterConfig ?? defaultFilterConfig(),
