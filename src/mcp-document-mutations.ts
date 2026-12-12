@@ -16,6 +16,7 @@ import { KNOWN_INDEX_LEDGER_FILES } from './index-ledger-files.js';
 import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
 import { logger } from './logger.js';
 import { withWriteLock } from './write-lock.js';
+import { attachWriteLockHolder } from './write-lock-holder.js';
 import type { CanonicalLogInput } from './canonical-log.js';
 
 interface AddDocumentSnapshot {
@@ -360,7 +361,7 @@ export async function handleAddDocument(
         logger.error(err.stack);
       }
       await auditOnExit(err);
-      return { content: [mcpErrorContent(err)], isError: true };
+      return { content: [mcpErrorContent(await attachWriteLockHolder(err))], isError: true };
     }
   });
 }
@@ -477,7 +478,7 @@ export async function handleDeleteDocument(
         logger.error(err.stack);
       }
       await auditOnExit(err);
-      return { content: [mcpErrorContent(err)], isError: true };
+      return { content: [mcpErrorContent(await attachWriteLockHolder(err))], isError: true };
     }
   });
 }
