@@ -74,7 +74,7 @@ Those keys fall into four groups, and only the last group changes what retrieval
 
 Why it matters:
 
-- The MCP `retrieve_knowledge` tool accepts `extensions`, `path_glob`, and **`tags`** filters (`src/KnowledgeBaseServer.ts:107-122`). `tags` filter on the lifted frontmatter — chunks without `tags` in frontmatter will not match a `tags=[...]` filter. If you want a note findable as `tag:onboarding`, write `tags: [onboarding]`.
+- The MCP `retrieve_knowledge` tool accepts `extensions`, `path_glob`, and **`tags`** filters (`src/mcp-tool-specs.ts::RETRIEVE_KNOWLEDGE_INPUT`). `tags` filter on the lifted frontmatter — chunks without `tags` in frontmatter will not match a `tags=[...]` filter. If you want a note findable as `tag:onboarding`, write `tags: [onboarding]`.
 - Non-whitelisted string keys land in `frontmatter.extras` (visible only when `FRONTMATTER_EXTRAS_WIRE_VISIBLE=true`). Use them for workflow-specific keys; don't expect filterability.
 - Non-string values for whitelisted keys (numbers, arrays, maps) are dropped silently *unless* the type is in the schema. Stick to scalars and short arrays.
 - `kb_policy` is a typed policy map. `no_llm_context: true` keeps matching chunks out of `kb ask`, contextual-preface ingest, relevance-gate judging, and MCP `ask_knowledge` prompt context, `resource_read: deny` blocks MCP `resources/read`, and `resource_read: local_only` allows stdio/local reads while blocking HTTP/SSE resource reads.

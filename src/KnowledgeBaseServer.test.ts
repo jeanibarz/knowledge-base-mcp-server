@@ -89,7 +89,7 @@ jest.mock('./FaissIndexManager.js', () => ({
   FaissIndexManager: FaissIndexManagerMock,
 }));
 
-// Each KnowledgeBaseServer constructor registers a SIGINT listener; the
+// Each KnowledgeBaseServer.run() registers SIGINT/SIGTERM listeners; the
 // default cap of 10 would warn once we cross it across the suite.
 process.setMaxListeners(100);
 
@@ -172,7 +172,7 @@ describe('KnowledgeBaseServer handlers', () => {
         process.env[key] = value;
       }
     }
-    // SIGINT listener is added in the constructor; keep the test process tidy.
+    // run() adds SIGINT/SIGTERM listeners; keep the test process tidy.
     process.removeAllListeners('SIGINT');
     jest.restoreAllMocks();
   });
@@ -4358,6 +4358,136 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(updateIndexMock).toHaveBeenCalledTimes(1);
     resolveUpdate();
     await server['activeWarmupPromise'];
+  });
+
+  describe('process signal handlers (#1356)', () => {
+    // Dependencies such as signal-exit (via proper-lockfile) own their own
+    // SIGINT/SIGTERM listeners once imported, so assert on the delta over a
+    // baseline taken after the server module is loaded.
+    const counts = () => ({
+      sigint: process.listenerCount('SIGINT'),
+      sigterm: process.listenerCount('SIGTERM'),
+    });
+
+    it('constructing a server installs no SIGINT/SIGTERM handlers', async () => {
+      await setRetrieveEnv();
+      const first = await freshServer();
+      const baseline = counts();
+      new first.constructor();
+      expect(counts()).toEqual(baseline);
+    });
+
+    it('run() installs SIGINT and SIGTERM handlers once, and shutdown removes them', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      const baseline = counts();
+
+      await server.run();
+      await server.run();
+      expect(counts()).toEqual({ sigint: baseline.sigint + 1, sigterm: baseline.sigterm + 1 });
+
+      await server['shutdown']();
+      expect(counts()).toEqual(baseline);
+    });
+
+    // Fire the handlers run() installed on top of the baseline listeners.
+    async function runAndGetHandlers(server: any) {
+      const baseline = counts();
+      await server.run();
+      const sigterm = process.listeners('SIGTERM').slice(baseline.sigterm)[0] as (s: NodeJS.Signals) => void;
+      const sigint = process.listeners('SIGINT').slice(baseline.sigint)[0] as (s: NodeJS.Signals) => void;
+      return {
+        sigterm: () => sigterm('SIGTERM'),
+        sigint: () => sigint('SIGINT'),
+        cleanup: () => {
+          process.off('SIGTERM', sigterm);
+          process.off('SIGINT', sigint);
+        },
+      };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    it('SIGTERM drains the server and exits 0 on stdio, and a repeated signal drains only once', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      const shutdown = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = shutdown;
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+
+      handlers.sigterm();
+      await settle();
+      expect(shutdown).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(0);
+      handlers.cleanup();
+    });
+
+    it('a hung drain is abandoned after the drain budget and exits non-zero', async () => {
+      await setRetrieveEnv();
+      process.env.KB_DAEMON_DRAIN_TIMEOUT_MS = '50';
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = jest.fn(() => new Promise<void>(() => {})); // e.g. a refresh stuck in an embed call
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      try {
+        handlers.sigterm();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(exit).not.toHaveBeenCalled();
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        expect(exit).toHaveBeenCalledTimes(1);
+        expect(exit).toHaveBeenCalledWith(1);
+      } finally {
+        delete process.env.KB_DAEMON_DRAIN_TIMEOUT_MS;
+        handlers.cleanup();
+      }
+    });
+
+    it('a second signal during a hung drain force-exits at once with 128 + signal', async () => {
+      await setRetrieveEnv();
+      process.env.KB_DAEMON_DRAIN_TIMEOUT_MS = '60000';
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      let releaseDrain!: () => void;
+      const shutdown = jest.fn(() => new Promise<void>((resolve) => { releaseDrain = resolve; }));
+      server['shutdown'] = shutdown;
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      try {
+        handlers.sigterm();
+        await settle();
+        expect(exit).not.toHaveBeenCalled();
+        handlers.sigterm();
+        await settle();
+        expect(exit).toHaveBeenCalledWith(143);
+        handlers.sigint();
+        await settle();
+        expect(exit).toHaveBeenCalledWith(130);
+        expect(shutdown).toHaveBeenCalledTimes(1);
+        // Let the drain finish while process.exit is still mocked, so its budget
+        // timer is cleared and nothing can call the real process.exit later.
+        releaseDrain();
+        await settle();
+      } finally {
+        delete process.env.KB_DAEMON_DRAIN_TIMEOUT_MS;
+        handlers.cleanup();
+      }
+    });
+
+    it('a rejected shutdown still exits, non-zero', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = jest.fn().mockRejectedValue(new Error('idle wait failed'));
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      handlers.sigint();
+      await settle();
+      expect(exit).toHaveBeenCalledWith(1);
+      handlers.cleanup();
+    });
   });
 
   it('startup warm-up rebuilds the active model when initialize finds no loaded index (#87)', async () => {
