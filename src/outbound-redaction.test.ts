@@ -3,7 +3,6 @@
 // covered in ask-core.redaction.test.ts, relevance-judge.test.ts,
 // contextual-preface.test.ts, and query-decomposition.test.ts.
 import { describe, expect, it } from '@jest/globals';
-import { resolveLlmProvider } from './config/llm-provider.js';
 import {
   isRemoteLlmEndpoint,
   redactOutboundLlmMessages,
@@ -41,23 +40,17 @@ describe('isRemoteLlmEndpoint', () => {
 });
 
 describe('resolveLlmOutboundRedactionDefaultFromEnv', () => {
-  it('matches the runtime resolver for provider and each endpoint env var', () => {
-    const remote = 'https://llm.example.com/v1/chat/completions';
-    const cases: Record<string, string>[] = [
-      {},
-      { KB_LLM_PROVIDER: 'openrouter' },
-      { KB_LLM_ENDPOINT: remote },
-      { KB_GATE_LLM_ENDPOINT: remote },
-      { KB_DECOMPOSE_LLM_ENDPOINT: remote },
-      { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/v1/chat/completions' },
-      { KB_LLM_ENDPOINT: 'http://127.example.com/v1/chat/completions' },
-    ];
-    for (const env of cases) {
-      const expected = resolveLlmProvider(env).remote || isRemoteLlmEndpoint(Object.values(env).find((v) => v.startsWith('http')));
-      expect(resolveLlmOutboundRedactionDefaultFromEnv(env)).toBe(expected);
-    }
-    expect(resolveLlmOutboundRedactionDefaultFromEnv({ KB_GATE_LLM_ENDPOINT: remote })).toBe(true);
-    expect(resolveLlmOutboundRedactionDefaultFromEnv({})).toBe(false);
+  const remote = 'https://llm.example.com/v1/chat/completions';
+  it.each<[string, Record<string, string>, boolean]>([
+    ['nothing set', {}, false],
+    ['openrouter provider', { KB_LLM_PROVIDER: 'openrouter' }, true],
+    ['remote KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: remote }, true],
+    ['remote KB_GATE_LLM_ENDPOINT', { KB_GATE_LLM_ENDPOINT: remote }, true],
+    ['remote KB_DECOMPOSE_LLM_ENDPOINT', { KB_DECOMPOSE_LLM_ENDPOINT: remote }, true],
+    ['loopback KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/v1/chat/completions' }, false],
+    ['127.example.com KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: 'http://127.example.com/v1/chat/completions' }, true],
+  ])('%s -> %s', (_label, env, expected) => {
+    expect(resolveLlmOutboundRedactionDefaultFromEnv(env)).toBe(expected);
   });
 });
 
