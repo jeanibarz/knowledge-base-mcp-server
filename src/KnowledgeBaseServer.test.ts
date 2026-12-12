@@ -374,6 +374,39 @@ describe('KnowledgeBaseServer handlers', () => {
     });
   });
 
+  // --- reindex_status (RFC 022 M3) -------------------------------------------
+
+  it('handleReindexStatus reports idle then a pending mutation refresh for the active model', async () => {
+    await setRetrieveEnv();
+    const server = await freshServer();
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const modelDir = path.join(process.env.FAISS_INDEX_PATH!, 'models', modelId);
+
+    const idle = await server['handleReindexStatus']({});
+    expect(idle.isError).toBeUndefined();
+    expect(JSON.parse(idle.content[0].text)).toMatchObject({
+      model_id: modelId,
+      write_lock: { held: false, holder: null },
+      mutation_refresh: { state: 'idle' },
+    });
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    server['mutationRefresh'].trigger(modelDir, () => gate);
+    server['mutationRefresh'].trigger(modelDir, async () => undefined, { followUp: true });
+    try {
+      const busy = await server['handleReindexStatus']({ model_name: modelId });
+      expect(JSON.parse(busy.content[0].text).mutation_refresh).toEqual({
+        refreshing: true,
+        pending: true,
+        state: 'refreshing_with_pending',
+      });
+    } finally {
+      release();
+      await server['mutationRefresh'].idle();
+    }
+  });
+
   // --- handleListModels (RFC 013 M3 §4.5) ----------------------------------
 
   it('handleListModels returns registered models with active marker', async () => {
@@ -4469,12 +4502,12 @@ describe('KnowledgeBaseServer handlers', () => {
   // clients can gate auto-approval and confirm destructive writes. The ten
   // readers are read-only; the three ingest-gated writes carry hand-reviewed
   // destructive/idempotent hints (delete is the only destructive one).
-  it('registers each of the 13 tools with the expected ToolAnnotations hints', async () => {
+  it('registers each of the 14 tools with the expected ToolAnnotations hints', async () => {
     await setRetrieveEnv();
     process.env.KB_INGEST_ENABLED = 'true';
     const server = await freshServer();
 
-    // All 13 tools present so we can assert the writes too.
+    // All 14 tools present so we can assert the writes too.
     expect(registeredToolNames(server)).toEqual(
       expect.arrayContaining([
         'list_knowledge_bases',
@@ -4487,6 +4520,7 @@ describe('KnowledgeBaseServer handlers', () => {
         'list_facets',
         'recommend_knowledge_base',
         'export_citations',
+        'reindex_status',
         'add_document',
         'delete_document',
         'reindex_knowledge_base',
@@ -4504,6 +4538,7 @@ describe('KnowledgeBaseServer handlers', () => {
       'list_facets',
       'recommend_knowledge_base',
       'export_citations',
+      'reindex_status',
     ]) {
       expect(annotationsOf(server, readOnlyTool)).toMatchObject({ readOnlyHint: true });
     }
