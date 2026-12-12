@@ -580,6 +580,9 @@ describe('kb explain repro bundle', () => {
         await fsp.readFile(path.join(bundleDir, 'top-candidates.json'), 'utf-8'),
       ) as { candidates: Array<{ content?: string }> };
       expect(topCandidates.candidates[0].content).toBe('secret rollback text');
+      // RFC 011 §7.1 R1 / RFC 023: stored `extras` never enter a shareable bundle by default.
+      expect(JSON.stringify(topCandidates)).not.toContain('leak-me');
+      expect(JSON.stringify(topCandidates)).toContain('runbook');
     } finally {
       await fsp.rm(tempRoot, { recursive: true, force: true });
     }
@@ -588,7 +591,7 @@ describe('kb explain repro bundle', () => {
 
 function sampleBundleResults(): Array<{ pageContent: string; metadata: Record<string, unknown>; score: number }> {
   return [
-    { pageContent: 'secret rollback text', metadata: { frontmatter: { type: 'runbook' } }, score: 0.42 },
+    { pageContent: 'secret rollback text', metadata: { frontmatter: { type: 'runbook', extras: { document_id: 'leak-me' } } }, score: 0.42 },
     { pageContent: 'secret deploy text', metadata: {}, score: 0.61 },
     { pageContent: 'secret other text', metadata: {}, score: 1.18 },
   ];

@@ -72,6 +72,8 @@ Written after a successful FAISS save by `writeSidecarHashes` (`src/file-ingest.
 
 The path structure mirrors the source tree under `<kb>/`: a file at `<kb>/a/b/c.md` gets a sidecar at `<kb>/.index/a/b/c.md`. ADR [`0002-per-file-hash-sidecars.md`](./adr/0002-per-file-hash-sidecars.md) covers why this layout was chosen over a single `hashes.json` manifest.
 
+The byte hash is the fast path only. For markdown sources the sibling chunk manifest (`<basename>.chunks.json`) also carries an optional `semantic_sha256`: a hash of what reaches the stored chunks (body, tags, lifted frontmatter, sibling-PDF path, chunking config). When the bytes changed but the semantic hash did not, the refresh skips chunking and embedding and only advances both hashes. See [RFC 023](../rfcs/023-semantic-content-hash.md).
+
 ### Pending sidecar commit manifest
 
 `pending-manifest.json` lives in `models/<model_id>/` while an index-mutating `updateIndex` is between FAISS persistence and sidecar persistence. It records the hash sidecars and chunk manifests that must be written for the saved vectors to be considered committed.
