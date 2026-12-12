@@ -42,9 +42,21 @@ describe('CLI parser flags are documented in --help', () => {
   for (const file of files) {
     const { help, code } = helpAndCode(readFileSync(join(SRC_DIR, file), 'utf8'));
     if (help === '') continue;
+    // When a command's argv parser was split into a sibling `cli-<cmd>-args.ts`
+    // module without moving its `HELP` text (e.g. `cli-search.ts` +
+    // `cli-search-args.ts`), include that sibling's parser flags here so the
+    // parity guard does not silently stop checking the command.
+    const argsSibling = file.replace(/\.ts$/, '-args.ts');
+    let combinedCode = code;
+    if (files.includes(argsSibling)) {
+      const sibling = helpAndCode(readFileSync(join(SRC_DIR, argsSibling), 'utf8'));
+      if (sibling.help === '') {
+        combinedCode = `${code}\n${sibling.code}`;
+      }
+    }
     it(`${file}: every parsed --flag appears in its help text`, () => {
       const excluded = new Set(INTENTIONALLY_UNDOCUMENTED[file] ?? []);
-      const missing = parserFlags(code).filter(
+      const missing = parserFlags(combinedCode).filter(
         (flag) => !excluded.has(flag) && !new RegExp(`${flag}(?![a-z0-9-])`).test(help),
       );
       expect(missing).toEqual([]);

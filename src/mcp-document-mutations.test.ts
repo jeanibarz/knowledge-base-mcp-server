@@ -630,7 +630,7 @@ describe('mcp-document-mutations', () => {
           context,
         ));
         expect(payload).toMatchObject({ deleted: true, indexed: false });
-        expect(payload.hint).toContain('may still surface');
+        expect(payload.hint).toContain('hidden from retrieval immediately');
         expect(payload.lock_holder.owner.pid).toBe(process.pid);
       } finally {
         await release();
@@ -804,6 +804,47 @@ describe('mcp-document-mutations', () => {
       }
       expect((await fsp.lstat(link)).isSymbolicLink()).toBe(true);
       await expect(fsp.readFile(real, 'utf-8')).resolves.toBe('new');
+    });
+
+    it('invalidates deadSourceGuard immediately on delete_document and add_document and uses current delete hint', async () => {
+      const { deadSourceGuard } = await import('./deleted-sources.js');
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-guard-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'note.md');
+      await fsp.writeFile(target, 'hello');
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+
+      // Warm deadSourceGuard with a live verdict for target (override check via tempDir root).
+      const guard = deadSourceGuard as unknown as {
+        verdicts: Map<string, { gone: boolean; at: number }>;
+      };
+      guard.verdicts.set(target, { gone: false, at: Date.now() });
+
+      const release = await holdLock(manager.modelDir);
+      try {
+        const delPayload = parseTextPayload(await handleDeleteDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md' },
+          context,
+        ));
+        expect(delPayload.deleted).toBe(true);
+        expect(delPayload.indexed).toBe(false);
+        expect(delPayload.hint).toContain('hidden from retrieval immediately');
+        expect(delPayload.hint).not.toContain('FAISS cannot delete vectors');
+        expect(guard.verdicts.has(target)).toBe(false);
+
+        // Now simulate a cached gone verdict before recreating via lock-free add_document.
+        guard.verdicts.set(target, { gone: true, at: Date.now() });
+        const addPayload = parseTextPayload(await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'recreated' },
+          context,
+        ));
+        expect(addPayload.indexed).toBe(false);
+        expect(guard.verdicts.has(target)).toBe(false);
+      } finally {
+        await release();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

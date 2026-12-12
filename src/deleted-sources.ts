@@ -54,7 +54,12 @@ export function isCheckableSource(
   if (typeof source !== 'string' || source.length === 0) return false;
   if (!path.isAbsolute(source)) return false;
   const relative = path.relative(rootDir, source);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
 }
 
 async function sourceIsGone(source: string): Promise<boolean> {
@@ -360,6 +365,11 @@ export class DeadSourceGuard {
     return rows.filter(
       (row) => !dead.has((row.metadata as { source?: string } | undefined)?.source as string),
     );
+  }
+
+  /** Drop any cached verdict for `source` so mutations take effect immediately. */
+  invalidate(source: string): void {
+    this.verdicts.delete(source);
   }
 
   clear(): void {

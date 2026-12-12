@@ -352,6 +352,13 @@ export class FaissIndexManager {
   // or grows `ntotal` (addEmbeddedDocuments), and either one invalidates it.
   private neighborIdentityCache: { adapter: SearchIndexAdapter; ntotal: number; byKey: Map<string, Document> } | null =
     null;
+  // Tracks the persisted active-index generation (`realpath:ino:mtimeMs:size`)
+  // that `this.faissIndex` was loaded from or last saved as. Before an
+  // incremental `updateIndex()`, a mismatch against disk means another process
+  // (e.g. `kb reindex`) swapped or purged the committed store, so we reload
+  // before mutating instead of overwriting the newer generation with stale
+  // in-memory vectors.
+  private loadedPersistedGeneration: string | null = null;
 
   /**
    * RFC 013 §4.9 file table — preferred form: `new FaissIndexManager({provider, modelName})`
@@ -595,6 +602,7 @@ export class FaissIndexManager {
 
   private async purgePersistedIndexStore(reason: PersistedStorePurgeReason): Promise<void> {
     await purgePersistedIndexStoreFiles(this.modelDir, this.modelId, reason);
+    this.loadedPersistedGeneration = null;
   }
 
   private async recoverPendingSidecarCommit(): Promise<void> {
@@ -762,14 +770,30 @@ export class FaissIndexManager {
    * `list_models` (model-resolution.ts:detectDowngradeHazard), so no marker
    * file is required — the filesystem is the single source of truth.
    */
+  private async readPersistedGenerationToken(): Promise<string | null> {
+    const activeIndexFilePath = await this.resolveActiveIndexFilePath();
+    if (activeIndexFilePath === null) return null;
+    try {
+      const resolvedPath = await fsp.realpath(activeIndexFilePath);
+      const st = await fsp.stat(resolvedPath);
+      return `${resolvedPath}:${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
+
   private async loadAtomic(
     opts: { repairCorrupt?: boolean; allowRebuild?: boolean } = {},
   ): Promise<SearchIndexAdapter | null> {
+    // Capture the on-disk generation before loading so a concurrent symlink
+    // swap during an unlocked initialize() still reads as stale on the next
+    // locked updateIndex() and triggers a reload.
+    const generation = await this.readPersistedGenerationToken();
     if (this.indexBackend === 'hnsw') {
       if (this.hnswConfig === null) {
         throw new Error('HNSW index configuration was not initialized');
       }
-      return await loadHnswIndexAtomic({
+      const adapter = await loadHnswIndexAtomic({
         modelDir: this.modelDir,
         modelId: this.modelId,
         config: this.hnswConfig,
@@ -777,6 +801,8 @@ export class FaissIndexManager {
         repairCorrupt: opts.repairCorrupt,
         allowRebuild: opts.allowRebuild,
       });
+      this.loadedPersistedGeneration = adapter === null ? null : generation;
+      return adapter;
     }
     const store = await loadFaissStoreAtomic({
       modelDir: this.modelDir,
@@ -787,7 +813,9 @@ export class FaissIndexManager {
       repairCorrupt: opts.repairCorrupt,
       allowRebuild: opts.allowRebuild,
     });
-    return store === null ? null : FaissStoreAdapter.fromStore(store);
+    const adapter = store === null ? null : FaissStoreAdapter.fromStore(store);
+    this.loadedPersistedGeneration = adapter === null ? null : generation;
+    return adapter;
   }
 
   /**
@@ -833,6 +861,7 @@ export class FaissIndexManager {
       this.metadataSidecarAllowedForLoadedStore = false;
       this.metadataSidecarCache = null;
       this.metadataSidecarMissingLogged = false;
+      this.loadedPersistedGeneration = null;
       return;
     }
     const store = await loadFaissStoreFromVersionDir({
@@ -848,6 +877,7 @@ export class FaissIndexManager {
     this.metadataSidecarAllowedForLoadedStore = false;
     this.metadataSidecarCache = null;
     this.metadataSidecarMissingLogged = false;
+    this.loadedPersistedGeneration = null;
   }
 
   /**
@@ -888,6 +918,7 @@ export class FaissIndexManager {
         embeddingCanary,
         onCommitted: opts.onCommitted,
       });
+      this.loadedPersistedGeneration = await this.readPersistedGenerationToken();
       return;
     }
     await saveFaissStoreAtomic({
@@ -900,6 +931,7 @@ export class FaissIndexManager {
       casRoot: casRootForIndexPath(FAISS_INDEX_PATH),
       onCommitted: opts.onCommitted,
     });
+    this.loadedPersistedGeneration = await this.readPersistedGenerationToken();
   }
 
   private faissStoreForPersistence(): ReturnType<FaissStoreAdapter['getStoreForPersistence']> {
@@ -1222,6 +1254,17 @@ export class FaissIndexManager {
               `vectors or drop other KBs).`,
           );
           scopedKnowledgeBase = undefined;
+        }
+      }
+
+      if (!forceReindex) {
+        const diskGeneration = await this.readPersistedGenerationToken();
+        if (diskGeneration !== this.loadedPersistedGeneration) {
+          logger.info(
+            `Persisted index generation changed on disk for model ${this.modelId}; ` +
+              `reloading committed store before incremental update.`,
+          );
+          await this.reloadPersistedIndex();
         }
       }
 
@@ -2759,11 +2802,19 @@ export class FaissIndexManager {
     markIndexMutated: () => void,
     excludeKbs: ReadonlySet<string>,
   ): Promise<number> {
-    return purgeDeletedSourceVectorsFromAdapter(this.faissIndex, this.modelId, {
+    const removed = await purgeDeletedSourceVectorsFromAdapter(this.faissIndex, this.modelId, {
       scopedKnowledgeBase,
       markIndexMutated,
       excludeKbs,
     });
+    if (removed > 0) {
+      // In-place deletion breaks the append-only assumption behind caches keyed
+      // on (adapter, ntotal): a delete + add of equal chunk count keeps both unchanged.
+      this.hasViewDocumentsCache = null;
+      this.neighborIdentityCache = null;
+      this.metadataSidecarCache = null;
+    }
+    return removed;
   }
 
   /**

@@ -243,6 +243,47 @@ describe('computeReindexStatus (RFC 022 M3)', () => {
     spy.mockRestore();
   });
 
+  it('prefers a newer persisted summary on disk over an older cached in-process summary', async () => {
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const cached = {
+      status: 'ok', scope: 'global', model_id: 'fake__test',
+      started_at: '2026-01-01T10:00:00.000Z', finished_at: '2026-01-01T10:01:00.000Z',
+      duration_ms: 60_000, files_scanned: 5, files_changed: 1, files_unchanged: 4, files_skipped: 0,
+      chunks_attempted: 2, chunks_added: 2, index_mutated: true, saved: true, sidecars_written: true,
+      warning_count: 0, warnings: [], failure_count: 0, failures: [],
+    };
+    const newerPersisted = {
+      ...cached,
+      started_at: '2026-01-01T10:05:00.000Z',
+      finished_at: '2026-01-01T10:15:00.000Z',
+      files_scanned: 20,
+      files_changed: 12,
+      chunks_added: 40,
+    };
+    const spy = jest.spyOn(FaissIndexManager, 'readPersistedIndexUpdateSummary')
+      .mockResolvedValueOnce(newerPersisted as any);
+    const newerResult = await status({ lastIndexUpdate: cached });
+    expect(newerResult.last_index_update).toMatchObject({
+      finished_at: '2026-01-01T10:15:00.000Z',
+      files_changed: 12,
+      chunks_added: 40,
+    });
+
+    const olderPersisted = {
+      ...cached,
+      started_at: '2026-01-01T09:00:00.000Z',
+      finished_at: '2026-01-01T09:01:00.000Z',
+      files_changed: 99,
+    };
+    spy.mockResolvedValueOnce(olderPersisted as any);
+    const cachedWins = await status({ lastIndexUpdate: cached });
+    expect(cachedWins.last_index_update).toMatchObject({
+      finished_at: '2026-01-01T10:01:00.000Z',
+      files_changed: 1,
+    });
+    spy.mockRestore();
+  });
+
   it('modifies no files, and leaves a dead reindex run-state file in place', async () => {
     process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
     const deadPid = spawnSleeper();

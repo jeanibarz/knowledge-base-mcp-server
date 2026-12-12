@@ -19,6 +19,7 @@ import { logger } from './logger.js';
 import { WriteLockContentionError, withWriteLock } from './write-lock.js';
 import { attachWriteLockHolder } from './write-lock-holder.js';
 import { writeFileAtomicDurable } from './file-utils.js';
+import { deadSourceGuard } from './deleted-sources.js';
 import type { MutationIndexStatus } from './retrieve-refresh.js';
 import type { WriteLockHolderInfo } from './errors.js';
 import type { CanonicalLogInput } from './canonical-log.js';
@@ -77,9 +78,9 @@ const ADD_PENDING_HINT =
   'Retrieval may not return this content until then; requery later.';
 
 const DELETE_PENDING_HINT =
-  'File deleted while another writer holds the index lock. The index was not touched: ' +
-  'retrieval may still surface this document (FAISS cannot delete vectors; they persist until ' +
-  'a full reindex_knowledge_base rebuild). Pass wait: true to delete under the lock instead.';
+  'File deleted while another writer holds the index lock. Orphan vectors are hidden from ' +
+  'retrieval immediately and will be purged by the next index refresh. Pass wait: true to ' +
+  'serialize the delete behind the lock instead.';
 
 /**
  * Runs `fn` under the model write lock with the short try-lock budget. Returns
@@ -296,6 +297,7 @@ async function rollbackAddDocumentWrite(options: {
       if (snapshot.mode !== undefined) {
         await fsp.chmod(documentPath, snapshot.mode);
       }
+      deadSourceGuard.invalidate(documentPath);
       return {
         attempted: true,
         succeeded: true,
@@ -304,6 +306,7 @@ async function rollbackAddDocumentWrite(options: {
     }
 
     await fsp.unlink(documentPath);
+    deadSourceGuard.invalidate(documentPath);
     await pruneDirsCreatedForDocument(path.dirname(documentPath), kbDir, existingDirs);
     return {
       attempted: true,
@@ -443,6 +446,7 @@ export async function handleAddDocument(
         const snapshot = await snapshotDocumentForRollback(documentPath);
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
         await fsp.writeFile(documentPath, args.content, 'utf-8');
+        deadSourceGuard.invalidate(documentPath);
         const writtenHash = crypto.createHash('sha256').update(args.content, 'utf-8').digest('hex');
         try {
           await manager.updateIndex(args.knowledge_base_name);
@@ -486,6 +490,8 @@ export async function handleAddDocument(
         }
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
         await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
+        deadSourceGuard.invalidate(documentPath);
+        if (target !== documentPath) deadSourceGuard.invalidate(target);
         writePerformed = true;
       };
 
@@ -622,6 +628,7 @@ export async function handleDeleteDocument(
           }
           throw rmError;
         }
+        deadSourceGuard.invalidate(documentPath);
         if (sidecarPath !== '') {
           await fsp.rm(sidecarPath, { force: true });
         }
