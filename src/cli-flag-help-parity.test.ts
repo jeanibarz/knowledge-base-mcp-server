@@ -17,8 +17,6 @@ const INTENTIONALLY_UNDOCUMENTED: Record<string, readonly string[]> = {
   'cli-completion.ts': ['--exclude-kb', '--include-kb', '--kb', '--llm-profile', '--model', '--profile'],
   // Recognised only to reject with a specific message (canonical logs hold hashes).
   'cli-diff-index.ts': ['--sample-logs'],
-  // These are arguments passed to `git`, not kb flags.
-  'cli-doctor.ts': ['--abbrev-ref', '--count', '--left-right', '--short'],
   // --owner is set internally by daemon autostart; --mode/--refresh are inspected
   // on forwarded `kb search` args and documented under `kb search`.
   'cli-serve.ts': ['--mode', '--owner', '--refresh'],
