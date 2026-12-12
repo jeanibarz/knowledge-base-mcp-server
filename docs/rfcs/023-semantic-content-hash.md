@@ -1,6 +1,6 @@
 # RFC 023 — Semantic Content Hash: Stop Re-Embedding on Tool-Owned Frontmatter
 
-**Status:** Accepted — implementing in #PR_NUMBER
+**Status:** Accepted — implementing in #1398
 **Author:** @gundestrup (proposed in #1316)
 **Depends on:** frontmatter-lift whitelist (`src/frontmatter-lift.ts`),
 change detection via `source_sha256` chunk manifests
