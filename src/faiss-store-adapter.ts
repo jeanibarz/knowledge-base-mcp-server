@@ -321,6 +321,22 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
     return Array.from(getDocstoreMap(this.store).entries());
   }
 
+  /**
+   * Issue #1401 — delete matching documents in place. `FaissStore.delete`
+   * calls the native `removeIds` (flat and SQ8 indexes compact the remaining
+   * vectors in order, no re-embedding) and renumbers its id mapping to match.
+   */
+  async removeDocuments(predicate: (doc: Document) => boolean): Promise<number> {
+    const ids: string[] = [];
+    for (const [id, doc] of getDocstoreMap(this.store).entries()) {
+      if (predicate(doc)) ids.push(id);
+    }
+    if (ids.length === 0) return 0;
+    await this.store.delete({ ids });
+    assertIndexDocstoreParity(this.store, 'FaissStoreAdapter.removeDocuments');
+    return ids.length;
+  }
+
   chunkCountsByKnowledgeBase(): Record<string, number> {
     const counts: Record<string, number> = {};
     for (const doc of getDocstoreMap(this.store).values()) {

@@ -70,8 +70,8 @@ function asDocstorePayload(documents: readonly Document[]): HnswDocstorePayload 
 
 export class HnswIndexAdapter implements SearchIndexAdapter {
   private constructor(
-    private readonly index: HierarchicalNSWHandle,
-    private readonly documents: Document[],
+    private index: HierarchicalNSWHandle,
+    private documents: Document[],
     private readonly config: HnswIndexConfig,
   ) {}
 
@@ -224,6 +224,47 @@ export class HnswIndexAdapter implements SearchIndexAdapter {
 
   docstoreEntries(): Array<[string, Document]> {
     return this.documents.map((document, index) => [`doc-${index}`, document]);
+  }
+
+  /**
+   * Issue #1401 — hnswlib cannot compact labels, and labels are document
+   * positions here. Rebuild the graph from the surviving vectors read back
+   * with `getPoint` (no re-embedding). The new index is built fully before
+   * the swap, so a failure leaves this adapter unchanged.
+   *
+   * Cost: O(remaining vectors) — every survivor is copied into a JS array and
+   * re-inserted, synchronously per vector, while the caller holds the refresh
+   * lock. hnswlib's `markDelete` would avoid that, but marked labels would still
+   * count in `getCurrentCount()` and in the persisted docstore, breaking the
+   * count/docstore parity checks and every docstore scan, so it is not used.
+   * HNSW is opt-in; the flat/SQ8 FAISS path deletes natively.
+   */
+  async removeDocuments(predicate: (doc: Document) => boolean): Promise<number> {
+    const keptDocuments: Document[] = [];
+    const keptVectors: number[][] = [];
+    for (let label = 0; label < this.documents.length; label += 1) {
+      if (predicate(this.documents[label])) continue;
+      keptDocuments.push(this.documents[label]);
+      keptVectors.push(this.index.getPoint(label));
+    }
+    const removed = this.documents.length - keptDocuments.length;
+    if (removed === 0) return 0;
+    const { HierarchicalNSW } = await importHnswlib();
+    const rebuilt = new HierarchicalNSW(this.config.metric, this.index.getNumDimensions());
+    rebuilt.initIndex({
+      maxElements: Math.max(1, keptVectors.length),
+      m: this.config.m,
+      efConstruction: this.config.efConstruction,
+      randomSeed: this.config.randomSeed,
+      allowReplaceDeleted: false,
+    });
+    rebuilt.setEf(this.config.efSearch);
+    for (let label = 0; label < keptVectors.length; label += 1) {
+      rebuilt.addPoint(keptVectors[label], label, false);
+    }
+    this.index = rebuilt;
+    this.documents = keptDocuments;
+    return removed;
   }
 
   chunkCountsByKnowledgeBase(): Record<string, number> {

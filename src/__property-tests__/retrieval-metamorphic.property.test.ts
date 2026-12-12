@@ -376,6 +376,9 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
       const faissDir = path.join(tmp, 'faiss');
       const kbPath = await seedKb(rootDir, 'docs', {});
 
+      // Issue #1401 — lexical query drops hits whose source file is gone.
+      await fsp.writeFile(path.join(kbPath, 'source.md'), 'unrelated opening chunk');
+
       const { LexicalIndex } = await freshLexical(rootDir, faissDir);
       const idx = await LexicalIndex.load('docs', kbPath);
       const controlled = idx as unknown as ControlledLexicalIndex;
