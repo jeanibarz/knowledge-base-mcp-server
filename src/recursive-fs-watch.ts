@@ -101,6 +101,8 @@ export class RecursiveKbWatcher {
   private readonly extraExtensions: readonly string[];
   private readonly excludePaths: readonly string[];
   private readonly forceNonRecursive: boolean;
+  /** Synthetic KB root for `isExcludedDirectory` probes; the filter only uses relative shapes. */
+  private readonly dirProbeRoot = path.resolve(path.sep, 'kb-root');
 
   private readonly states: Map<string, PerKbState> = new Map();
   private started = false;
@@ -358,6 +360,11 @@ export class RecursiveKbWatcher {
     // Same skip as `enumerateDirectories`: `.index/` and `.git/` are
     // indexer / vcs sidecars, never corpus.
     if (relFromKb.split(path.sep).some((segment) => segment.startsWith('.'))) return;
+    // Prune directories the ingest filter excludes wholesale (`node_modules/`,
+    // `logs/`, operator `excludePaths` like `vendor/**`) so no watch slot is
+    // spent on, and no scan descends into, a subtree that can never yield an
+    // ingestable file.
+    if (relFromKb !== '' && this.isExcludedDirectory(relFromKb)) return;
 
     const resolved = path.resolve(absPath);
     let st: fs.Stats;
@@ -382,6 +389,22 @@ export class RecursiveKbWatcher {
     // Subscribe before listing. Children created before subscription are in
     // the listing; children created afterward also produce a parent event.
     await this.scanDirectory(state, absPath, emitExisting);
+  }
+
+  /**
+   * True when every file under `relDir` would be rejected by the ingest
+   * filter. Probes a direct child and a nested grandchild: a single-level
+   * pattern such as `notes/*` rejects the first but not the second, so its
+   * subdirectories stay watched. Conservative by design: a doubtful
+   * directory is watched, and `onRawFsEvent` still filters its events.
+   */
+  private isExcludedDirectory(relDir: string): boolean {
+    const options = { extraExtensions: this.extraExtensions, excludePaths: this.excludePaths };
+    const probes = [
+      path.join(this.dirProbeRoot, relDir, 'probe.md'),
+      path.join(this.dirProbeRoot, relDir, 'probe-a', 'probe-b', 'probe.md'),
+    ];
+    return filterIngestablePaths(probes, this.dirProbeRoot, options).length === 0;
   }
 
   private async scanDirectory(state: PerKbState, dir: string, emitExisting: boolean): Promise<void> {

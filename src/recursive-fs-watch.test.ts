@@ -277,6 +277,48 @@ describe('RecursiveKbWatcher (RFC 007 §6.6 / issue #212)', () => {
     expect(onChange).toHaveBeenCalledWith(KB);
   });
 
+  describe('excludePaths pruning in per-directory mode (issue #1356)', () => {
+    async function mk(...rel: string[]): Promise<void> {
+      await fsp.mkdir(path.join(tempDir, KB, ...rel), { recursive: true });
+    }
+
+    it('attaches no watch to an excluded directory or anything below it at start', async () => {
+      await mk('keep', 'deep');
+      await mk('vendor', 'pkg', 'lib');
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: ['vendor/**'] });
+      await watcher.start();
+      // root + keep + keep/deep; vendor, vendor/pkg and vendor/pkg/lib are pruned.
+      expect(watcher.watchedDirectoryCount(KB)).toBe(3);
+      await watcher.stop();
+    });
+
+    it('does not attach a newly created excluded directory', async () => {
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: ['vendor/**'] });
+      await watcher.start();
+      const watchedAtStart = watcher.watchedDirectoryCount(KB);
+
+      await mk('vendor', 'fresh');
+      await fsp.writeFile(path.join(tempDir, KB, 'vendor', 'fresh', 'note.md'), 'x');
+      await watcher.handlePossibleNewDirectory(KB, 'vendor');
+      await watcher.handlePossibleNewDirectory(KB, 'vendor/fresh');
+      expect(watcher.watchedDirectoryCount(KB)).toBe(watchedAtStart);
+
+      await mk('docs');
+      await watcher.handlePossibleNewDirectory(KB, 'docs');
+      expect(watcher.watchedDirectoryCount(KB)).toBe(watchedAtStart + 1);
+      await watcher.stop();
+    });
+
+    it('keeps watching subdirectories of a directory whose pattern only excludes its direct children', async () => {
+      await mk('drafts', 'sub');
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: ['drafts/*'] });
+      await watcher.start();
+      // root + drafts + drafts/sub: `drafts/*` does not reach drafts/sub/x.md.
+      expect(watcher.watchedDirectoryCount(KB)).toBe(3);
+      await watcher.stop();
+    });
+  });
+
   describe('per-directory discovery of subdirs created after start (issue #893)', () => {
     it('indexes a file already present when a new subdirectory is first observed', async () => {
       // mkdir-then-immediate-write: the file exists before the new
