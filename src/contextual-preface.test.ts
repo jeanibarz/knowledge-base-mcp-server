@@ -573,6 +573,33 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
     expect(parsed.chunks[0].preface).toBeNull();
   });
 
+  it('keeps the accepted preface ceiling fixed regardless of KB_CONTEXTUAL_MAX_TOKENS (#1344)', async () => {
+    setEnv('KB_CONTEXTUAL_MAX_TOKENS', '1000');
+    const { resolveContextualPrefaces, sidecarPathFor, CONTEXTUAL_PREFACE_MAX_CHARS } =
+      await loadModule();
+    const source = path.join(tempDir, 'note.md');
+    const input = {
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'h',
+      documentBody: 'b',
+      chunks: ['c'],
+    };
+
+    const atCeiling = 'a'.repeat(CONTEXTUAL_PREFACE_MAX_CHARS);
+    FETCH_MOCK.mockImplementation(async () => llmResponse(atCeiling));
+    expect(await resolveContextualPrefaces(input)).toEqual([atCeiling]);
+
+    FETCH_MOCK.mockImplementation(async () =>
+      llmResponse('a'.repeat(CONTEXTUAL_PREFACE_MAX_CHARS + 1)),
+    );
+    expect(
+      await resolveContextualPrefaces({ ...input, documentHash: 'h2' }),
+    ).toEqual([null]);
+    const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+    expect(parsed.chunks[0]).toMatchObject({ preface: null, error_code: expect.any(String) });
+  });
+
   it('produces different sidecar entries for two chunks with identical text — preface metadata is per-chunk', async () => {
     // Round-trip evidence for RFC 017 §3: "two chunks with identical text
     // but different prefaces no longer collide into one vector." We can't
