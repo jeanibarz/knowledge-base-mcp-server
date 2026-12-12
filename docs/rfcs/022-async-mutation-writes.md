@@ -2,7 +2,9 @@
 
 **Status:** Accepted — milestones tracked in #1315
 **Author:** @gundestrup (proposed in #1315)
-**Implementation notes:** M0 (lock owner and reindex run in the `REFRESH_LOCK_BUSY` error payload) is implemented; the run-state file records pid, start time and KBs in scope but no per-file counters, so "340/1157 files" style progress is not available from it. M1-M3 remain.
+**Implementation notes:** M0 (lock owner and reindex run in the `REFRESH_LOCK_BUSY` error payload) is implemented; the run-state file records pid, start time and KBs in scope but no per-file counters, so "340/1157 files" style progress is not available from it. M1 (coordinator `pending` bit plus the `add_document` try-lock to accepted-pending path) and M2 (`delete_document` split with `wait: true`) are implemented; M3 remains.
+
+Implementation findings: (1) `delete_document` never re-embeds today (FAISS cannot delete vectors; a refresh does not purge them), so the §5 claim that `wait: true` "rebuilds synchronously (today's behavior)" does not hold: `wait: true` keeps today's lock-then-delete behavior and a contended delete schedules no refresh, because no refresh would change what retrieval returns. Only a forced rebuild removes orphan vectors. (2) The background refresh retries lock acquisition with backoff instead of using the short mutation budget, since the lock may be held for hours.
 **Depends on:** RFC 017 (contextual retrieval), issue #1228 / PR #1235
 (`KB_RETRIEVE_REFRESH_MODE`, `BackgroundRefreshCoordinator`, `index_status`)
 **Composes with:** `src/write-lock.ts`, `src/mcp-document-mutations.ts`,

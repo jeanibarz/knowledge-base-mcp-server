@@ -224,7 +224,19 @@ kb doctor --locks
 kb search "known phrase" --k=5
 ```
 
-When the call came from the MCP tools `add_document`, `delete_document` or `reindex_knowledge_base`, the error payload also carries a `lock_holder` object (RFC 022 M0) so you can see who to wait for:
+`add_document` and `delete_document` no longer fail with `REFRESH_LOCK_BUSY` when another writer (a reindex, a trigger-watcher refresh, a model switch) holds the lock for more than a brief wait (RFC 022 M1/M2). The file is still written or deleted and the call succeeds with `indexed: false`:
+
+```json
+{"knowledge_base_name": "notes", "path": "a.md", "indexed": false,
+ "index_status": {"refresh_mode": "background", "state": "queued", "hint": "Write accepted; embeddings update when the current index refresh finishes. ..."},
+ "lock_holder": {"owner": {"pid": 4242, "command": "cli.js", "held_for_seconds": 840, "pid_alive": true}}}
+```
+
+`state` is `refreshing` when a background refresh of this server was already running (one follow-up run is queued behind it) and `queued` when a new background run was started and is waiting for the lock holder. The embed happens once the lock frees, so retrieval may not return the new document until then; requery later. If the server exits first nothing is lost: the file is on disk with no or a stale hash sidecar, so the next refresh from any process (trigger watcher, `kb reindex`, a `kb search --refresh`) embeds it. A non-zero `KB_REFRESH_QUIESCE_MS` can defer a just-written file past that follow-up run until a later refresh.
+
+`delete_document` without `wait` deletes the file and its hash sidecar and answers `indexed: false` plus a `hint`; it never changes the index, so retrieval can keep surfacing the document until a full `reindex_knowledge_base` rebuild, exactly as after an uncontended delete. Pass `wait: true` to take the lock instead: it then waits like before and fails with `REFRESH_LOCK_BUSY` if the lock stays busy. `reindex_knowledge_base` still fails with `REFRESH_LOCK_BUSY`.
+
+When `wait: true` delete or `reindex_knowledge_base` fails, the error payload also carries a `lock_holder` object (RFC 022 M0) so you can see who to wait for:
 
 ```json
 {"error": {"code": "REFRESH_LOCK_BUSY", "message": "...", "lock_holder": {

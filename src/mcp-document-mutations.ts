@@ -15,8 +15,11 @@ import { resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import { KNOWN_INDEX_LEDGER_FILES } from './index-ledger-files.js';
 import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
 import { logger } from './logger.js';
-import { withWriteLock } from './write-lock.js';
+import { WriteLockContentionError, withWriteLock } from './write-lock.js';
 import { attachWriteLockHolder } from './write-lock-holder.js';
+import { writeFileAtomicDurable } from './file-utils.js';
+import type { MutationIndexStatus } from './retrieve-refresh.js';
+import type { WriteLockHolderInfo } from './errors.js';
 import type { CanonicalLogInput } from './canonical-log.js';
 
 interface AddDocumentSnapshot {
@@ -54,6 +57,56 @@ export interface DocumentMutationHandlerContext {
     enrich?: (result: T) => Partial<CanonicalLogInput>,
   ): Promise<T>;
   knowledgeBasesRootDir?: string;
+  /**
+   * RFC 022 — queue one background refresh (with a coalesced follow-up if one
+   * is already running) for the manager's model. Returns the resulting state.
+   */
+  scheduleBackgroundRefresh(manager: FaissIndexManager): 'refreshing' | 'queued';
+}
+
+/**
+ * Lock-acquisition budget for the try-lock of an RFC 022 mutation: about
+ * 350 ms in total, enough to ride out a brief CLI/MCP write (~280 ms) but
+ * short enough that a long reindex degrades to accepted-pending quickly.
+ */
+const MUTATION_TRY_LOCK_RETRIES = { retries: 3, factor: 2, minTimeout: 50, maxTimeout: 200 };
+
+const ADD_PENDING_HINT =
+  'Write accepted; embeddings update when the current index refresh finishes. ' +
+  'Retrieval may not return this content until then; requery later.';
+
+const DELETE_PENDING_HINT =
+  'File deleted while another writer holds the index lock. The index was not touched: ' +
+  'retrieval may still surface this document (FAISS cannot delete vectors; they persist until ' +
+  'a full reindex_knowledge_base rebuild). Pass wait: true to delete under the lock instead.';
+
+/**
+ * Runs `fn` under the model write lock with the short try-lock budget. Returns
+ * `{ acquired: false }` (without running `fn`) when the lock is contended, so
+ * the caller can take the accepted-pending path. Errors thrown by `fn` itself
+ * propagate unchanged.
+ */
+async function tryWithWriteLock<T>(
+  resource: string,
+  fn: () => Promise<T>,
+): Promise<{ acquired: true; value: T } | { acquired: false; error: WriteLockContentionError }> {
+  let entered = false;
+  try {
+    const value = await withWriteLock(resource, async () => {
+      entered = true;
+      return fn();
+    }, { retries: MUTATION_TRY_LOCK_RETRIES });
+    return { acquired: true, value };
+  } catch (error: unknown) {
+    if (!entered && error instanceof WriteLockContentionError) {
+      return { acquired: false, error };
+    }
+    throw error;
+  }
+}
+
+async function holderOf(error: WriteLockContentionError): Promise<WriteLockHolderInfo | undefined> {
+  return (await attachWriteLockHolder(error)).holder;
 }
 
 export interface AddDocumentArgs {
@@ -65,6 +118,8 @@ export interface AddDocumentArgs {
 export interface DeleteDocumentArgs {
   knowledge_base_name: string;
   path: string;
+  /** Take the write lock (full retry budget) and delete synchronously, as before RFC 022. */
+  wait?: boolean;
 }
 
 function addDocumentRollbackErrorContent(error: AddDocumentRollbackError): TextContent {
@@ -261,6 +316,7 @@ export async function handleAddDocument(
     let beforeHash: string | null = null;
     let writePerformed = false;
     let indexingFailed = false;
+    let deferredRefresh = false;
 
     const auditOnExit = async (error?: Error): Promise<void> => {
       if (!auditing) return;
@@ -276,7 +332,7 @@ export async function handleAddDocument(
         after_sha256: afterHash,
         write_performed: writePerformed,
         refresh_requested: true,
-        refresh_status: writePerformed ? 'ok' : (indexingFailed ? 'failed' : null),
+        refresh_status: writePerformed ? (deferredRefresh ? 'skipped' : 'ok') : (indexingFailed ? 'failed' : null),
         decision_flags: { content_bytes: Buffer.byteLength(args.content, 'utf-8') },
         error: error?.message,
       });
@@ -284,7 +340,10 @@ export async function handleAddDocument(
 
     try {
       const manager = await context.getActiveManagerForMutation();
-      await withWriteLock(manager.modelDir, async () => {
+
+      // Everything before the filesystem write: path resolution and the write
+      // policy boundary. Identical on the locked and the lock-free path.
+      const prepareWrite = async (): Promise<{ kbDir: string }> => {
         documentPath = await resolveKbPath(
           knowledgeBasesRootDir,
           args.knowledge_base_name,
@@ -309,6 +368,11 @@ export async function handleAddDocument(
           surface: 'mcp',
           operation: documentExists ? 'rewrite' : 'create',
         });
+        return { kbDir };
+      };
+
+      const writeAndIndexUnderLock = async (): Promise<void> => {
+        const { kbDir } = await prepareWrite();
         const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
         const snapshot = await snapshotDocumentForRollback(documentPath);
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
@@ -328,9 +392,41 @@ export async function handleAddDocument(
           throw new AddDocumentRollbackError(originalError, rollback);
         }
         writePerformed = true;
-      });
+      };
+
+      // RFC 022: the filesystem is the source of truth and the index is derived
+      // state. Without the lock, write the file atomically (a concurrent walk
+      // never sees a torn file) and leave the embed to a background refresh; the
+      // hash sidecar still holds the old hash (or none), so the next walk of
+      // this file re-embeds it. No rollback: the accepted write is never undone.
+      const writeWithoutLock = async (): Promise<void> => {
+        await prepareWrite();
+        let mode: number | undefined;
+        try {
+          mode = (await fsp.stat(documentPath)).mode;
+        } catch (statErr: unknown) {
+          if (!isMissingPathError(statErr)) throw statErr;
+        }
+        await fsp.mkdir(path.dirname(documentPath), { recursive: true });
+        await writeFileAtomicDurable(documentPath, args.content, { encoding: 'utf-8', mode });
+        writePerformed = true;
+      };
+
+      let pending: { state: 'refreshing' | 'queued'; holder?: WriteLockHolderInfo } | undefined;
+      const attempt = await tryWithWriteLock(manager.modelDir, writeAndIndexUnderLock);
+      if (!attempt.acquired) {
+        await writeWithoutLock();
+        deferredRefresh = true;
+        pending = {
+          state: context.scheduleBackgroundRefresh(manager),
+          holder: await holderOf(attempt.error),
+        };
+      }
 
       await auditOnExit();
+      const indexStatus: MutationIndexStatus | undefined = pending === undefined
+        ? undefined
+        : { refresh_mode: 'background', state: pending.state, hint: ADD_PENDING_HINT };
       return {
         content: [{
           type: 'text',
@@ -338,7 +434,9 @@ export async function handleAddDocument(
             knowledge_base_name: args.knowledge_base_name,
             path: args.path,
             absolute_path: documentPath,
-            indexed: true,
+            indexed: pending === undefined,
+            ...(indexStatus === undefined ? {} : { index_status: indexStatus }),
+            ...(pending?.holder === undefined ? {} : { lock_holder: pending.holder }),
           }, null, 2),
         }],
       };
@@ -368,7 +466,7 @@ export async function handleAddDocument(
 
 export async function handleDeleteDocument(
   args: DeleteDocumentArgs,
-  context: DocumentMutationHandlerContext,
+  context: Omit<DocumentMutationHandlerContext, 'scheduleBackgroundRefresh'>,
 ): Promise<CallToolResult> {
   return context.withCanonicalTool({
     tool: 'delete_document',
@@ -403,7 +501,7 @@ export async function handleDeleteDocument(
 
     try {
       const manager = await context.getActiveManagerForMutation();
-      await withWriteLock(manager.modelDir, async () => {
+      const deleteFiles = async (): Promise<void> => {
         const kbDir = await resolveKnowledgeBaseDir(
           knowledgeBasesRootDir,
           args.knowledge_base_name,
@@ -451,7 +549,23 @@ export async function handleDeleteDocument(
           await fsp.rm(sidecarPath, { force: true });
         }
         writePerformed = true;
-      });
+      };
+
+      // RFC 022 §5: the delete is unconditional filesystem truth and never
+      // touches the index, so under contention it can proceed without the
+      // lock. `wait: true` keeps the pre-RFC behavior (full lock budget, then
+      // REFRESH_LOCK_BUSY) for callers that must know the delete is serialized
+      // behind any in-flight index write.
+      let pendingHolder: { holder?: WriteLockHolderInfo } | undefined;
+      if (args.wait === true) {
+        await withWriteLock(manager.modelDir, deleteFiles);
+      } else {
+        const attempt = await tryWithWriteLock(manager.modelDir, deleteFiles);
+        if (!attempt.acquired) {
+          await deleteFiles();
+          pendingHolder = { holder: await holderOf(attempt.error) };
+        }
+      }
 
       await auditOnExit();
       return {
@@ -463,6 +577,13 @@ export async function handleDeleteDocument(
             absolute_path: documentPath,
             sidecar_path: sidecarPath === '' ? null : sidecarPath,
             deleted: true,
+            ...(pendingHolder === undefined
+              ? {}
+              : {
+                indexed: false,
+                hint: DELETE_PENDING_HINT,
+                ...(pendingHolder.holder === undefined ? {} : { lock_holder: pendingHolder.holder }),
+              }),
             faiss_orphan_vectors: 'Orphan vectors may persist until a full reindex_knowledge_base rebuild.',
           }, null, 2),
         }],
