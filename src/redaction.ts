@@ -13,8 +13,95 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
   return redactSecrets(text);
 }
 
+// Issue #1383 — chained secret keys (`token: pwd: <value>`,
+// `password: token: <value>`): the outer key's bare value run swallows the
+// inner key, so the real value behind it is never scanned.
+//
+// Design, order-independent by construction. `redactSecrets` runs main's rules
+// unchanged and in main's order. Around them:
+//   1. BEFORE the rules, `collectChainValues` scans the ORIGINAL text for chains
+//      of two or more secret-keyword keys and collects the value behind each.
+//   2. AFTER the rules, `redactCollectedValues` makes one pass over their output
+//      and replaces any token or quoted phrase equal to a collected value with
+//      `[REDACTED]`.
+// Invariant: the last step only ever replaces text with `[REDACTED]` and runs
+// after every original rule, so the output can never reveal anything the
+// original rules redacted, whatever the surrounding text (headers, env lines,
+// Bearer/PEM blocks, glued prefixes) does to the chain.
+//
+// Both steps are linear: one scan consuming each key element once with a sticky
+// regex (identifier repetitions are bounded by `{0,63}`, #1348), then one
+// tokenizing pass with Set lookups.
+const CHAIN_KEY_SOURCE =
+  String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
+const CHAIN_KEY_FIND = new RegExp(CHAIN_KEY_SOURCE, 'gi');
+const CHAIN_KEY_NEXT = new RegExp(CHAIN_KEY_SOURCE, 'iy');
+const CHAIN_QUOTED_VALUE = /(['"])((?!\1)[^\r\n])+\1/y;
+const CHAIN_BARE_VALUE = /[^\s'",}]+/y;
+// A collected value is redacted wherever it recurs, so it must look like a
+// credential: >= 8 characters with a letter and a digit (bare), or >= 8 inner
+// characters (quoted). Short or wordlike values (`true`, `null`, `main`) fail
+// this and are left exactly as the original rules leave them.
+const MIN_CHAIN_VALUE_LENGTH = 8;
+const hasCredentialShape = (value: string): boolean =>
+  value.length >= MIN_CHAIN_VALUE_LENGTH && /[A-Za-z]/.test(value) && /\d/.test(value);
+
+function collectChainValues(input: string): Set<string> {
+  const values = new Set<string>();
+  let pos = 0;
+  while (pos <= input.length) {
+    CHAIN_KEY_FIND.lastIndex = pos;
+    const first = CHAIN_KEY_FIND.exec(input);
+    if (!first) break;
+    let end = first.index + first[0].length;
+    let keys = 1;
+    for (;;) {
+      CHAIN_KEY_NEXT.lastIndex = end;
+      const next = CHAIN_KEY_NEXT.exec(input);
+      if (!next) break;
+      keys++;
+      end += next[0].length;
+    }
+    pos = end;
+    if (keys < 2) continue;
+
+    CHAIN_QUOTED_VALUE.lastIndex = end;
+    const quoted = CHAIN_QUOTED_VALUE.exec(input);
+    if (quoted) {
+      // Quoted values qualify on their inner text alone.
+      if (quoted[0].length - 2 >= MIN_CHAIN_VALUE_LENGTH) values.add(quoted[0]);
+      pos = end + quoted[0].length;
+      continue;
+    }
+    CHAIN_BARE_VALUE.lastIndex = end;
+    const bare = CHAIN_BARE_VALUE.exec(input)?.[0];
+    if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER)) continue;
+    if (!hasCredentialShape(bare)) continue;
+    values.add(bare);
+    pos = end + bare.length;
+  }
+  return values;
+}
+
+const VALUE_TOKEN = /(['"])(?:(?!\1)[^\r\n])+\1|[^\s'",}]+/g;
+
+function redactCollectedValues(
+  output: string,
+  values: ReadonlySet<string>,
+): { text: string; count: number } {
+  if (values.size === 0) return { text: output, count: 0 };
+  let count = 0;
+  const text = output.replace(VALUE_TOKEN, (token: string, quote: string | undefined) => {
+    if (!values.has(token)) return token;
+    count++;
+    return quote ? `${quote}${REDACTION_PLACEHOLDER}${quote}` : REDACTION_PLACEHOLDER;
+  });
+  return { text, count };
+}
+
 export function redactSecrets(input: string): { text: string; summary: RedactionSummary } {
   let text = input;
+  const chainValues = collectChainValues(input);
   const byType: Record<string, number> = {};
 
   const apply = (
@@ -155,6 +242,10 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     /\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA)[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,})\b/g,
     () => REDACTION_PLACEHOLDER,
   );
+
+  const chained = redactCollectedValues(text, chainValues);
+  text = chained.text;
+  if (chained.count > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + chained.count;
 
   return {
     text,

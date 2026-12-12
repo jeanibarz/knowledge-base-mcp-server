@@ -890,8 +890,8 @@ async function callPrefaceLlm(args: {
   chunkText: string;
   isLlmContextAllowed?: () => Promise<boolean>;
 }): Promise<LlmCallResult> {
-  const userMessage = buildUserMessage(args.documentBody, args.chunkText);
   const maxTokens = resolveContextualMaxTokens();
+  const userMessage = buildUserMessage(args.documentBody, args.chunkText);
   if (args.isLlmContextAllowed !== undefined && !(await args.isLlmContextAllowed())) {
     throw new ContextualPolicyBoundaryError();
   }
@@ -910,6 +910,7 @@ async function callPrefaceLlm(args: {
       resolveLlmOutboundRedactionEnabled(process.env, args.endpoint),
     ),
     temperature: 0.2,
+    maxTokens,
     timeoutMs: CONTEXTUAL_LLM_TIMEOUT_MS,
     retry: {
       maxRetries: CONTEXTUAL_RETRY_LIMIT,
@@ -919,7 +920,14 @@ async function callPrefaceLlm(args: {
       random: () => 1,
     },
     validateResponse: (response) => {
-      if (cleanPrefaceText(response.content, maxTokens) === null) {
+      // A completion cut off by max_tokens (e.g. a reasoning model spending the
+      // budget on thinking) can be a non-empty, short, mid-sentence preface.
+      if (response.finishReason === 'length') {
+        throw new LlmClientError('preface response failed sanity checks (truncated by max_tokens)', {
+          transient: true,
+        });
+      }
+      if (cleanPrefaceText(response.content) === null) {
         throw new LlmClientError(
           'preface response failed sanity checks (empty / refusal / oversize)',
           { transient: true },
@@ -936,7 +944,7 @@ async function callPrefaceLlm(args: {
         }
       : {}),
   });
-  const cleaned = cleanPrefaceText(result.content, maxTokens);
+  const cleaned = cleanPrefaceText(result.content);
   if (cleaned === null) {
     // The validator above makes this unreachable, but keep the postcondition
     // explicit if the client implementation changes.
@@ -960,12 +968,21 @@ function buildUserMessage(documentBody: string, chunkText: string): string {
   ].join('\n');
 }
 
+// Fixed content budget for an accepted preface: the original 150-token
+// default at ~4 chars/token. Deliberately NOT derived from
+// KB_CONTEXTUAL_MAX_TOKENS (issue #1344): that knob is a completion budget
+// that also has to cover reasoning-model thinking tokens, so raising it must
+// not let longer prefaces inflate every embedded chunk.
+export const CONTEXTUAL_PREFACE_MAX_CHARS = 600;
+
 // Sanity-check a preface. Returns the trimmed text, or `null` if it
-// should be treated as a failure.
-function cleanPrefaceText(raw: string, maxTokens: number): string | null {
+// should be treated as a failure (the caller turns that into a transient
+// error, so it is retried and then recorded as a failed preface in the
+// sidecar; see #1394 for the error-code classification).
+function cleanPrefaceText(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  if (trimmed.length > maxTokens * 4) return null; // ~4 chars/token ceiling
+  if (trimmed.length > CONTEXTUAL_PREFACE_MAX_CHARS) return null;
   if (REFUSAL_PREFIXES.some((p) => trimmed.toLowerCase().startsWith(p))) return null;
   return trimmed;
 }
