@@ -309,12 +309,51 @@ describe('RecursiveKbWatcher (RFC 007 §6.6 / issue #212)', () => {
       await watcher.stop();
     });
 
-    it('keeps watching subdirectories of a directory whose pattern only excludes its direct children', async () => {
-      await mk('drafts', 'sub');
-      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: ['drafts/*'] });
+    // File-shaped or single-level patterns can leave ingestable files beneath a
+    // directory (other extensions, deeper levels), so their directories must
+    // stay watched or those files would never trigger a refresh.
+    it.each([
+      ['**/*.md', ['notes/a.txt']],
+      ['drafts/**/*.md', ['drafts/page.html']],
+      ['archive/**/!(*.txt)', ['archive/keep.txt']],
+      ['drafts/*/*/*', ['drafts/sub/a.md']],
+      ['drafts/*', ['drafts/sub/a.md']],
+    ] as const)('keeps every directory watched for pattern %s', async (pattern, files) => {
+      const dirs = new Set(files.map((f) => path.dirname(f)));
+      for (const dir of dirs) await mk(...dir.split('/'));
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: [pattern] });
       await watcher.start();
-      // root + drafts + drafts/sub: `drafts/*` does not reach drafts/sub/x.md.
-      expect(watcher.watchedDirectoryCount(KB)).toBe(3);
+      const expected = new Set<string>(['']);
+      for (const dir of dirs) {
+        const parts = dir.split('/');
+        for (let i = 1; i <= parts.length; i += 1) expected.add(parts.slice(0, i).join('/'));
+      }
+      expect(watcher.watchedDirectoryCount(KB)).toBe(expected.size);
+      await watcher.stop();
+    });
+
+    it.each([
+      ['vendor/**', 'vendor/pkg/lib'],
+      ['**/node_modules/**', 'app/node_modules/dep/src'],
+      ['**/node_modules/**', 'node_modules/dep'],
+    ] as const)('prunes the subtree for directory pattern %s', async (pattern, deepest) => {
+      await mk('keep');
+      await mk(...deepest.split('/'));
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined), excludePaths: [pattern] });
+      await watcher.start();
+      const parts = deepest.split('/');
+      const excludedAt = parts.findIndex((part) => part === 'vendor' || part === 'node_modules');
+      // root + keep + the unexcluded ancestors of the excluded directory.
+      expect(watcher.watchedDirectoryCount(KB)).toBe(2 + excludedAt);
+      await watcher.stop();
+    });
+
+    it('prunes built-in excluded directories such as logs/', async () => {
+      await mk('logs', 'deep');
+      await mk('keep');
+      const watcher = makeWatcher({ onChange: jest.fn().mockResolvedValue(undefined) });
+      await watcher.start();
+      expect(watcher.watchedDirectoryCount(KB)).toBe(2);
       await watcher.stop();
     });
   });
