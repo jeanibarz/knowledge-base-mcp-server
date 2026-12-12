@@ -46,8 +46,18 @@ const MIN_CHAIN_VALUE_LENGTH = 8;
 const hasCredentialShape = (value: string): boolean =>
   value.length >= MIN_CHAIN_VALUE_LENGTH && /[A-Za-z]/.test(value) && /\d/.test(value);
 
-function collectChainValues(input: string): Set<string> {
-  const values = new Set<string>();
+interface CollectedChainValues {
+  doubleQuoted: Set<string>;
+  singleQuoted: Set<string>;
+  bare: Set<string>;
+}
+
+function collectChainValues(input: string): CollectedChainValues {
+  const values: CollectedChainValues = {
+    doubleQuoted: new Set<string>(),
+    singleQuoted: new Set<string>(),
+    bare: new Set<string>(),
+  };
   let pos = 0;
   while (pos <= input.length) {
     CHAIN_KEY_FIND.lastIndex = pos;
@@ -68,8 +78,12 @@ function collectChainValues(input: string): Set<string> {
     CHAIN_QUOTED_VALUE.lastIndex = end;
     const quoted = CHAIN_QUOTED_VALUE.exec(input);
     if (quoted) {
-      // Quoted values qualify on their inner text alone.
-      if (quoted[0].length - 2 >= MIN_CHAIN_VALUE_LENGTH) values.add(quoted[0]);
+      // Quoted values qualify on their inner text alone; skip already-redacted placeholders.
+      const inner = quoted[0].slice(1, -1);
+      if (inner.length >= MIN_CHAIN_VALUE_LENGTH && !inner.startsWith(REDACTION_PLACEHOLDER)) {
+        if (quoted[1] === '"') values.doubleQuoted.add(quoted[0]);
+        else values.singleQuoted.add(quoted[0]);
+      }
       pos = end + quoted[0].length;
       continue;
     }
@@ -77,25 +91,46 @@ function collectChainValues(input: string): Set<string> {
     const bare = CHAIN_BARE_VALUE.exec(input)?.[0];
     if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER)) continue;
     if (!hasCredentialShape(bare)) continue;
-    values.add(bare);
+    values.bare.add(bare);
     pos = end + bare.length;
   }
   return values;
 }
 
-const VALUE_TOKEN = /(['"])(?:(?!\1)[^\r\n])+\1|[^\s'",}]+/g;
+const DOUBLE_QUOTED_TOKEN = /"[^"\r\n]+"/g;
+const SINGLE_QUOTED_TOKEN = /'[^'\r\n]+'/g;
+const BARE_VALUE_TOKEN = /[^\s'",}]+/g;
 
 function redactCollectedValues(
   output: string,
-  values: ReadonlySet<string>,
+  values: CollectedChainValues,
 ): { text: string; count: number } {
-  if (values.size === 0) return { text: output, count: 0 };
+  let text = output;
   let count = 0;
-  const text = output.replace(VALUE_TOKEN, (token: string, quote: string | undefined) => {
-    if (!values.has(token)) return token;
-    count++;
-    return quote ? `${quote}${REDACTION_PLACEHOLDER}${quote}` : REDACTION_PLACEHOLDER;
-  });
+  // Separate passes by delimiter so a surrounding quoted string (JSON value,
+  // prose in quotes, or text between two apostrophes) cannot swallow and hide
+  // an inner bare or oppositely-quoted chain secret.
+  if (values.doubleQuoted.size > 0) {
+    text = text.replace(DOUBLE_QUOTED_TOKEN, (token: string) => {
+      if (!values.doubleQuoted.has(token)) return token;
+      count++;
+      return `"${REDACTION_PLACEHOLDER}"`;
+    });
+  }
+  if (values.singleQuoted.size > 0) {
+    text = text.replace(SINGLE_QUOTED_TOKEN, (token: string) => {
+      if (!values.singleQuoted.has(token)) return token;
+      count++;
+      return `'${REDACTION_PLACEHOLDER}'`;
+    });
+  }
+  if (values.bare.size > 0) {
+    text = text.replace(BARE_VALUE_TOKEN, (token: string) => {
+      if (!values.bare.has(token)) return token;
+      count++;
+      return REDACTION_PLACEHOLDER;
+    });
+  }
   return { text, count };
 }
 

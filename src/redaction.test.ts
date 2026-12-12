@@ -716,4 +716,30 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       expect({ chain, out }).toEqual({ chain, out: expect.not.stringContaining(value) });
     }
   });
+
+  it('redacts chained secrets even inside JSON strings, quotes, or between apostrophes', () => {
+    const bareCases = [
+      '{"note": "password: token: supersecret123"}',
+      'say "password: token: supersecret123" please',
+      "user's note: password: token: supersecret123 (that's leaked)",
+    ];
+    for (const input of bareCases) {
+      const { text, summary } = redactSecrets(input);
+      expect(text).not.toContain('supersecret123');
+      expect(summary.by_type.key_value_secret).toBeGreaterThanOrEqual(2);
+    }
+
+    const quotedCases = [
+      `user's note: password: token: "correct horse battery staple" (that's leaked)`,
+      `say "password: token: 'correct horse battery staple'" please`,
+    ];
+    for (const input of quotedCases) {
+      const { text } = redactSecrets(input);
+      expect(text).not.toContain('correct horse battery staple');
+    }
+
+    const alreadyRedacted = redactSecrets('password: token: "[REDACTED]"');
+    expect(alreadyRedacted.text).toBe('password: [REDACTED] "[REDACTED]"');
+    expect(alreadyRedacted.summary.total).toBe(1);
+  });
 });

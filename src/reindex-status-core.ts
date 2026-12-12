@@ -154,14 +154,28 @@ function summarizeLastUpdate(summary: IndexUpdateSummary): ReindexStatusLastUpda
   };
 }
 
+function summaryTimestampMs(summary: IndexUpdateSummary): number {
+  const raw = summary.finished_at ?? summary.started_at;
+  if (typeof raw !== 'string') return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+}
+
 async function readLastUpdate(input: ReindexStatusInput): Promise<ReindexStatusLastUpdate | null> {
   const cached = input.lastIndexUpdate ?? null;
-  // A cached manager that has not run an update yet reports `never_run`; the
-  // summary persisted by an earlier run (any process) is more informative.
-  if (cached !== null && cached.status !== 'never_run') return summarizeLastUpdate(cached);
   const read = FaissIndexManager.readPersistedIndexUpdateSummary;
   const persisted = typeof read === 'function' ? await read.call(FaissIndexManager, input.modelId) : null;
-  const summary = persisted ?? cached;
+  // A cached manager that has not run an update yet reports `never_run`;
+  // otherwise compare timestamps so a newer persisted summary from another
+  // process (e.g. `kb reindex`) is never masked by an older in-process run.
+  let summary: IndexUpdateSummary | null;
+  if (cached === null || cached.status === 'never_run') {
+    summary = persisted ?? cached;
+  } else if (persisted === null || persisted.status === 'never_run') {
+    summary = cached;
+  } else {
+    summary = summaryTimestampMs(persisted) > summaryTimestampMs(cached) ? persisted : cached;
+  }
   return summary === null ? null : summarizeLastUpdate(summary);
 }
 

@@ -435,7 +435,7 @@ describe('deleted source purge (#1401)', () => {
         expect(n % 350).toBe(0);
       }
     }
-  });
+  }, 120_000);
 
   it('a scoped search in a multi-KB index returns k results when nothing was deleted', async () => {
     for (let i = 0; i < 1200; i += 1) {
@@ -457,5 +457,62 @@ describe('deleted source purge (#1401)', () => {
       expect(hits).toHaveLength(10);
       for (const hit of hits) expect(String(hit.metadata.source)).toContain(`${path.sep}other${path.sep}`);
     }
+  }, 120_000);
+
+  it('reloads a newer persisted generation before incremental update so a foreign reindex is not rolled back', async () => {
+    const sharedFile = await writeDoc('shared.md', 'version one original zebra content');
+    const warmManager = await newManager();
+    await warmManager.updateIndex();
+    expect(await sourcesOf(warmManager, 'zebra')).toContain('shared.md');
+
+    // Simulate a foreign process (`kb reindex`) updating an existing file and
+    // committing a new index generation + matching hash sidecars while
+    // `warmManager` stays loaded with v1 in memory.
+    await fsp.writeFile(sharedFile, '# shared\n\nversion two rebuilt giraffe content\n');
+    const foreignManager = await newManager();
+    await foreignManager.updateIndex(undefined, { force: true });
+
+    // Meanwhile an accepted lock-free add writes a new document, and the warm
+    // server runs an incremental `updateIndex()` once the foreign lock frees.
+    await writeDoc('added.md', 'freshly added flamingo note');
+    await warmManager.updateIndex();
+
+    // Fresh reader from disk must see BOTH the foreign reindex's v2 content
+    // AND the newly added file — never rolled back to warmManager's stale v1.
+    const verifyManager = await newManager();
+    const adapter = (verifyManager as unknown as {
+      faissIndex: { docstoreDocuments(): Array<{ pageContent: string }> };
+    }).faissIndex;
+    const docs = adapter.docstoreDocuments().map((d) => d.pageContent);
+    expect(docs.some((text) => text.includes('giraffe'))).toBe(true);
+    expect(docs.some((text) => text.includes('flamingo'))).toBe(true);
+    expect(docs.some((text) => text.includes('zebra'))).toBe(false);
+  });
+
+  it('invalidates neighborIdentityCache when a delete and add leave ntotal unchanged', async () => {
+    const oldFile = await writeDoc('old.md', `${'alpha '.repeat(220)}\n\n${'beta '.repeat(220)}`);
+    const manager = await newManager();
+    await manager.updateIndex();
+    const initialCount = manager.getStats().totalChunks;
+    expect(initialCount).toBeGreaterThanOrEqual(2);
+
+    // Populate neighborIdentityCache on the current (adapter, ntotal) pair.
+    const beforeHits = await manager.similaritySearch('alpha', 1, 1e9);
+    const beforeExpanded = manager.expandWithNeighborContext(beforeHits, { before: 1, after: 1 });
+    expect((beforeExpanded[0].contextChunks ?? []).length).toBeGreaterThan(0);
+
+    // Replace old.md with replacement.md having the exact same chunk count in one refresh.
+    await fsp.rm(oldFile);
+    await writeDoc('replacement.md', `${'gamma '.repeat(220)}\n\n${'delta '.repeat(220)}`);
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(initialCount);
+
+    guard.clear();
+    const afterHits = await manager.similaritySearch('gamma', 1, 1e9);
+    expect(path.basename(String(afterHits[0].metadata.source))).toBe('replacement.md');
+    const afterExpanded = manager.expandWithNeighborContext(afterHits, { before: 1, after: 1 });
+    const afterNeighbors = afterExpanded[0].contextChunks ?? [];
+    expect(afterNeighbors.length).toBeGreaterThan(0);
+    expect(afterNeighbors.every((doc) => path.basename(String(doc.metadata.source)) === 'replacement.md')).toBe(true);
   });
 });

@@ -27,10 +27,35 @@ afterEach(async () => {
 describe('isCheckableSource', () => {
   it('accepts only absolute paths inside the root', () => {
     expect(isCheckableSource(path.join(root, 'kb', 'a.md'), root)).toBe(true);
+    expect(isCheckableSource(path.join(root, '..notes', 'a.md'), root)).toBe(true);
+    expect(isCheckableSource(path.join(root, '..double-dot.md'), root)).toBe(true);
+    expect(isCheckableSource(path.join(root, '..', 'outside.md'), root)).toBe(false);
     expect(isCheckableSource('relative/a.md', root)).toBe(false);
     expect(isCheckableSource('/elsewhere/a.md', root)).toBe(false);
     expect(isCheckableSource(root, root)).toBe(false);
     expect(isCheckableSource(undefined, root)).toBe(false);
+  });
+});
+
+describe('DeadSourceGuard.invalidate', () => {
+  it('drops only the invalidated source verdict immediately', async () => {
+    const guard = new DeadSourceGuard({ rootDir: root, ttlMs: 60_000 });
+    const a = path.join(root, 'kb', 'a.md');
+    const b = path.join(root, 'kb', 'b.md');
+    await fsp.mkdir(path.dirname(a), { recursive: true });
+    await fsp.writeFile(a, 'x');
+    await fsp.writeFile(b, 'y');
+
+    expect((await guard.check([a, b])).dead.size).toBe(0);
+    await fsp.rm(a);
+    await fsp.rm(b);
+
+    // Still cached as live until invalidated.
+    expect((await guard.check([a, b])).dead.size).toBe(0);
+
+    guard.invalidate(a);
+    const after = await guard.check([a, b]);
+    expect([...after.dead]).toEqual([a]);
   });
 });
 

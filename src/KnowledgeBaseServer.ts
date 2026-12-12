@@ -454,6 +454,7 @@ export class KnowledgeBaseServer {
       }
       await this.runHttp(transportConfig);
     } catch (error: unknown) {
+      this.removeSignalHandlers();
       const err = toError(error);
       logger.error('Error during server startup:', err);
       if (err.stack) {

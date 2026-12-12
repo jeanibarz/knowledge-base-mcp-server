@@ -4391,6 +4391,21 @@ describe('KnowledgeBaseServer handlers', () => {
       expect(counts()).toEqual(baseline);
     });
 
+    it('run() removes SIGINT and SIGTERM handlers if transport startup throws', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockRejectedValue(new Error('bind failed'));
+      const baseline = counts();
+      const prevExitCode = process.exitCode;
+      try {
+        await server.run();
+        expect(process.exitCode).toBe(1);
+        expect(counts()).toEqual(baseline);
+      } finally {
+        process.exitCode = prevExitCode;
+      }
+    });
+
     // Fire the handlers run() installed on top of the baseline listeners.
     async function runAndGetHandlers(server: any) {
       const baseline = counts();
