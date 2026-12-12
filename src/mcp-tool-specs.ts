@@ -157,7 +157,7 @@ export const KB_STATS_INPUT = {
 // RFC 022 M3 (#1315) — reindex_status: both args optional.
 export const REINDEX_STATUS_INPUT = {
   model_name: z.string().optional().describe('Optional registered embedding model id. If omitted, the active model is used.'),
-  knowledge_base_name: z.string().optional().describe('Optional KB name; scopes only the contextual_progress rollup (the write lock and refresh state are per model).'),
+  knowledge_base_name: z.string().optional().describe('Optional KB name; scopes the contextual_progress rollup and reads only the sidecars of that KB (the write lock and refresh state are per model). Unknown names fail with KB_NOT_FOUND.'),
 };
 
 export const DIFF_INDEX_INPUT = {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fsp from 'fs/promises';
+import fsDefault from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -193,6 +194,53 @@ describe('computeReindexStatus (RFC 022 M3)', () => {
     expect(scoped.contextual_progress.knowledge_bases.map((k: any) => k.knowledge_base)).toEqual(['notes']);
     const all = await status();
     expect(all.contextual_progress.knowledge_bases.map((k: any) => k.knowledge_base)).toEqual(['notes', 'other']);
+  });
+
+  it('rejects traversal and unknown knowledge_base_name with KB_NOT_FOUND (no zero row)', async () => {
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    await fsp.mkdir(path.join(tempDir, 'outside', 'sub'), { recursive: true });
+    for (const name of ['../outside/sub', 'missing-kb', '/etc']) {
+      await expect(status({ knowledgeBaseName: name })).rejects.toMatchObject({ code: 'KB_NOT_FOUND' });
+    }
+  });
+
+  it('caps the KB list, flags truncation and keeps totals over every KB', async () => {
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    for (let i = 0; i < 35; i += 1) {
+      await fsp.mkdir(path.join(tempDir, 'kbs', `kb-${String(i).padStart(2, '0')}`), { recursive: true });
+    }
+    const progress = (await status()).contextual_progress;
+    expect(progress.truncated).toBe(true);
+    expect(progress.knowledge_base_count).toBe(36);
+    expect(progress.knowledge_bases).toHaveLength(32);
+    const scoped = (await status({ knowledgeBaseName: 'notes' })).contextual_progress;
+    expect(scoped).toMatchObject({ truncated: false, knowledge_base_count: 1 });
+  });
+
+  it('reads only the scoped KB sidecars', async () => {
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    const { readContextualSidecarStatuses } = await import('./contextual-preface.js');
+    const readdir = jest.spyOn(fsDefault, 'readdir');
+    await readContextualSidecarStatuses(['notes']);
+    const walked = readdir.mock.calls.map((c) => String(c[0]));
+    expect(walked.some((p) => p.endsWith(`${path.sep}.contextual-prefaces`))).toBe(true);
+    expect(walked.filter((p) => p.includes(`.contextual-prefaces${path.sep}`) && !p.endsWith(`${path.sep}notes`))).toEqual([]);
+    readdir.mockRestore();
+  });
+
+  it('falls back to the persisted summary on disk, and reports the holder without the duplicated reindex run', async () => {
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const persisted = {
+      status: 'ok', scope: null, model_id: 'fake__test', started_at: null, finished_at: null,
+      duration_ms: 5, files_scanned: 1, files_changed: 1, files_unchanged: 0, files_skipped: 0,
+      chunks_attempted: 1, chunks_added: 1, index_mutated: true, saved: true, sidecars_written: true,
+      warning_count: 0, warnings: [], failure_count: 0, failures: [],
+    };
+    const spy = jest.spyOn(FaissIndexManager, 'readPersistedIndexUpdateSummary').mockResolvedValue(persisted as any);
+    const result = await status();
+    expect(spy).toHaveBeenCalledWith('fake__test');
+    expect(result.last_index_update).toMatchObject({ status: 'ok', files_changed: 1 });
+    spy.mockRestore();
   });
 
   it('modifies no files, and leaves a dead reindex run-state file in place', async () => {

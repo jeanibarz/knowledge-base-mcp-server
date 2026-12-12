@@ -839,7 +839,14 @@ function summarizeSidecar(sidecar: SidecarFile): ContextualSidecarStatus {
  * is skipped rather than thrown — a progress report should degrade, not
  * crash, on a damaged cache.
  */
-export async function readContextualSidecarStatuses(): Promise<ContextualSidecarStatus[]> {
+export async function readContextualSidecarStatuses(
+  knowledgeBases?: readonly string[],
+): Promise<ContextualSidecarStatus[]> {
+  // When scoped, only the named KBs' sidecar directories are read.
+  const onlyDirs =
+    knowledgeBases && knowledgeBases.length > 0
+      ? new Set(knowledgeBases.map((kb) => path.basename(sidecarDirFor(kb))))
+      : null;
   const root = sidecarRootDir();
   let kbDirs: Array<import('fs').Dirent>;
   try {
@@ -855,6 +862,7 @@ export async function readContextualSidecarStatuses(): Promise<ContextualSidecar
   const statuses: ContextualSidecarStatus[] = [];
   for (const kbDir of kbDirs) {
     if (!kbDir.isDirectory()) continue;
+    if (onlyDirs !== null && !onlyDirs.has(kbDir.name)) continue;
     const dir = path.join(root, kbDir.name);
     let files: Array<import('fs').Dirent>;
     try {

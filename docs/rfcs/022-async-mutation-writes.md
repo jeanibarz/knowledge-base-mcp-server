@@ -1,6 +1,6 @@
 # RFC 022 — Async Mutation Writes: Decouple Accept from Embed
 
-**Status:** Accepted — milestones tracked in #1315
+**Status:** Implemented (M0–M3, #1315 — src/reindex-status-core.ts, src/write-lock-holder.ts, BackgroundRefreshCoordinator pending bit)
 **Author:** @gundestrup (proposed in #1315)
 **Implementation notes:** M0 (lock owner and reindex run in the `REFRESH_LOCK_BUSY` error payload) is implemented; the run-state file records pid, start time and KBs in scope but no per-file counters, so "340/1157 files" style progress is not available from it. M1 (coordinator `pending` bit plus the `add_document` try-lock to accepted-pending path) and M2 (`delete_document` split with `wait: true`) are implemented; M3 (the read-only `reindex_status` MCP tool, backed by the shared `src/reindex-status-core.ts`) is implemented, which completes all four milestones. `reindex_status` reports the write-lock holder, the live reindex run (read without deleting a dead run-state file), the background mutation-refresh state (`idle`, `refreshing`, `refreshing_with_pending`), a trimmed last index-update summary and, when contextual retrieval is on, the contextual-preface rollup from `computeReindexProgress`.
 

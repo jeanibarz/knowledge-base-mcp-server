@@ -383,6 +383,7 @@ describe('KnowledgeBaseServer handlers', () => {
     const modelDir = path.join(process.env.FAISS_INDEX_PATH!, 'models', modelId);
 
     const idle = await server['handleReindexStatus']({});
+    expect(idle.content[0].text).not.toContain('"error"');
     expect(idle.isError).toBeUndefined();
     expect(JSON.parse(idle.content[0].text)).toMatchObject({
       model_id: modelId,
@@ -404,6 +405,35 @@ describe('KnowledgeBaseServer handlers', () => {
     } finally {
       release();
       await server['mutationRefresh'].idle();
+    }
+  });
+
+  it('handleReindexStatus reads a cached manager summary through peek() and never constructs a manager', async () => {
+    await setRetrieveEnv();
+    const server = await freshServer();
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const summary = {
+      status: 'ok', scope: null, model_id: modelId, started_at: null, finished_at: null,
+      duration_ms: 1, files_scanned: 4, files_changed: 2, files_unchanged: 2, files_skipped: 0,
+      chunks_attempted: 0, chunks_added: 0, index_mutated: false, saved: false, sidecars_written: false,
+      warning_count: 0, warnings: [], failure_count: 0, failures: [],
+    };
+    const registry = server['managers'];
+    const peek = jest.spyOn(registry, 'peek').mockReturnValue({ getLastIndexUpdateSummary: () => summary } as any);
+    const getOrCreate = jest.spyOn(registry, 'getOrCreate');
+    const result = await server['handleReindexStatus']({});
+    expect(peek).toHaveBeenCalledWith(modelId);
+    expect(getOrCreate).not.toHaveBeenCalled();
+    expect(JSON.parse(result.content[0].text).last_index_update).toMatchObject({ files_scanned: 4, files_changed: 2 });
+  });
+
+  it('handleReindexStatus returns KB_NOT_FOUND for a traversal or unknown knowledge_base_name', async () => {
+    await setRetrieveEnv();
+    const server = await freshServer();
+    for (const name of ['../outside/sub', 'no-such-kb']) {
+      const result = await server['handleReindexStatus']({ knowledge_base_name: name });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).error.code).toBe('KB_NOT_FOUND');
     }
   });
 

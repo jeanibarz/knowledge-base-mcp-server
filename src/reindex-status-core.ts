@@ -15,7 +15,9 @@
 import * as fsp from 'fs/promises';
 
 import { isContextualRetrievalEnabled } from './config/contextual-preface.js';
-import type { IndexUpdateSummary } from './FaissIndexManager.js';
+import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
+import { FaissIndexManager, type IndexUpdateSummary } from './FaissIndexManager.js';
+import { resolveKnowledgeBaseDir } from './kb-fs.js';
 import { computeReindexProgress } from './reindex-progress.js';
 import { WRITE_LOCK_STALE_MS, writeLockPathFor } from './write-lock.js';
 import { readLiveReindexRun, readWriteLockHolder } from './write-lock-holder.js';
@@ -38,9 +40,12 @@ export interface ReindexStatusInput {
   modelId: string;
   modelDir: string;
   mutationRefresh: MutationRefreshState;
-  /** Last in-process `updateIndex` summary, when this server has run one. */
+  /**
+   * Last `updateIndex` summary of a cached in-process manager. When absent, the
+   * summary persisted on disk (written by any process) is read instead.
+   */
   lastIndexUpdate?: IndexUpdateSummary | null;
-  /** Restrict the contextual-preface rollup to this KB. */
+  /** Restrict the contextual-preface rollup to this KB. Unknown names fail with KB_NOT_FOUND. */
   knowledgeBaseName?: string;
 }
 
@@ -60,6 +65,10 @@ export interface ReindexStatusLastUpdate {
 }
 
 export interface ReindexStatusProgress {
+  /** True when `knowledge_bases` was cut at the cap; the totals still cover every KB. */
+  truncated: boolean;
+  /** Number of KBs in the rollup before the cap. */
+  knowledge_base_count: number;
   files_indexed: number;
   files_complete: number;
   files_incomplete: number;
@@ -81,12 +90,24 @@ export interface ReindexStatus {
   computed_at: string;
   model_id: string;
   write_lock: {
-    /** The per-model lockfile exists and its heartbeat is fresh. */
+    /**
+     * The per-model lockfile exists and its heartbeat is under 10 s old. A live
+     * holder whose event loop stalls longer than that reads false here while its
+     * owner shows `pid_alive: true`: treat that combination as possibly wedged.
+     */
     held: boolean;
-    /** Owner details (and any live reindex run) when readable; see M0 `lock_holder`. */
-    holder: Awaited<ReturnType<typeof readWriteLockHolder>> | null;
+    /**
+     * Owner file contents (pid, program basename, start time, pid_alive) when
+     * readable. May be non-null while `held` is false: a leftover owner file of a
+     * crashed or stalled holder. The live reindex run is reported once, in
+     * `reindex_run`, not repeated here.
+     */
+    holder: { owner: NonNullable<NonNullable<Awaited<ReturnType<typeof readWriteLockHolder>>>['owner']> } | null;
   };
-  /** Live `kb reindex` run recorded in `.reindex.run.json`, when its process is alive. */
+  /**
+   * Live `kb reindex` run recorded in the global `.reindex.run.json` (not scoped
+   * to this model), when its process is alive.
+   */
   reindex_run: Awaited<ReturnType<typeof readLiveReindexRun>> | null;
   mutation_refresh: MutationRefreshState & {
     state: 'idle' | 'refreshing' | 'refreshing_with_pending';
@@ -133,6 +154,17 @@ function summarizeLastUpdate(summary: IndexUpdateSummary): ReindexStatusLastUpda
   };
 }
 
+async function readLastUpdate(input: ReindexStatusInput): Promise<ReindexStatusLastUpdate | null> {
+  const cached = input.lastIndexUpdate ?? null;
+  // A cached manager that has not run an update yet reports `never_run`; the
+  // summary persisted by an earlier run (any process) is more informative.
+  if (cached !== null && cached.status !== 'never_run') return summarizeLastUpdate(cached);
+  const read = FaissIndexManager.readPersistedIndexUpdateSummary;
+  const persisted = typeof read === 'function' ? await read.call(FaissIndexManager, input.modelId) : null;
+  const summary = persisted ?? cached;
+  return summary === null ? null : summarizeLastUpdate(summary);
+}
+
 async function readContextualProgress(
   knowledgeBaseName: string | undefined,
 ): Promise<ReindexStatusProgress | null> {
@@ -143,6 +175,8 @@ async function readContextualProgress(
   });
   const { totals } = progress;
   return {
+    truncated: progress.kbs.length > MAX_PROGRESS_KBS,
+    knowledge_base_count: progress.kbs.length,
     files_indexed: totals.files_indexed,
     files_complete: totals.files_complete,
     files_incomplete: totals.files_incomplete,
@@ -162,7 +196,12 @@ async function readContextualProgress(
 
 export async function computeReindexStatus(input: ReindexStatusInput): Promise<ReindexStatus> {
   const now = Date.now();
-  const holder = (await readWriteLockHolder(input.modelDir)) ?? null;
+  const rawHolder = await readWriteLockHolder(input.modelDir);
+  const holder = rawHolder?.owner === undefined ? null : { owner: rawHolder.owner };
+  if (input.knowledgeBaseName !== undefined) {
+    // Same confinement as the other KB-scoped tools: rejects traversal and unknown names.
+    await resolveKnowledgeBaseDir(KNOWLEDGE_BASES_ROOT_DIR, input.knowledgeBaseName);
+  }
   const reindexRun = (await readLiveReindexRun(now)) ?? null;
   const { refreshing, pending } = input.mutationRefresh;
   return {
@@ -176,10 +215,7 @@ export async function computeReindexStatus(input: ReindexStatusInput): Promise<R
       pending,
       state: !refreshing ? 'idle' : pending ? 'refreshing_with_pending' : 'refreshing',
     },
-    last_index_update:
-      input.lastIndexUpdate === undefined || input.lastIndexUpdate === null
-        ? null
-        : summarizeLastUpdate(input.lastIndexUpdate),
+    last_index_update: await readLastUpdate(input),
     contextual_progress: await readContextualProgress(input.knowledgeBaseName),
   };
 }

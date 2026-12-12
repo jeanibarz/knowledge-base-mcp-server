@@ -183,7 +183,7 @@ function fileStatusOf(status: ContextualSidecarStatus): ReindexFileStatus {
 export async function computeReindexProgress(
   options: ComputeReindexProgressOptions = {},
 ): Promise<ReindexProgress> {
-  const statuses = await readContextualSidecarStatuses();
+  const statuses = await readContextualSidecarStatuses(options.knowledgeBases);
   const runState = options.skipRunState === true
     ? { alive: false, state: null }
     : await checkReindexRunState();
