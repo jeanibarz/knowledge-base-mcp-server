@@ -156,7 +156,7 @@
     "@types/html-to-text": "^9.0.4",
     "@types/jest": "^30.0.0",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "^22.15.0",
+    "@types/node": "^22.20.7",
     "@types/pdfkit": "^0.17.7",
     "@types/proper-lockfile": "^4.1.4",
     "eslint": "^10.16.0",
