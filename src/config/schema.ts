@@ -49,6 +49,7 @@ import {
   MAX_DAEMON_DRAIN_TIMEOUT_MS,
   MAX_DAEMON_QUEUE_MAX,
 } from '../daemon-admission.js';
+import { resolveLlmOutboundRedactionDefaultFromEnv } from '../outbound-redaction.js';
 import { closestSuggestion, levenshteinDistance } from '../suggestion-core.js';
 
 export type ConfigFindingStatus = 'ok' | 'warn' | 'error';
@@ -335,7 +336,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_SEARCH_SNIPPET', kind: 'string', description: 'Default kb search snippet mode; accepts off aliases, on aliases, or a positive line count.' },
 
   { name: 'KB_MCP_PROMPTS', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Advertises the MCP prompts capability with read-only KB prompt templates.' },
-  { name: 'KB_ASK_REDACT_OUTBOUND', kind: 'boolean', docDefault: 'on when the LLM endpoint is remote (KB_LLM_PROVIDER=openrouter or a non-loopback KB_*_LLM_ENDPOINT/--endpoint URL); off for local', defaultValue: (env) => (((env.KB_LLM_PROVIDER ?? '').trim().toLowerCase() === 'openrouter') ? 'on' : 'off'), booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scrub secrets (via redactSecrets) from outbound LLM prompts (kb ask, relevance judge, contextual prefaces, query decomposition) before they are sent to a remote LLM. Defaults on for remote endpoints; set explicitly to scrub (or skip) on the local path.' },
+  { name: 'KB_ASK_REDACT_OUTBOUND', kind: 'boolean', docDefault: 'on when the LLM endpoint is remote (KB_LLM_PROVIDER=openrouter or a non-loopback KB_*_LLM_ENDPOINT/--endpoint URL); off for local', defaultValue: (env) => (resolveLlmOutboundRedactionDefaultFromEnv(env) ? 'on' : 'off'), booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scrub secrets (via redactSecrets) from outbound LLM prompts (kb ask, relevance judge, contextual prefaces, query decomposition) before they are sent to a remote LLM. Defaults on for remote endpoints; set explicitly to scrub (or skip) on the local path.' },
   { name: 'KB_ASK_CACHE', kind: 'boolean', default: 'off', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: ['on', 'true', '1', 'yes', 'enabled'], description: 'Enables the opt-in kb ask / ask_knowledge answer cache keyed by query + retrieved-context fingerprint + embedding model + LLM profile. Invalidates implicitly when the retrieved context changes.' },
   { name: 'KB_ASK_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, description: 'Disk-size cap (MiB) for the answer cache; oldest entries are evicted first on write.' },
   // max 2^31-1: above Node's 32-bit setTimeout ceiling the delay overflows to 1ms (#889); resolveAskLlmTimeoutMs clamps to the same bound.
