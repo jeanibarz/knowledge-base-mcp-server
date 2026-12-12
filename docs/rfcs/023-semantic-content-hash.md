@@ -136,7 +136,10 @@ settings. So the backfill re-chunks the file (no embedding, no LLM, no secret
 scan) and records `semantic_sha256` only when every stored chunk's
 `chunkIndex`/`textHash`/`metadataHash` matches. With contextual retrieval on,
 `metadataHash` also contains the stored preface, which cannot be reproduced
-without the LLM cache, so only the chunk layout and text are compared. A
+without the LLM, so stored metadata cannot be verified (a sibling PDF may have
+appeared since indexing, for example). The backfill therefore records no hash
+at all in that case: **contextual-on corpora get no zero-cost migration**; each
+file re-embeds once on its first real change, exactly as before this RFC. A
 mismatch leaves the field absent and the next real change re-embeds, as today.
 
 The backfill runs once per KB per model: after a clean pass the KB name

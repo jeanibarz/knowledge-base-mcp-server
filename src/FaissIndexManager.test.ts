@@ -6428,6 +6428,9 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     KB_REFRESH_QUIESCE_MS: process.env.KB_REFRESH_QUIESCE_MS,
     KB_CHUNK_SIZE: process.env.KB_CHUNK_SIZE,
     KB_CHUNK_OVERLAP: process.env.KB_CHUNK_OVERLAP,
+    KB_CONTEXTUAL_RETRIEVAL: process.env.KB_CONTEXTUAL_RETRIEVAL,
+    KB_LLM_FAKE: process.env.KB_LLM_FAKE,
+    KB_LLM_ENDPOINT: process.env.KB_LLM_ENDPOINT,
   };
 
   beforeEach(() => {
@@ -6646,5 +6649,29 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped-again']));
     await t.manager.updateIndex('default');
     expect(t.embeddedTexts()).toHaveLength(0);
+  });
+
+  it('with contextual retrieval on, backfill records no hash, so stale metadata (a sibling PDF that appeared later) is never certified', async () => {
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    process.env.KB_LLM_FAKE = 'on';
+    delete process.env.KB_LLM_ENDPOINT;
+    const t = await setup(note(['title: T']));
+    const stored = JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')) as Record<string, unknown>;
+    expect(stored.semantic_sha256).toBeDefined();
+
+    // Pre-upgrade state: no semantic hash. A sibling PDF then appears without
+    // the note's bytes changing, so stored chunks still lack pdf_path.
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...stored, semantic_sha256: undefined }));
+    await fsp.rm(path.join(t.modelDir, 'semantic-backfill.json'), { force: true });
+    await fsp.writeFile(path.join(path.dirname(t.docPath), 'doc.pdf'), '%PDF-1.4');
+    t.clearCalls();
+
+    await t.manager.updateIndex('default');
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped']));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
   });
 });

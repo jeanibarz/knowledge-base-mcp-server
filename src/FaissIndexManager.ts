@@ -2407,7 +2407,11 @@ export class FaissIndexManager {
       // before it existed. The file is unchanged (byte hash matches), so this
       // only rewrites the small manifest; nothing is re-chunked or re-embedded.
       // A full rebuild rewrites every manifest anyway, so skip it then.
-      if (!requiresFullRebuild && semanticBackfillScans.length > 0) {
+      // With contextual retrieval on, stored metadataHash includes the preface,
+      // which cannot be reproduced without the LLM, so stored metadata cannot
+      // be verified: record no hash (each file re-embeds once on its first real
+      // change, as before RFC 023).
+      if (!requiresFullRebuild && semanticBackfillScans.length > 0 && !isContextualRetrievalEnabled()) {
         await mapBounded(semanticBackfillScans, fsConcurrency, async (scan) => {
           try {
             const previous = await readChunkManifest(scan.chunkManifestPath);
@@ -2437,10 +2441,6 @@ export class FaissIndexManager {
             );
             if (rebuilt.semanticHash === undefined) return; // malformed/oversized: stays on the byte hash
             const rebuiltManifest = buildChunkManifest(rebuilt.documents, scan.fileHash);
-            // A stored `contextual_preface` is part of metadataHash but is not
-            // reproducible without the LLM cache, so with prefaces on the
-            // metadata hash is not compared (text and chunk layout still are).
-            const compareMetadata = !isContextualRetrievalEnabled();
             const sameChunks =
               rebuiltManifest.chunks.length === previous.chunks.length &&
               rebuiltManifest.chunks.every((chunk, i) => {
@@ -2448,7 +2448,7 @@ export class FaissIndexManager {
                 return (
                   chunk.chunkIndex === stored.chunkIndex &&
                   chunk.textHash === stored.textHash &&
-                  (!compareMetadata || chunk.metadataHash === stored.metadataHash)
+                  chunk.metadataHash === stored.metadataHash
                 );
               });
             if (!sameChunks) return;
