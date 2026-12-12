@@ -3,9 +3,11 @@
 // covered in ask-core.redaction.test.ts, relevance-judge.test.ts,
 // contextual-preface.test.ts, and query-decomposition.test.ts.
 import { describe, expect, it } from '@jest/globals';
+import { resolveLlmProvider } from './config/llm-provider.js';
 import {
   isRemoteLlmEndpoint,
   redactOutboundLlmMessages,
+  resolveLlmOutboundRedactionDefaultFromEnv,
   resolveLlmOutboundRedactionEnabled,
 } from './outbound-redaction.js';
 
@@ -14,12 +16,14 @@ describe('isRemoteLlmEndpoint', () => {
     'https://openrouter.ai/api/v1/chat/completions',
     'http://llm.example.com:8080/v1/chat/completions',
     'https://10.0.0.5/v1/chat/completions',
+    'http://127.example.com/v1/chat/completions',
   ])('treats non-loopback http(s) %s as remote', (endpoint) => {
     expect(isRemoteLlmEndpoint(endpoint)).toBe(true);
   });
 
   it.each([
     'http://127.0.0.1:8080/v1/chat/completions',
+    'http://127.1.2.3:8080/v1/chat/completions',
     'https://localhost:8080/v1/chat/completions',
     'http://kb.localhost/v1/chat/completions',
     'http://0.0.0.0:8091/v1/chat/completions',
@@ -34,6 +38,27 @@ describe('isRemoteLlmEndpoint', () => {
       expect(isRemoteLlmEndpoint(endpoint)).toBe(false);
     },
   );
+});
+
+describe('resolveLlmOutboundRedactionDefaultFromEnv', () => {
+  it('matches the runtime resolver for provider and each endpoint env var', () => {
+    const remote = 'https://llm.example.com/v1/chat/completions';
+    const cases: Record<string, string>[] = [
+      {},
+      { KB_LLM_PROVIDER: 'openrouter' },
+      { KB_LLM_ENDPOINT: remote },
+      { KB_GATE_LLM_ENDPOINT: remote },
+      { KB_DECOMPOSE_LLM_ENDPOINT: remote },
+      { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/v1/chat/completions' },
+      { KB_LLM_ENDPOINT: 'http://127.example.com/v1/chat/completions' },
+    ];
+    for (const env of cases) {
+      const expected = resolveLlmProvider(env).remote || isRemoteLlmEndpoint(Object.values(env).find((v) => v.startsWith('http')));
+      expect(resolveLlmOutboundRedactionDefaultFromEnv(env)).toBe(expected);
+    }
+    expect(resolveLlmOutboundRedactionDefaultFromEnv({ KB_GATE_LLM_ENDPOINT: remote })).toBe(true);
+    expect(resolveLlmOutboundRedactionDefaultFromEnv({})).toBe(false);
+  });
 });
 
 describe('resolveLlmOutboundRedactionEnabled', () => {
