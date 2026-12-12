@@ -159,7 +159,7 @@
     "@types/node": "^22.15.0",
     "@types/pdfkit": "^0.17.7",
     "@types/proper-lockfile": "^4.1.4",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "jest": "^30.5.2",
     "pdfkit": "^0.21.0",
