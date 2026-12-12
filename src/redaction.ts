@@ -13,16 +13,76 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
   return redactSecrets(text);
 }
 
-// Issue #1383 — a bare value that is itself another secret-keyword key
-// (`token: pwd: abc12345xyz`, `password: token: s3cr3t…`) must not be consumed
-// as the outer key's value: the outer match would swallow the inner key, the
-// value gate (or the generic rule) would then waste it, and the real secret
-// behind the inner key would never be scanned. This lookahead makes the outer
-// key fail to match there, so the scan resumes at the inner key and redacts
-// ITS value. It is bounded ({0,63}) and anchored at the value start, so the
-// scan stays linear (#1348).
-const NOT_A_KEY =
-  String.raw`(?![A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=])`;
+// Issue #1383 — chained secret keys (`token: pwd: <value>`,
+// `password: token: <value>`). The outer key's bare value may be nothing but
+// another key (`pwd:`); the outer match then swallows the inner key and the
+// real value behind it is never scanned. The outer regexes are deliberately
+// left untouched (so everything they redacted before is still redacted); this
+// helper is consulted from the replacer loop to extend the redaction over the
+// chained value. Every step consumes disjoint text, so the scan stays linear.
+const DANGLING_KEY =
+  /^[A-Za-z0-9_-]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_-]{0,63}[:=]$/i;
+const MAX_DANGLING_KEY_LENGTH = 140; // 63 + longest keyword (13) + 63 + separator
+const isDanglingKey = (value: string): boolean =>
+  value.length <= MAX_DANGLING_KEY_LENGTH && DANGLING_KEY.test(value);
+const hasCredentialShape = (value: string): boolean =>
+  value.length >= 8 && /[A-Za-z]/.test(value) && /\d/.test(value);
+
+const CHAIN_BLANKS = /[ \t]*/y;
+const CHAIN_QUOTED = /(['"])((?!\1)[^\r\n])+\1/y;
+const CHAIN_BARE = /[^\s'",}]+/y;
+
+interface ChainTail {
+  /** Index where the regex scan should resume. */
+  end: number;
+  /** Replacement for text[from, end). */
+  out: string;
+  /** Whether a real value was redacted behind the chain. */
+  redacted: boolean;
+}
+
+function scanChainTail(
+  text: string,
+  from: number,
+  gated: boolean,
+  redactLinks: boolean,
+): ChainTail {
+  let pos = from;
+  let out = '';
+  for (;;) {
+    CHAIN_BLANKS.lastIndex = pos;
+    const blanks = CHAIN_BLANKS.exec(text)?.[0] ?? '';
+    const start = pos + blanks.length;
+    CHAIN_QUOTED.lastIndex = start;
+    const quoted = CHAIN_QUOTED.exec(text);
+    if (quoted) {
+      const q = quoted[1];
+      return {
+        end: start + quoted[0].length,
+        out: `${out}${blanks}${q}${REDACTION_PLACEHOLDER}${q}`,
+        redacted: true,
+      };
+    }
+    CHAIN_BARE.lastIndex = start;
+    const bare = CHAIN_BARE.exec(text)?.[0];
+    if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER)) {
+      return { end: pos, out, redacted: false };
+    }
+    if (isDanglingKey(bare)) {
+      out += `${blanks}${redactLinks ? REDACTION_PLACEHOLDER : bare}`;
+      pos = start + bare.length;
+      continue;
+    }
+    if (!gated || hasCredentialShape(bare)) {
+      return {
+        end: start + bare.length,
+        out: `${out}${blanks}${REDACTION_PLACEHOLDER}`,
+        redacted: true,
+      };
+    }
+    return { end: start, out: `${out}${blanks}`, redacted: false };
+  }
+}
 
 export function redactSecrets(input: string): { text: string; summary: RedactionSummary } {
   let text = input;
@@ -46,6 +106,47 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   // (`{0,30}`/`{0,63}`/`{1,64}`/`{1,255}`). Unbounded versions degenerated to
   // O(N²) on near-match runs ("a-" x25000 stalled ~3.8s); bounded, each start
   // position costs O(1) and redaction stays linear.
+  // Like `apply`, for the two key_value_secret rules (group layout: 1 prefix,
+  // 2 quote, 4 bare value). `gated` selects the bare token/pwd rule, whose
+  // credential-shape gate rejects short values.
+  const applyChained = (type: string, pattern: RegExp, gated: boolean): void => {
+    let count = 0;
+    let out = '';
+    let last = 0;
+    const src = text;
+    pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(src)) !== null) {
+      const [match, prefix, quote, , bare] = m;
+      const matchEnd = m.index + match.length;
+      if (bare === undefined) {
+        const replacement = `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}`;
+        out += `${src.slice(last, m.index)}${replacement}`;
+        last = matchEnd;
+        if (replacement !== match) count++;
+        continue;
+      }
+      if (isDanglingKey(bare)) {
+        const tail = scanChainTail(src, matchEnd, gated, !gated);
+        pattern.lastIndex = tail.end;
+        if (gated && !tail.redacted) continue;
+        const head = gated ? match : `${prefix}${REDACTION_PLACEHOLDER}`;
+        const replacement = `${head}${tail.out}`;
+        out += `${src.slice(last, m.index)}${replacement}`;
+        last = tail.end;
+        if (replacement !== src.slice(m.index, tail.end)) count++;
+        continue;
+      }
+      if (gated && !hasCredentialShape(bare)) continue;
+      const replacement = `${prefix}${REDACTION_PLACEHOLDER}`;
+      out += `${src.slice(last, m.index)}${replacement}`;
+      last = matchEnd;
+      if (replacement !== match) count++;
+    }
+    text = out + src.slice(last);
+    if (count > 0) byType[type] = (byType[type] ?? 0) + count;
+  };
+
   apply(
     'credential_url',
     // Issue #1348 — only the scheme is bounded: `a-`×N stalls came from
@@ -93,7 +194,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)(?=[^\r\n'"]{8,})(?=[^\r\n'"]*[A-Za-z])(?=[^\r\n'"]*[0-9])([^\r\n'"]+)(\2)/gim,
     (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
   );
-  apply(
+  applyChained(
     'key_value_secret',
     // The identifier prefix before the keyword is optional so that bare fields
     // (`password=…`, `secret: …`), not just prefixed ones (`db_password=…`),
@@ -103,13 +204,10 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // `password="correct horse battery staple"` redacts the whole phrase, not
     // just the first word; group 2 is the quote so the inner class can use
     // the backreference to stop at the matching delimiter.
-    new RegExp(
-      String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])${NOT_A_KEY}([^\s'",}]+))`,
-      'gi',
-    ),
-    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    false,
   );
-  apply(
+  applyChained(
     'key_value_secret',
     // Issue #1348 — bare `token`/`pwd` keywords, in any identifier position
     // (`token=…`, `max_tokens=…`). These two words are common prose, so the
@@ -118,19 +216,8 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // `input tokens: 1200` and `pwd: /home/x` stay unredacted while real
     // credential-shaped values are still caught. Quoted values keep the
     // permissive span (a quoted assignment is an intentional secret shape).
-    new RegExp(
-      String.raw`\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])${NOT_A_KEY}([^\s'",}]+))`,
-      'gi',
-    ),
-    (match, prefix, quote, _quotedValue, bare) => {
-      if (
-        bare !== undefined &&
-        !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))
-      ) {
-        return match;
-      }
-      return `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`;
-    },
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    true,
   );
   apply(
     'bearer_token',

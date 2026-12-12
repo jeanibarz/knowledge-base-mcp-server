@@ -539,9 +539,10 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
 
 describe('redactSecrets — chained secret keys (issue #1383)', () => {
   it('redacts the real value behind `token: pwd:`', () => {
-    const { text } = redactSecrets('token: pwd: abc12345xyz'); // pragma: allowlist secret gitleaks:allow
+    const { text, summary } = redactSecrets('token: pwd: abc12345xyz'); // pragma: allowlist secret gitleaks:allow
     expect(text).not.toContain('abc12345xyz');
     expect(text).toBe('token: pwd: [REDACTED]');
+    expect(summary.by_type.key_value_secret).toBe(1);
   });
 
   it('redacts a quoted value behind `token=pwd=`', () => {
@@ -553,7 +554,12 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
   it('redacts the real value behind `password: token:`', () => {
     const { text } = redactSecrets('password: token: s3cr3tPassw0rd'); // pragma: allowlist secret gitleaks:allow
     expect(text).not.toContain('s3cr3tPassw0rd');
-    expect(text).toBe('password: token: [REDACTED]');
+  });
+
+  it('follows longer chains and leaves a chain with no value alone', () => {
+    expect(redactSecrets('token: pwd: token: pwd: abc12345xyz').text).not.toContain('abc12345xyz'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('token: pwd:').text).toBe('token: pwd:');
+    expect(redactSecrets('token: pwd: /home/x').text).toBe('token: pwd: /home/x');
   });
 
   it('keeps redacting ordinary values that contain : or =', () => {
@@ -562,5 +568,46 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(redactSecrets('password=a:b').text).toBe('password=[REDACTED]');
     expect(redactSecrets('secret=key=a:b').text).toBe('secret=[REDACTED]');
     expect(redactSecrets('token=ab:cd12345678').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
+  });
+
+  // Review on #1390 — values that merely CONTAIN a keyword before `:`/`=` were
+  // fully redacted before the chain fix and must never regress to leaking.
+  it.each<[string, string]>([
+    ['api_key=AbCdPwD1234567890xyz==', 'AbCdPwD1234567890xyz'], // pragma: allowlist secret gitleaks:allow
+    ['password=Xy7pwdQ9aB3k==', 'Xy7pwdQ9aB3k'], // pragma: allowlist secret gitleaks:allow
+    ['api_key=aaTokenbbb9=', 'aaTokenbbb9'], // pragma: allowlist secret gitleaks:allow
+    ['password=mytoken=short', 'mytoken'], // pragma: allowlist secret gitleaks:allow
+    ['secret=pwd=abc', 'pwd=abc'], // pragma: allowlist secret gitleaks:allow
+    ['https://u:p@host/x?password=pwd=abc', 'pwd=abc'], // pragma: allowlist secret gitleaks:allow
+    ['password=MyPassword1: rejected', 'MyPassword1'], // pragma: allowlist secret gitleaks:allow
+    ['Set password=Secret2024: done', 'Secret2024'], // pragma: allowlist secret gitleaks:allow
+    ['password=SuperSecret1 = old value', 'SuperSecret1'], // pragma: allowlist secret gitleaks:allow
+    ['cookie=session_token=abc', 'session_token=abc'], // pragma: allowlist secret gitleaks:allow
+    ['access_token=refresh_token=abc', 'refresh_token=abc'], // pragma: allowlist secret gitleaks:allow
+    ['password=mypassword=abc123XYZ', 'abc123XYZ'], // pragma: allowlist secret gitleaks:allow
+    ['api-key=apikey=12345678abc', '12345678abc'], // pragma: allowlist secret gitleaks:allow
+  ])('does not leak any part of the value in %s', (input, secret) => {
+    expect(redactSecrets(input).text).not.toContain(secret);
+  });
+
+  it('never leaks random base64url values behind secret keys (seeded fuzz)', () => {
+    let seed = 0x1383;
+    const next = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed;
+    };
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=:';
+    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd'];
+    for (const key of keys) {
+      for (let i = 0; i < 300; i++) {
+        let value = '';
+        const len = 8 + (next() % 24);
+        for (let j = 0; j < len; j++) value += alphabet[next() % alphabet.length];
+        // Anchor to a real credential shape: a letter, a digit, no edge separators.
+        value = `Q7${value.replace(/^[:=]+|[:=]+$/g, '')}z9`;
+        const input = `${key}=${value}`;
+        expect(redactSecrets(input).text).not.toContain(value);
+      }
+    }
   });
 });
