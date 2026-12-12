@@ -10,7 +10,9 @@ import { calculateSHA256, pathExists, writeFileAtomicDurable } from './file-util
 import {
   buildChunkManifest,
   buildChunkDocuments,
+  computeSemanticSourceHash,
   countStableChunkPrefix,
+  isMarkdownSource,
   readChunkManifest,
   type ChunkManifest,
   normalizeChunkTextForEmbedding,
@@ -395,6 +397,8 @@ export interface SimilaritySearchOptions {
 }
 
 const MAX_INDEX_UPDATE_FAILURES = 10;
+const SEMANTIC_BACKFILL_FILE = 'semantic-backfill.json';
+const SEMANTIC_BACKFILL_SCHEMA_VERSION = 'kb.semantic-backfill.v1';
 const LAST_INDEX_UPDATE_SUMMARY_FILE = 'last-index-update.json';
 const LAST_INDEX_UPDATE_SUMMARY_SCHEMA_VERSION = 'kb.last-index-update.v1';
 
@@ -1077,6 +1081,39 @@ export class FaissIndexManager {
     await writeSidecarHashes(pending.pending_hash_writes);
     await writeChunkManifests(pending.pending_chunk_manifest_writes);
     await clearPendingSidecarCommitManifest(this.modelDir);
+  }
+
+  /**
+   * RFC 023 — names of the KBs whose chunk manifests were already checked for
+   * a missing `semantic_sha256`. Lives in the model dir (not `<kb>/.index/`)
+   * so `kb verify`'s orphan-sidecar check and the sidecar purge are
+   * untouched. Missing or unreadable means "nothing done yet": the backfill
+   * pass then runs once more, which is safe because it is idempotent.
+   */
+  private async readSemanticBackfillDone(): Promise<Set<string>> {
+    try {
+      const raw = await fsp.readFile(path.join(this.modelDir, SEMANTIC_BACKFILL_FILE), 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        isRecord(parsed) &&
+        parsed.schema_version === SEMANTIC_BACKFILL_SCHEMA_VERSION &&
+        Array.isArray(parsed.kbs)
+      ) {
+        return new Set(parsed.kbs.filter((kb): kb is string => typeof kb === 'string'));
+      }
+    } catch {
+      // absent or corrupt — redo the backfill
+    }
+    return new Set();
+  }
+
+  private async writeSemanticBackfillDone(kbs: ReadonlySet<string>): Promise<void> {
+    await fsp.mkdir(this.modelDir, { recursive: true });
+    await writeFileAtomicDurable(
+      path.join(this.modelDir, SEMANTIC_BACKFILL_FILE),
+      JSON.stringify({ schema_version: SEMANTIC_BACKFILL_SCHEMA_VERSION, kbs: [...kbs].sort() }),
+      { encoding: 'utf-8' },
+    );
   }
 
   /**
@@ -1891,6 +1928,7 @@ export class FaissIndexManager {
           scan: IndexableScan;
           success: true;
           documents: Document[];
+          semanticHash: string | undefined;
         }
         | {
           scan: IndexableScan;
@@ -1915,6 +1953,15 @@ export class FaissIndexManager {
       }> = [];
       const indexableScans: IndexableScan[] = [];
       const extractionJobs: IndexableScan[] = [];
+      // RFC 023 — one-time migration state. `semanticBackfillDone` lists the
+      // KBs whose chunk manifests were already checked for a missing
+      // `semantic_sha256`; unchanged markdown files of the other KBs are
+      // read once to stamp it (no re-embed). `semanticBackfillScans` are
+      // those candidates.
+      const semanticBackfillDone = await this.readSemanticBackfillDone();
+      const semanticBackfillKbs = new Set<string>();
+      const semanticBackfillScans: IndexableScan[] = [];
+      let semanticBackfillIncomplete = false;
       let requiresFullRebuild = false;
       const successfulIndexedFiles: Array<{ knowledgeBasePath: string; relativePath: string }> = [];
       const fsConcurrency = resolveFsConcurrency();
@@ -2063,6 +2110,11 @@ export class FaissIndexManager {
           mtimeMs: scan.mtimeMs,
         });
 
+        const isSemanticBackfillKb = !semanticBackfillDone.has(scan.knowledgeBaseName);
+        if (isSemanticBackfillKb && isMarkdownSource(scan.filePath)) {
+          semanticBackfillKbs.add(scan.knowledgeBaseName);
+        }
+
         // If the file is new/changed, or the index itself is absent,
         // process it. The missing-index case must ignore matching sidecars:
         // otherwise a rebuild can silently omit files whose hashes were
@@ -2082,26 +2134,97 @@ export class FaissIndexManager {
           await recordQuarantineSuccess(scan.knowledgeBasePath, scan.relativePath);
           runSummary.files_unchanged += 1;
           logger.debug(`File ${scan.filePath} unchanged, skipping.`);
+          if (isSemanticBackfillKb && isMarkdownSource(scan.filePath)) {
+            semanticBackfillScans.push(scan);
+          }
           await reportLoadProgress(scan.filePath);
         }
       }
+
+      // RFC 023 — semantic pre-check. A markdown file whose bytes changed may
+      // still be semantically identical (only frontmatter that never reaches
+      // the stored chunks changed). Compare against the semantic hash stored
+      // in its previous chunk manifest; on a match skip chunking/embedding and
+      // only advance the byte hash + manifest. Anything uncertain (no previous
+      // semantic hash, manifest out of step with the byte sidecar, load or
+      // parse failure) falls through to the normal re-embed path.
+      const semanticPrecheck = new Map<string, { content: string; semanticHash: string | undefined }>();
+      let extractionQueue: IndexableScan[] = extractionJobs;
+      if (!rebuildFromEmptyIndex && !forceReindex && extractionJobs.length > 0) {
+        const skipped = new Set<string>();
+        await mapBounded(extractionJobs, fsConcurrency, async (scan) => {
+          if (!isMarkdownSource(scan.filePath) || scan.storedHash === null) return;
+          const previous = await readChunkManifest(scan.chunkManifestPath).catch(() => null);
+          if (
+            previous === null ||
+            previous.semantic_sha256 === undefined ||
+            previous.source_sha256 !== scan.storedHash
+          ) {
+            return;
+          }
+          let content: string;
+          try {
+            content = await loadFile(scan.filePath);
+          } catch {
+            return; // the extraction pass reports the load failure
+          }
+          if ((await stillMatchesScan(scan)) !== null) return; // extraction pass defers it
+          const semanticHash = computeSemanticSourceHash(
+            scan.filePath,
+            content,
+            scan.knowledgeBaseName,
+          );
+          if (semanticHash !== undefined && semanticHash === previous.semantic_sha256) {
+            skipped.add(scan.filePath);
+            metadataOnlyFileUpdates.push({
+              knowledgeBasePath: scan.knowledgeBasePath,
+              relativePath: scan.relativePath,
+              filePath: scan.filePath,
+              indexFilePath: scan.indexFilePath,
+              chunkManifestPath: scan.chunkManifestPath,
+              fileHash: scan.fileHash,
+              manifest: { ...previous, source_sha256: scan.fileHash, semantic_sha256: semanticHash },
+            });
+            return;
+          }
+          semanticPrecheck.set(scan.filePath, { content, semanticHash });
+        });
+        if (skipped.size > 0) {
+          extractionQueue = extractionJobs.filter((scan) => !skipped.has(scan.filePath));
+          runSummary.files_changed -= skipped.size;
+          runSummary.files_unchanged += skipped.size;
+          logger.info(
+            `RFC 023: ${skipped.size} file(s) changed only in frontmatter that never reaches the ` +
+              `index; skipping re-chunk/re-embed and refreshing their hashes.`,
+          );
+          for (const scan of extractionJobs) {
+            if (skipped.has(scan.filePath)) await reportLoadProgress(scan.filePath);
+          }
+        }
+      }
       const extractionResults = await mapBounded(
-        extractionJobs,
+        extractionQueue,
         fsConcurrency,
         async (scan): Promise<ExtractionResult> => {
           // Issue #46 — extension-routed loader. `.pdf` runs through
           // pdf-parse, `.html`/`.htm` through html-to-text, anything else
           // (including operator-supplied INGEST_EXTRA_EXTENSIONS like
           // `.json` or `.csv`) reads as UTF-8.
+          const prechecked = semanticPrecheck.get(scan.filePath);
+          semanticPrecheck.delete(scan.filePath);
           let content = '';
-          try {
-            content = await loadFile(scan.filePath);
-          } catch (error: unknown) {
-            return { scan, success: false, phase: 'load', error };
-          }
-          const loadWarning = await stillMatchesScan(scan);
-          if (loadWarning !== null) {
-            return { scan, success: false, phase: 'deferred', warning: loadWarning };
+          if (prechecked !== undefined) {
+            content = prechecked.content;
+          } else {
+            try {
+              content = await loadFile(scan.filePath);
+            } catch (error: unknown) {
+              return { scan, success: false, phase: 'load', error };
+            }
+            const loadWarning = await stillMatchesScan(scan);
+            if (loadWarning !== null) {
+              return { scan, success: false, phase: 'deferred', warning: loadWarning };
+            }
           }
 
           try {
@@ -2110,7 +2233,10 @@ export class FaissIndexManager {
               content,
               scan.knowledgeBaseName,
             );
-            return { scan, success: true, documents };
+            const semanticHash = prechecked !== undefined
+              ? prechecked.semanticHash
+              : computeSemanticSourceHash(scan.filePath, content, scan.knowledgeBaseName);
+            return { scan, success: true, documents, semanticHash };
           } catch (error: unknown) {
             return { scan, success: false, phase: 'indexing', error };
           }
@@ -2179,7 +2305,7 @@ export class FaissIndexManager {
         runSummary.chunks_attempted += documentsToAdd.length;
 
         if (documentsToAdd.length > 0) {
-          const nextManifest = buildChunkManifest(documentsToAdd, scan.fileHash);
+          const nextManifest = buildChunkManifest(documentsToAdd, scan.fileHash, result.semanticHash);
           let documentsForIndex = documentsToAdd;
           if (!rebuildFromEmptyIndex && !forceReindex) {
             const previousManifest = await readChunkManifest(scan.chunkManifestPath);
@@ -2255,6 +2381,46 @@ export class FaissIndexManager {
           logger.debug(`No documents generated from ${scan.filePath}. Skipping index update.`);
         }
         await reportLoadProgress(scan.filePath);
+      }
+      // RFC 023 migration — stamp `semantic_sha256` onto manifests written
+      // before it existed. The file is unchanged (byte hash matches), so this
+      // only rewrites the small manifest; nothing is re-chunked or re-embedded.
+      // A full rebuild rewrites every manifest anyway, so skip it then.
+      if (!requiresFullRebuild && semanticBackfillScans.length > 0) {
+        await mapBounded(semanticBackfillScans, fsConcurrency, async (scan) => {
+          try {
+            const previous = await readChunkManifest(scan.chunkManifestPath);
+            if (
+              previous === null ||
+              previous.semantic_sha256 !== undefined ||
+              previous.source_sha256 !== scan.fileHash
+            ) {
+              return;
+            }
+            const content = await loadFile(scan.filePath);
+            if ((await stillMatchesScan(scan)) !== null) {
+              semanticBackfillIncomplete = true;
+              return;
+            }
+            const semanticHash = computeSemanticSourceHash(
+              scan.filePath,
+              content,
+              scan.knowledgeBaseName,
+            );
+            if (semanticHash === undefined) return; // malformed/oversized: stays on the byte hash
+            metadataOnlyFileUpdates.push({
+              knowledgeBasePath: scan.knowledgeBasePath,
+              relativePath: scan.relativePath,
+              filePath: scan.filePath,
+              indexFilePath: scan.indexFilePath,
+              chunkManifestPath: scan.chunkManifestPath,
+              fileHash: scan.fileHash,
+              manifest: { ...previous, semantic_sha256: semanticHash },
+            });
+          } catch {
+            semanticBackfillIncomplete = true;
+          }
+        });
       }
       if (
         forceReindex &&
@@ -2371,7 +2537,11 @@ export class FaissIndexManager {
             chunkManifestPath: scan.chunkManifestPath,
             fileHash: scan.fileHash,
             documents,
-            manifest: buildChunkManifest(documents, scan.fileHash),
+            manifest: buildChunkManifest(
+              documents,
+              scan.fileHash,
+              computeSemanticSourceHash(scan.filePath, content, scan.knowledgeBaseName),
+            ),
           });
         }
         if (
@@ -2546,7 +2716,11 @@ export class FaissIndexManager {
                 chunkManifestPath: `${indexFilePath}.chunks.json`,
                 fileHash,
                 documents,
-                manifest: buildChunkManifest(documents, fileHash ?? '0'.repeat(64)),
+                manifest: buildChunkManifest(
+                  documents,
+                  fileHash ?? '0'.repeat(64),
+                  computeSemanticSourceHash(filePath, content, knowledgeBaseName),
+                ),
               });
             }
           }
@@ -2747,6 +2921,23 @@ export class FaissIndexManager {
         } catch (sidecarError: unknown) {
           recordFailure(null, 'sidecar', sidecarError);
           throw sidecarError;
+        }
+      }
+      if (
+        semanticBackfillKbs.size > 0 &&
+        !semanticBackfillIncomplete &&
+        deferredNonQuiescentPaths.size === 0 &&
+        this.faissIndex !== null
+      ) {
+        try {
+          await this.writeSemanticBackfillDone(
+            new Set([...semanticBackfillDone, ...semanticBackfillKbs]),
+          );
+        } catch (backfillMarkError: unknown) {
+          logger.warn(
+            `RFC 023: could not record semantic-hash backfill for ${this.modelId}: ` +
+              `${toError(backfillMarkError).message}; it will be retried on the next refresh.`,
+          );
         }
       }
       try {

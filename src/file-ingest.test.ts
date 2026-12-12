@@ -6,6 +6,7 @@ import { Document } from '@langchain/core/documents';
 import {
   buildChunkDocuments,
   buildChunkManifest,
+  computeSemanticSourceHash,
   countStableChunkPrefix,
   normalizeChunkTextForEmbedding,
   writeChunkManifests,
@@ -14,6 +15,7 @@ import {
   type ChunkManifest,
 } from './file-ingest.js';
 import { buildSidecarRowFromDocument } from './metadata-sidecar.js';
+import { logger } from './logger.js';
 import { IngestSecretDetectedError, detectSecretsInText } from './secret-scanner.js';
 
 // The durable-write tests below drive `writeSidecarHashes` / `writeChunkManifests`
@@ -634,6 +636,115 @@ describe('buildChunkDocuments → .markdown parity with .md (#1351)', () => {
     expect(markdownDocs.some((d) => d.pageContent.startsWith('Second Heading'))).toBe(true);
     for (const doc of markdownDocs) {
       expect(doc.metadata.pdf_path).toBe('pdfs/2501.00001.pdf');
+    }
+  });
+});
+
+describe('computeSemanticSourceHash (RFC 023)', () => {
+  const kbName = 'semantic-kb';
+  let filePath: string;
+
+  beforeAll(async () => {
+    const { KNOWLEDGE_BASES_ROOT_DIR } = await import('./config.js');
+    const dir = await fsp.mkdtemp(path.join(KNOWLEDGE_BASES_ROOT_DIR, 'kb-semhash-'));
+    filePath = path.join(dir, 'note.md');
+  });
+
+  const note = (frontmatter: string[], body = '# Heading\n\nBody text.\n'): string =>
+    ['---', ...frontmatter, '---', body].join('\n');
+  const hash = (content: string, options?: { extrasWireVisible?: boolean }): string | undefined =>
+    computeSemanticSourceHash(filePath, content, kbName, options);
+
+  it('ignores frontmatter the lift drops entirely (nested maps) and extras while they are not wire-visible', () => {
+    const base = hash(note(['title: T']));
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash(note(['title: T', 'kbm:', '  freshness: 2026-01-01', '  link_check: ok']))).toBe(base);
+    expect(hash(note(['title: T', 'document_id: abc-123']))).toBe(base);
+    expect(hash(note(['title: T', 'document_id: other', 'kbm.freshness: 2027-02-02']))).toBe(base);
+  });
+
+  it('changes when extras are wire-visible, because they then reach search results', () => {
+    const a = hash(note(['title: T', 'document_id: a']), { extrasWireVisible: true });
+    const b = hash(note(['title: T', 'document_id: b']), { extrasWireVisible: true });
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(hash(note(['title: T', 'document_id: a']), { extrasWireVisible: false }));
+  });
+
+  it('changes on body, lifted frontmatter, and tag edits', () => {
+    const base = hash(note(['title: T']));
+    expect(hash(note(['title: T'], '# Heading\n\nEdited body.\n'))).not.toBe(base);
+    expect(hash(note(['title: Renamed']))).not.toBe(base);
+    expect(hash(note(['title: T', 'status: active']))).not.toBe(base);
+    expect(hash(note(['title: T', 'tags: [a]']))).not.toBe(base);
+  });
+
+  it('changes when the chunking configuration changes', () => {
+    const before = process.env.KB_CHUNK_SIZE;
+    try {
+      const base = hash(note(['title: T']));
+      process.env.KB_CHUNK_SIZE = '321';
+      expect(hash(note(['title: T']))).not.toBe(base);
+    } finally {
+      if (before === undefined) delete process.env.KB_CHUNK_SIZE;
+      else process.env.KB_CHUNK_SIZE = before;
+    }
+  });
+
+  it('fails closed (undefined) for malformed frontmatter and non-markdown sources', () => {
+    expect(hash('---\ntitle: T\nno closing fence\n\n# Body\n')).toBeUndefined();
+    expect(hash('---\ntitle: [unclosed\n---\nBody\n')).toBeUndefined();
+    expect(computeSemanticSourceHash(path.join(path.dirname(filePath), 'note.txt'), 'plain', kbName))
+      .toBeUndefined();
+  });
+
+  it('is derived from the same preparation as buildChunkDocuments: stamped files yield identical documents', async () => {
+    const plain = note(['title: T']);
+    const stamped = note(['title: T', 'kbm:', '  freshness: now', 'document_id: x']);
+    const strip = (docs: Array<{ pageContent: string; metadata: Record<string, unknown> }>) =>
+      docs.map((d) => ({
+        pageContent: d.pageContent,
+        metadata: { ...d.metadata, frontmatter: { title: (d.metadata.frontmatter as { title?: string }).title } },
+      }));
+    const a = await buildChunkDocuments(filePath, plain, kbName);
+    const b = await buildChunkDocuments(filePath, stamped, kbName);
+    expect(strip(b)).toEqual(strip(a));
+    expect(hash(stamped)).toBe(hash(plain));
+  });
+
+  it('keeps preface sidecars valid across a non-semantic stamp (document_hash is the body hash)', async () => {
+    const prev = {
+      retrieval: process.env.KB_CONTEXTUAL_RETRIEVAL,
+      endpoint: process.env.KB_LLM_ENDPOINT,
+      fake: process.env.KB_LLM_FAKE,
+    };
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    delete process.env.KB_LLM_ENDPOINT;
+    process.env.KB_LLM_FAKE = 'on';
+    const debugSpy = jest.spyOn(logger, 'debug');
+    try {
+      const plain = note(['title: T'], '# Runbook\n\nRollback needs the release lead.\n');
+      const stamped = note(['title: T', 'kbm:', '  freshness: now', 'document_id: x'], '# Runbook\n\nRollback needs the release lead.\n');
+      // The preface path reads the on-disk policy; an unreadable source is
+      // treated as no_llm_context, so the file must really exist.
+      await fsp.writeFile(filePath, plain, 'utf-8');
+      await buildChunkDocuments(filePath, plain, kbName);
+      const firstRun = debugSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('contextual-preface.resolve'));
+      expect(firstRun.at(-1)).toMatch(/llm_calls=[1-9]/);
+      debugSpy.mockClear();
+
+      await fsp.writeFile(filePath, stamped, 'utf-8');
+      await buildChunkDocuments(filePath, stamped, kbName);
+      const secondRun = debugSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('contextual-preface.resolve'));
+      expect(secondRun.at(-1)).toMatch(/llm_calls=0/);
+      expect(secondRun.at(-1)).toMatch(/cache_hits=[1-9]/);
+    } finally {
+      debugSpy.mockRestore();
+      if (prev.retrieval === undefined) delete process.env.KB_CONTEXTUAL_RETRIEVAL;
+      else process.env.KB_CONTEXTUAL_RETRIEVAL = prev.retrieval;
+      if (prev.endpoint === undefined) delete process.env.KB_LLM_ENDPOINT;
+      else process.env.KB_LLM_ENDPOINT = prev.endpoint;
+      if (prev.fake === undefined) delete process.env.KB_LLM_FAKE;
+      else process.env.KB_LLM_FAKE = prev.fake;
     }
   });
 });
