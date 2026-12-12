@@ -131,6 +131,9 @@ export async function callChatCompletion(
       temperature: options.temperature ?? 0.2,
       stream: options.stream !== undefined,
     };
+    if (options.maxTokens !== undefined) {
+      payload.max_tokens = options.maxTokens;
+    }
     // `chat_template_kwargs` is a llama.cpp / vLLM extension; hosted providers
     // (OpenRouter) reject or ignore unknown body fields, so only send it locally.
     if (!remote) {
@@ -318,7 +321,13 @@ async function callChatCompletionOnce(
       throw new LlmClientError('local LLM response did not contain choices[0].message.content', { transient: false });
     }
     const model = isRecord(data) && typeof data.model === 'string' ? data.model : null;
-    return { content: content.trim(), model, raw: data };
+    const finishReason = extractFinishReason(data);
+    return {
+      content: content.trim(),
+      model,
+      raw: data,
+      ...(finishReason !== undefined ? { finishReason } : {}),
+    };
   } finally {
     clearTimeout(timeout);
   }
@@ -719,6 +728,12 @@ function performanceNow(): number {
     return performance.now();
   }
   return Date.now();
+}
+
+function extractFinishReason(data: unknown): string | undefined {
+  if (!isRecord(data) || !Array.isArray(data.choices)) return undefined;
+  const first: unknown = data.choices[0];
+  return isRecord(first) && typeof first.finish_reason === 'string' ? first.finish_reason : undefined;
 }
 
 function withParsedUsage(result: ChatCompletionResult): ChatCompletionResult {

@@ -225,7 +225,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
 
   { name: 'KB_CONTEXTUAL_RETRIEVAL', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Enables LLM contextual prefaces during ingest.' },
   { name: 'KB_RETRIEVAL_VIEWS', kind: 'csv', default: '', description: 'Extra per-chunk representations (section, metadata, summary) built and indexed alongside the passage view for multi-view retrieval.' },
-  { name: 'KB_CONTEXTUAL_MAX_TOKENS', kind: 'integer', default: '500', min: 20, max: 1000, description: 'Maximum tokens generated for each LLM contextual preface during ingest; reasoning models consume part of this budget for thinking tokens.' },
+  { name: 'KB_CONTEXTUAL_MAX_TOKENS', kind: 'integer', default: '500', min: 20, max: 1000, description: 'Maximum tokens generated for each LLM contextual preface during ingest; reasoning models consume part of this budget for thinking tokens. Does not affect the fixed 600-character ceiling on an accepted preface.' },
   { name: 'KB_CONTEXTUAL_CONCURRENCY', kind: 'integer', default: '3', min: 1, max: 64, description: "Number of contextual-preface LLM calls issued in parallel during ingest; keep at or below the provider's concurrent-request quota (Ollama Cloud Pay-as-you-go/Pro allow 3; Max/Team allow 10)." },
   { name: 'KB_LLM_ENDPOINT', kind: 'url', protocols: ['http:', 'https:', 'mock:'], description: 'OpenAI-compatible LLM endpoint used by kb ask and contextual retrieval.' },
   { name: 'KB_LLM_MODEL', kind: 'string', description: 'Model name sent to the configured LLM endpoint for kb ask and contextual retrieval.' },

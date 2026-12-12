@@ -31,6 +31,9 @@ export function mcpErrorContent(error: Error): TextContent {
           category: failure.category,
           next_action: failure.next_action,
         } : {}),
+        ...(error instanceof WriteLockContentionError && error.holder !== undefined
+          ? { lock_holder: error.holder }
+          : {}),
       },
     }),
   };

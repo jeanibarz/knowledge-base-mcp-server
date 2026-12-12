@@ -55,6 +55,34 @@ describe('llm-client', () => {
     expect(calls[0][0]).toBe('http://127.0.0.1:8080/v1/chat/completions');
   });
 
+  it('exposes choices[0].finish_reason as finishReason', async () => {
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'local-model',
+      choices: [{ message: { content: 'cut' }, finish_reason: 'length' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const result = await callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+    expect(result.finishReason).toBe('length');
+  });
+
+  it('sends max_tokens only when maxTokens is provided', async () => {
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'local-model',
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const messages: LlmChatMessage[] = [{ role: 'user', content: 'q' }];
+    const bodyOf = (n: number): Record<string, unknown> =>
+      JSON.parse(String((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[n][1].body));
+
+    await callChatCompletion({ endpoint: 'http://127.0.0.1:8080', messages, maxTokens: 321 }, fetchMock as unknown as typeof fetch);
+    await callChatCompletion({ endpoint: 'http://127.0.0.1:8080', messages }, fetchMock as unknown as typeof fetch);
+
+    expect(bodyOf(0).max_tokens).toBe(321);
+    expect(bodyOf(1)).not.toHaveProperty('max_tokens');
+  });
+
   it('records bounded operation metrics and parses prompt/completion usage', async () => {
     const fetchMock = jest.fn(async () => new Response(JSON.stringify({
       model: 'local-model',

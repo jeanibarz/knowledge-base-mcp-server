@@ -573,6 +573,131 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
     expect(parsed.chunks[0].preface).toBeNull();
   });
 
+  it('keeps the accepted preface ceiling fixed regardless of KB_CONTEXTUAL_MAX_TOKENS (#1344)', async () => {
+    setEnv('KB_CONTEXTUAL_MAX_TOKENS', '1000');
+    const { resolveContextualPrefaces, sidecarPathFor, CONTEXTUAL_PREFACE_MAX_CHARS } =
+      await loadModule();
+    const source = path.join(tempDir, 'note.md');
+    const input = {
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'h',
+      documentBody: 'b',
+      chunks: ['c'],
+    };
+
+    const atCeiling = 'a'.repeat(CONTEXTUAL_PREFACE_MAX_CHARS);
+    FETCH_MOCK.mockImplementation(async () => llmResponse(atCeiling));
+    expect(await resolveContextualPrefaces(input)).toEqual([atCeiling]);
+
+    FETCH_MOCK.mockImplementation(async () =>
+      llmResponse('a'.repeat(CONTEXTUAL_PREFACE_MAX_CHARS + 1)),
+    );
+    expect(
+      await resolveContextualPrefaces({ ...input, documentHash: 'h2' }),
+    ).toEqual([null]);
+    const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+    expect(parsed.chunks[0]).toMatchObject({ preface: null, error_code: expect.any(String) });
+  });
+
+  it('sends the resolved KB_CONTEXTUAL_MAX_TOKENS as max_tokens (default 500)', async () => {
+    FETCH_MOCK.mockImplementation(async () => llmResponse('short preface'));
+    const { resolveContextualPrefaces } = await loadModule();
+    const input = {
+      source: path.join(tempDir, 'note.md'),
+      knowledgeBaseName: 'alpha',
+      documentBody: 'b',
+      chunks: ['c'],
+    };
+    const sentMaxTokens = (): unknown =>
+      JSON.parse(String((FETCH_MOCK.mock.calls.at(-1)?.[1] as RequestInit).body)).max_tokens;
+
+    await resolveContextualPrefaces({ ...input, documentHash: 'h1' });
+    expect(sentMaxTokens()).toBe(120);
+
+    setEnv('KB_CONTEXTUAL_MAX_TOKENS', undefined);
+    await resolveContextualPrefaces({ ...input, documentHash: 'h2' });
+    expect(sentMaxTokens()).toBe(500);
+  });
+
+  it('rejects a completion truncated by max_tokens (finish_reason=length) as a failed preface', async () => {
+    FETCH_MOCK.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'mock-llm',
+            choices: [{ message: { content: 'A short but cut off pref' }, finish_reason: 'length' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
+    const source = path.join(tempDir, 'note.md');
+
+    const result = await resolveContextualPrefaces({
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'h',
+      documentBody: 'b',
+      chunks: ['c'],
+    });
+
+    expect(result).toEqual([null]);
+    const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+    expect(parsed.chunks[0]).toMatchObject({ preface: null });
+    expect(FETCH_MOCK.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  describe('preface rejection reason -> sidecar error_code (#1394)', () => {
+    const lengthResponse = (content: string, finishReason: string): Response =>
+      new Response(
+        JSON.stringify({
+          model: 'mock-llm',
+          choices: [{ message: { content }, finish_reason: finishReason }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const cases: Array<[string, string, () => Response]> = [
+      // Whitespace-only replies are rejected by llm-client before the preface
+      // validator runs; the validator's own empty branch is covered below.
+      ['whitespace-only', 'llm_malformed', () => llmResponse('   ')],
+      ['oversize', 'llm_malformed', () => llmResponse('a'.repeat(601))],
+      ['refusal', 'llm_refusal', () => llmResponse('I cannot help with that request')],
+      ['truncated (finish_reason=length)', 'llm_truncated', () => lengthResponse('A cut off pref', 'length')],
+    ];
+
+    it.each(cases)('%s is recorded as %s', async (_label, expectedCode, respond) => {
+      FETCH_MOCK.mockImplementation(async () => respond());
+      const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
+      const source = path.join(tempDir, 'note.md');
+
+      const result = await resolveContextualPrefaces({
+        source,
+        knowledgeBaseName: 'alpha',
+        documentHash: 'h',
+        documentBody: 'b',
+        chunks: ['c'],
+      });
+
+      expect(result).toEqual([null]);
+      const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+      expect(parsed.chunks[0]).toMatchObject({ preface: null, error_code: expectedCode });
+    });
+
+    it('classifyLlmError honours the explicit code over misleading message text', async () => {
+      const { classifyLlmError, PrefaceRejectionError } = await loadModule();
+      expect(
+        classifyLlmError(
+          new PrefaceRejectionError('failed sanity checks (refusal / oversize)', 'llm_malformed'),
+        ),
+      ).toBe('llm_malformed');
+      expect(
+        classifyLlmError(new PrefaceRejectionError('totally unrelated text', 'llm_refusal')),
+      ).toBe('llm_refusal');
+    });
+  });
+
   it('produces different sidecar entries for two chunks with identical text — preface metadata is per-chunk', async () => {
     // Round-trip evidence for RFC 017 §3: "two chunks with identical text
     // but different prefaces no longer collide into one vector." We can't

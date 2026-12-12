@@ -6,6 +6,7 @@ import {
   maybeRedact,
   redactSecrets,
 } from './redaction.js';
+import { redactSecretsMain } from './test-support/redaction-main-frozen.js';
 import { detectSecretsInText, type SecretFindingCategory } from './secret-scanner.js';
 import {
   REDACTION_NEGATIVE_CORPUS,
@@ -397,6 +398,10 @@ describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', ()
     ['repeated token= non-credentials', 'token='.repeat(40_000)],
     ['repeated pwd: non-credentials', 'pwd:'.repeat(40_000)],
     ['repeated prefixed token non-credentials', '-token=a'.repeat(40_000)],
+    ['chained secret keys (#1383)', 'token: pwd: '.repeat(20_000)],
+    ['chained secret keys with =', 'token=pwd='.repeat(20_000)],
+    ['chained mixed generic/bare keys', 'password: token: '.repeat(20_000)],
+    ['long keyword-ish identifier runs', 'tokenpwd'.repeat(20_000) + '='],
   ])('completes within budget on %s', (_label, input) => {
     const startedAt = Date.now();
     redactSecrets(input);
@@ -530,5 +535,185 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
     expect(text).toContain('PWD=/home/x');
     expect(text).toContain('GITHUB_TOKEN=[REDACTED]');
     expect(text).toContain('TOKEN=[REDACTED]');
+  });
+});
+
+describe('redactSecrets — chained secret keys (issue #1383)', () => {
+  it('redacts the real value behind `token: pwd:`', () => {
+    const { text, summary } = redactSecrets('token: pwd: abc12345xyz'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('abc12345xyz');
+    expect(text).not.toContain('abc12345xyz');
+    expect(summary.by_type.key_value_secret).toBe(1);
+  });
+
+  it('redacts a quoted value behind `token=pwd=`', () => {
+    const { text } = redactSecrets('token=pwd="correct horse battery"'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('correct horse battery');
+  });
+
+  it('redacts the real value behind `password: token:`', () => {
+    const { text } = redactSecrets('password: token: s3cr3tPassw0rd'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('s3cr3tPassw0rd');
+  });
+
+  it('follows longer chains and leaves a chain with no value alone', () => {
+    expect(redactSecrets('token: pwd: token: pwd: abc12345xyz').text).not.toContain('abc12345xyz'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('token: pwd:').text).toBe('token: pwd:');
+    expect(redactSecrets('token: pwd: /home/x').text).toBe('token: pwd: /home/x');
+  });
+
+  it('does not blank wordlike chain values elsewhere in the text', () => {
+    for (const word of ['true', 'null', 'main', 'that', 'admin', 'http']) {
+      const input = `password: secret: ${word}\nfeature_enabled: ${word}\nbranch is ${word}`;
+      expect(redactSecrets(input).text).toBe(redactSecretsMain(input).text);
+    }
+    const quotedShort = 'password: secret: "ab"\nname: "ab"';
+    expect(redactSecrets(quotedShort).text).toBe(redactSecretsMain(quotedShort).text);
+  });
+
+  it('still redacts credential-shaped and long quoted chain values everywhere', () => {
+    expect(redactSecrets('password: secret: "correct horse battery"').text).not.toContain('correct horse battery'); // pragma: allowlist secret gitleaks:allow
+    const out = redactSecrets('password: token: s3cr3tPassw0rd\nagain s3cr3tPassw0rd').text; // pragma: allowlist secret gitleaks:allow
+    expect(out).not.toContain('s3cr3tPassw0rd');
+  });
+
+  it('keeps redacting ordinary values that contain : or =', () => {
+    expect(redactSecrets('token=https://host.example/p?a=b&c=d1234').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('token: dGVzdFRva2VuMTIzNDU2Nzg5MA==').text).toBe('token: [REDACTED]'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('password=a:b').text).toBe('password=[REDACTED]');
+    expect(redactSecrets('secret=key=a:b').text).toBe('secret=[REDACTED]');
+    expect(redactSecrets('token=ab:cd12345678').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
+  });
+
+  // Review on #1390 — values that merely CONTAIN a keyword before `:`/`=` were
+  // fully redacted before the chain fix and must never regress to leaking.
+  it.each<[string, string]>([
+    ['api_key=AbCdPwD1234567890xyz==', 'AbCdPwD1234567890xyz'], // pragma: allowlist secret gitleaks:allow
+    ['password=Xy7pwdQ9aB3k==', 'Xy7pwdQ9aB3k'], // pragma: allowlist secret gitleaks:allow
+    ['api_key=aaTokenbbb9=', 'aaTokenbbb9'], // pragma: allowlist secret gitleaks:allow
+    ['password=mytoken=short', 'mytoken'], // pragma: allowlist secret gitleaks:allow
+    ['secret=pwd=abc', 'pwd=abc'], // pragma: allowlist secret gitleaks:allow
+    ['https://u:p@host/x?password=pwd=abc', 'pwd=abc'], // pragma: allowlist secret gitleaks:allow
+    ['password=MyPassword1: rejected', 'MyPassword1'], // pragma: allowlist secret gitleaks:allow
+    ['Set password=Secret2024: done', 'Secret2024'], // pragma: allowlist secret gitleaks:allow
+    ['password=SuperSecret1 = old value', 'SuperSecret1'], // pragma: allowlist secret gitleaks:allow
+    ['cookie=session_token=abc', 'session_token=abc'], // pragma: allowlist secret gitleaks:allow
+    ['access_token=refresh_token=abc', 'refresh_token=abc'], // pragma: allowlist secret gitleaks:allow
+    ['password=mypassword=abc123XYZ', 'abc123XYZ'], // pragma: allowlist secret gitleaks:allow
+    ['api-key=apikey=12345678abc', '12345678abc'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9=', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9= foo', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
+    ['x pwd=Pwd12345abc:', 'Pwd12345abc'], // pragma: allowlist secret gitleaks:allow
+    ['{ token: Ab1pwdCDEFG= }', 'Ab1pwdCDEFG'], // pragma: allowlist secret gitleaks:allow
+    ['x token=abcTokenXyz9= secret1234ab', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
+    ['x token: pwd: token:\n  abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
+    ['password: pwd: secret:\nhunter2024x', 'hunter2024x'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: secret: password:\n  s3cr3tValue9', 's3cr3tValue9'], // pragma: allowlist secret gitleaks:allow
+    ['x token=pwd: mytoken:\nabc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: token: abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: Bearer abcdefghijkl123456', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['secret: password: Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: password: Authorization: Bearer abc123XYZ', 'abc123XYZ'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'], // pragma: allowlist secret gitleaks:allow
+    ['api_key: secret:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMx\n-----END RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMx'], // pragma: allowlist secret gitleaks:allow
+    ['api_key=\nsecret=\nBearer abcdef123456789xyz', 'abcdef123456789xyz'], // pragma: allowlist secret gitleaks:allow
+    ['token=mytoken:SECRET123abc', 'SECRET123abc'], // pragma: allowlist secret gitleaks:allow
+    ['password: token: s3cr3tPassw0rd', 's3cr3tPassw0rd'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: key=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: (Bearer abcdefghijkl123456)', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: header=Bearer abcdefghijkl123456', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['GITHUB_TOKEN=prefix api_key: secret: abc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
+    ['PWD=hunter secret: pwd: abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
+    ['TOKEN=x token: pwd: abc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
+    ['DB_PASSWORD=x token: password:\nx = secret=\n  "hunter two"', 'hunter two'], // pragma: allowlist secret gitleaks:allow
+    ['PWD=pwd=abc123xyz', 'abc123xyz'], // pragma: allowlist secret gitleaks:allow
+  ])('does not leak any part of the value in %s', (input, secret) => {
+    expect(redactSecrets(input).text).not.toContain(secret);
+  });
+
+  it('reveals nothing that the whole original redactSecrets hid (seeded differential fuzz)', () => {
+    // Reference: a frozen copy of main's WHOLE redactSecrets (every rule, in
+    // main's order). The new one may redact more, never less: any alphanumeric
+    // run that main's output no longer shows must not reappear in ours.
+    // mulberry32: every bit varies (an LCG's low bits barely do).
+    let state = 0x1383;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const below = (n: number): number => Math.floor(random() * n);
+    const pick = <T>(items: T[]): T => items[below(items.length)];
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const word = (length: number): string => {
+      let out = '';
+      for (let i = 0; i < length; i++) out += alphabet[below(alphabet.length)];
+      return out;
+    };
+    const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken', 'PWD', 'TOKEN'];
+    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n', '=\n  '];
+    const fragments = ['Token', 'pwd', 'secret', 'password', '=', ':', '=', ':'];
+    const pem = (): string =>
+      ['-----BEGIN ' + pick(['', 'RSA ', 'EC ']) + 'PRIVATE KEY-----', word(40), word(40), '-----END PRIVATE KEY-----'].join('\n'); // gitleaks:allow
+    const values: Array<() => string> = [
+      () => word(8 + below(16)),
+      () => `${word(10)}${pick(['=', '==', ':', ''])}`,
+      () => `Bearer ${word(14 + below(10))}`,
+      () => `Authorization: Bearer ${word(14 + below(10))}`,
+      () => `Authorization: Basic ${word(16 + below(10))}`,
+      () => pem(),
+      () => `${pick(['key=', 'header=', '(', 'x:'])}${pem()}`,
+      () => `${pick(['(', 'header=', 'x:'])}Bearer ${word(14 + below(10))}${pick(['', ')'])}`,
+      () => `eyJ${word(12)}.${word(14)}.${word(14)}`,
+      () => `https://user:${word(10)}@host.example/p`,
+      () => `ghp_${word(30)}`,
+      () => `sk-${word(30)}`,
+      () => `${word(6)}${pick(fragments)}${word(5)}${pick(fragments)}${word(4)}`,
+      () => `"${word(5)} ${word(6)}"`,
+    ];
+    let checked = 0;
+    for (let i = 0; i < 5000; i++) {
+      let chain = '';
+      const chainLength = below(5);
+      for (let k = 0; k < chainLength; k++) chain += `${pick(keys)}${pick(seps)}`;
+      const input = `${pick(['', 'x ', '{ ', 'a\n', '  ', 'GITHUB_TOKEN=pre ', 'PWD=hunter ', 'DB_PASSWORD=x ', 'TOKEN=x ', 'API_KEY=a\nb: '])}${chain}${pick(values)()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
+      const mainOut = redactSecretsMain(input).text;
+      const out = redactSecrets(input).text;
+      for (const run of new Set(input.match(/[A-Za-z0-9+/_.-]{6,}/g) ?? [])) {
+        if (mainOut.includes(run)) continue;
+        checked++;
+        if (out.includes(run)) {
+          throw new Error(`${JSON.stringify(run)} revealed: ${JSON.stringify({ input, out, mainOut })}`);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(2000);
+  });
+
+  it('redacts the value behind seeded random chains of 2-4 keys', () => {
+    let state = 0x1382;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const keys = ['token', 'pwd', 'password', 'secret', 'api_key', 'cookie', 'client_secret'];
+    // Only the separator before the value may contain a newline: a key that
+    // starts a line is an env line, whose own rule redacts to end of line.
+    const seps = [': ', '=', ':'];
+    const lastSeps = [': ', '=', ':', ':\n  ', '=\n'];
+    for (let i = 0; i < 1000; i++) {
+      const length = 2 + Math.floor(random() * 3);
+      let chain = '';
+      for (let k = 0; k < length; k++) {
+        const sepList = k === length - 1 ? lastSeps : seps;
+        chain += `${keys[Math.floor(random() * keys.length)]}${sepList[Math.floor(random() * sepList.length)]}`;
+      }
+      const value = `Zq${Math.floor(random() * 1e9)}x`; // credential-shaped: letters + digits, >= 8 chars
+      const out = redactSecrets(`x ${chain}${value}`).text;
+      expect({ chain, out }).toEqual({ chain, out: expect.not.stringContaining(value) });
+    }
   });
 });

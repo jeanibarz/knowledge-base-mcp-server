@@ -598,7 +598,12 @@ describe('KnowledgeBaseServer handlers', () => {
 
       let done = false;
       const pending = server['handleRetrieveKnowledge']({ query: 'q' }).then((r: unknown) => { done = true; return r; });
-      await new Promise((r) => setTimeout(r, 30));
+      // Wait until the handler is parked on the gated refresh (the real write
+      // lock can take 100ms+), then let pending microtasks/macrotasks flush so
+      // a premature resolution would have surfaced before we assert.
+      await waitFor(() => updateIndexMock.mock.calls.length > 0);
+      expect(updateIndexMock).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
@@ -631,7 +636,8 @@ describe('KnowledgeBaseServer handlers', () => {
       const expected = { refresh_mode: 'async', state: 'refreshing', served_from: 'committed_snapshot' };
       expect((first as any).structuredContent.index_status).toEqual(expected);
       expect((second as any).structuredContent.index_status).toEqual(expected);
-      await new Promise((r) => setTimeout(r, 30));
+      // The refresh runs behind the real file lock; wait for it, not a fixed sleep.
+      await waitFor(() => updateIndexMock.mock.calls.length === 1);
       expect(updateIndexMock).toHaveBeenCalledTimes(1);
       expect(updateIndexMock).toHaveBeenCalledWith(undefined);
 
@@ -696,7 +702,12 @@ describe('KnowledgeBaseServer handlers', () => {
 
       let done = false;
       const pending = server['handleRetrieveKnowledge']({ query: 'q' }).then((r: unknown) => { done = true; return r; });
-      await new Promise((r) => setTimeout(r, 30));
+      // Wait until the handler is parked on the gated refresh (the real write
+      // lock can take 100ms+), then let pending microtasks/macrotasks flush so
+      // a premature resolution would have surfaced before we assert.
+      await waitFor(() => updateIndexMock.mock.calls.length > 0);
+      expect(updateIndexMock).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
@@ -1625,6 +1636,39 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(payload).toEqual({ knowledge_base_name: 'alpha', reindexed: true, scope: 'global' });
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it('handleReindexKnowledgeBase reports the lock holder when REFRESH_LOCK_BUSY (RFC 022 M0)', async () => {
+    const tempDir = await setRetrieveEnv();
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const server = await freshServer();
+    const { withWriteLock } = await import('./write-lock.js');
+    const modelDir = path.join(
+      process.env.FAISS_INDEX_PATH as string,
+      'models',
+      'huggingface__BAAI-bge-small-en-v1.5',
+    );
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void;
+    const lockTaken = new Promise<void>((resolve) => { acquired = resolve; });
+    const holder = withWriteLock(modelDir, async () => {
+      acquired();
+      await held;
+    });
+    await lockTaken;
+    try {
+      const result = await server['handleReindexKnowledgeBase']({ knowledge_base_name: 'alpha' });
+      expect(result.isError).toBe(true);
+      const payload = JSON.parse(result.content[0].text);
+      expect(payload.error.code).toBe('REFRESH_LOCK_BUSY');
+      expect(payload.error.lock_holder.owner).toMatchObject({ pid: process.pid, pid_alive: true });
+      expect(updateIndexMock).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await holder;
+    }
+  }, 30_000);
 
   it('handleReindexKnowledgeBase notifies when the resource listing changed since the last snapshot', async () => {
     const tempDir = await setRetrieveEnv();

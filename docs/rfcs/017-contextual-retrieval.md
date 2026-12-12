@@ -161,7 +161,7 @@ Sidecar shape:
 
 Key invariants:
 - `document_hash` is the fast-skip gate: identical document body + identical `chunk_size`/`chunk_overlap` ⇒ no LLM call for any of its chunks (subject to per-chunk retryability).
-- `error_code` + `next_retry_after` defeat the cache-poisoning failure mode: a failed generation is retryable after a backoff (24h for `llm_unreachable`, 15min for `llm_throttled` provider-quota failures, 72h for `refusal`, never for `truncated_doc` until the file changes). **The retry-after value is compared against `Date.now()`** — if the system clock is set wrong (NTP slew at boot, manual clock change), retries may misfire. Documented in Open Questions; out of scope to fix in this RFC.
+- `error_code` + `next_retry_after` defeat the cache-poisoning failure mode: a failed generation is retryable after a backoff (24h for `llm_unreachable`, 15min for `llm_throttled` provider-quota failures, 72h for `llm_refusal`, 1h for `llm_malformed` and `llm_truncated`, never for `truncated_doc` until the file changes). **The retry-after value is compared against `Date.now()`** — if the system clock is set wrong (NTP slew at boot, manual clock change), retries may misfire. Documented in Open Questions; out of scope to fix in this RFC.
 - We deliberately do **not** include a `splitter_fingerprint` field. The justification ("defend against silent langchain boundary regressions") would need to cover the full pre-splitter pipeline (`applyExtractedTextLimit`, `parseFrontmatter`, extraction libraries) plus exact patch version of langchain — too fragile to ship without a real history of false-positives. If a langchain bump silently changes boundaries, the regression surfaces in `kb eval` and the operator bumps `generator` to invalidate the cache. Cheap to add later if needed.
 
 ### 3. Embed-time substitution — both insertion paths
@@ -206,7 +206,7 @@ quote the chunk.
 
 Hard-coded parameters:
 - `temperature`: 0.2.
-- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 500; reasoning models consume part of this budget for thinking tokens).
+- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 500; reasoning models consume part of this budget for thinking tokens). The accepted preface length is a separate fixed ceiling (600 chars), not derived from this value.
 - `timeoutMs`: 30_000.
 - Document body truncated to 48_000 characters before being sent.
 
@@ -270,7 +270,7 @@ Operator defaults and validation commands are summarized in
 | env var | default | effect |
 |---|---|---|
 | `KB_CONTEXTUAL_RETRIEVAL` | `off` | master switch; when `off`, the new code paths are no-ops. |
-| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | upper bound on preface length passed to the LLM as `max_tokens`; reasoning-model thinking tokens consume this budget. |
+| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | completion budget for the LLM call (reasoning-model thinking tokens consume it). It does not set the accepted-preface length: responses over a fixed 600 characters are rejected and recorded as a failed preface (recorded as `llm_malformed`) regardless of this value. |
 | `KB_LLM_ENDPOINT` | (RFC 015 default) | reused unchanged. |
 
 Hard-coded constants (not env vars):
@@ -279,7 +279,7 @@ Hard-coded constants (not env vars):
 - Retry budget per chunk: 2 attempts with 1s + jitter backoff.
 - Per-call timeout: 30 seconds.
 - Consecutive-timeout circuit breaker: 5.
-- Per-error-type retry-after: 24h for `llm_unreachable`, 15min for `llm_throttled`, 72h for `refusal`, never for `truncated_doc`.
+- Per-error-type retry-after: 24h for `llm_unreachable`, 15min for `llm_throttled`, 72h for `llm_refusal`, 1h for `llm_malformed` and `llm_truncated`, never for `truncated_doc`.
 - Reindex lock stale/update: 60s / 15s.
 - Estimator multiplier: 8s/chunk (cold).
 
@@ -348,8 +348,9 @@ The `external` category itself is new — added to `CanonicalErrorCategory` in `
 |---|---|---|
 | LLM endpoint unreachable | `callChatCompletion` throws connection error | retry up to 2 times with 1s + jitter; on final failure, sidecar entry buffered in memory (persisted at the end of this KB's walk) with `error_code: "llm_unreachable"`, `next_retry_after: now + 24h`. Chunk embeds verbatim. |
 | Provider quota exceeded (HTTP 429 / rate-limit) | `callChatCompletion` throws an HTTP 429 or rate-limit/quota error | failure; `error_code: "llm_throttled"`, `next_retry_after` = now + 15min — the provider's concurrent-slot quota frees as in-flight calls drain. Lower `KB_CONTEXTUAL_CONCURRENCY` to the provider's tier to avoid it. |
-| LLM returns empty / malformed | response content empty or > `MAX_TOKENS * 4` chars | log `warn`; `next_retry_after` = now + 1h. |
-| LLM returns a refusal | response begins with `"I cannot"`, `"As an AI"`, etc. | failure; `next_retry_after` = now + 72h. |
+| LLM returns empty / malformed | response content empty or over 600 characters | log `warn`; `error_code: "llm_malformed"`, `next_retry_after` = now + 1h. |
+| LLM completion truncated | `finish_reason` is `length` (the completion hit `KB_CONTEXTUAL_MAX_TOKENS`) | failure; `error_code: "llm_truncated"`, `next_retry_after` = now + 1h. Raise `KB_CONTEXTUAL_MAX_TOKENS` (reasoning models spend it on thinking). |
+| LLM returns a refusal | response begins with `"I cannot"`, `"As an AI"`, etc. | failure; `error_code: "llm_refusal"`, `next_retry_after` = now + 72h. |
 | Document exceeds 48k char budget | `len(documentBody) > 48_000` | truncate to leading 48k chars; emit `outcome: truncated_doc`; `next_retry_after` = never until file changes. |
 | **Consecutive LLM timeouts (deadlocked slot)** | 5 consecutive 30s timeouts on the same run | abort the run with `outcome: failed`, exit code 71. Per-KB sidecars already persisted survive as cache hits for the next run; the staging FAISS index is discarded. |
 | Source file mutated during ingest (narrow window) | post-LLM `fs.stat` shows mtime/size changed | discard prefaces for this file; emit `RetryableError`. **Note: this only narrows the window — a mutation between the post-stat and `addVectors` completion still results in a stale-content vector. The next ingest cycle reconciles via `documentHash` diff. The invariant is "eventually consistent," not "no stale vector ever visible."** |

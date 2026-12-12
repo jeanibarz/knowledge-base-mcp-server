@@ -890,8 +890,8 @@ async function callPrefaceLlm(args: {
   chunkText: string;
   isLlmContextAllowed?: () => Promise<boolean>;
 }): Promise<LlmCallResult> {
-  const userMessage = buildUserMessage(args.documentBody, args.chunkText);
   const maxTokens = resolveContextualMaxTokens();
+  const userMessage = buildUserMessage(args.documentBody, args.chunkText);
   if (args.isLlmContextAllowed !== undefined && !(await args.isLlmContextAllowed())) {
     throw new ContextualPolicyBoundaryError();
   }
@@ -910,6 +910,7 @@ async function callPrefaceLlm(args: {
       resolveLlmOutboundRedactionEnabled(process.env, args.endpoint),
     ),
     temperature: 0.2,
+    maxTokens,
     timeoutMs: CONTEXTUAL_LLM_TIMEOUT_MS,
     retry: {
       maxRetries: CONTEXTUAL_RETRY_LIMIT,
@@ -919,10 +920,19 @@ async function callPrefaceLlm(args: {
       random: () => 1,
     },
     validateResponse: (response) => {
-      if (cleanPrefaceText(response.content, maxTokens) === null) {
-        throw new LlmClientError(
-          'preface response failed sanity checks (empty / refusal / oversize)',
-          { transient: true },
+      // A completion cut off by max_tokens (e.g. a reasoning model spending the
+      // budget on thinking) can be a non-empty, short, mid-sentence preface.
+      if (response.finishReason === 'length') {
+        throw new PrefaceRejectionError(
+          'preface response failed sanity checks (truncated by max_tokens)',
+          'llm_truncated',
+        );
+      }
+      const checked = checkPrefaceText(response.content);
+      if (!checked.ok) {
+        throw new PrefaceRejectionError(
+          `preface response failed sanity checks (${checked.reason})`,
+          PREFACE_REJECTION_CODES[checked.reason],
         );
       }
     },
@@ -936,13 +946,16 @@ async function callPrefaceLlm(args: {
         }
       : {}),
   });
-  const cleaned = cleanPrefaceText(result.content, maxTokens);
-  if (cleaned === null) {
+  const checked = checkPrefaceText(result.content);
+  if (!checked.ok) {
     // The validator above makes this unreachable, but keep the postcondition
     // explicit if the client implementation changes.
-    throw new LlmClientError('preface response failed sanity checks', { transient: false });
+    throw new PrefaceRejectionError(
+      `preface response failed sanity checks (${checked.reason})`,
+      PREFACE_REJECTION_CODES[checked.reason],
+    );
   }
-  return { preface: cleaned, model: result.model };
+  return { preface: checked.text, model: result.model };
 }
 
 function buildUserMessage(documentBody: string, chunkText: string): string {
@@ -960,14 +973,50 @@ function buildUserMessage(documentBody: string, chunkText: string): string {
   ].join('\n');
 }
 
-// Sanity-check a preface. Returns the trimmed text, or `null` if it
-// should be treated as a failure.
-function cleanPrefaceText(raw: string, maxTokens: number): string | null {
+// Fixed content budget for an accepted preface: the original 150-token
+// default at ~4 chars/token. Deliberately NOT derived from
+// KB_CONTEXTUAL_MAX_TOKENS (issue #1344): that knob is a completion budget
+// that also has to cover reasoning-model thinking tokens, so raising it must
+// not let longer prefaces inflate every embedded chunk.
+export const CONTEXTUAL_PREFACE_MAX_CHARS = 600;
+
+type PrefaceRejectionReason = 'empty' | 'refusal' | 'oversize';
+
+// Sidecar error code recorded for each rejection reason. Set explicitly: the
+// code must not be re-derived from the error message text (#1394), where the
+// word "refusal" in a shared message made every rejection look like a refusal.
+// The remedies differ: a refusal means change the model; empty / oversize
+// means the model ignored the prompt; truncated means raise the token budget.
+const PREFACE_REJECTION_CODES: Record<PrefaceRejectionReason, ContextualErrorCode> = {
+  empty: 'llm_malformed',
+  refusal: 'llm_refusal',
+  oversize: 'llm_malformed',
+};
+
+// Transient (so the shared client retries it) failure that carries the sidecar
+// error code chosen by the validator; `classifyLlmError` honours it verbatim.
+export class PrefaceRejectionError extends LlmClientError {
+  readonly errorCode: ContextualErrorCode;
+
+  constructor(message: string, errorCode: ContextualErrorCode) {
+    super(message, { transient: true });
+    this.errorCode = errorCode;
+  }
+}
+
+// Sanity-check a preface. Returns the trimmed text, or the reason it should be
+// treated as a failure (the caller turns that into a `PrefaceRejectionError`,
+// so it is retried and then recorded as a failed preface in the sidecar).
+function checkPrefaceText(
+  raw: string,
+): { ok: true; text: string } | { ok: false; reason: PrefaceRejectionReason } {
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  if (trimmed.length > maxTokens * 4) return null; // ~4 chars/token ceiling
-  if (REFUSAL_PREFIXES.some((p) => trimmed.toLowerCase().startsWith(p))) return null;
-  return trimmed;
+  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
+  if (trimmed.length > CONTEXTUAL_PREFACE_MAX_CHARS) return { ok: false, reason: 'oversize' };
+  if (REFUSAL_PREFIXES.some((p) => trimmed.toLowerCase().startsWith(p))) {
+    return { ok: false, reason: 'refusal' };
+  }
+  return { ok: true, text: trimmed };
 }
 
 const REFUSAL_PREFIXES = [
@@ -981,8 +1030,9 @@ const REFUSAL_PREFIXES = [
   'i apologize',
 ];
 
-function classifyLlmError(err: unknown): ContextualErrorCode {
+export function classifyLlmError(err: unknown): ContextualErrorCode {
   if (!(err instanceof Error)) return 'llm_unreachable';
+  if (err instanceof PrefaceRejectionError) return err.errorCode;
   const message = err.message.toLowerCase();
   if (message.includes('refusal') || REFUSAL_PREFIXES.some((p) => message.includes(p))) {
     return 'llm_refusal';

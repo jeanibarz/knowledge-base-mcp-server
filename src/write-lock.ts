@@ -52,6 +52,8 @@ export interface WriteLockOwnerMetadata {
   schema_version: typeof WRITE_LOCK_OWNER_SCHEMA_VERSION;
   pid: number;
   command: string;
+  /** Program name only (basename of the script); safe to surface to callers. Absent in older files. */
+  program?: string | null;
   cwd: string | null;
   hostname: string;
   started_at: string;
@@ -177,6 +179,7 @@ async function writeLockOwnerMetadata(ownerPath: string): Promise<void> {
     schema_version: WRITE_LOCK_OWNER_SCHEMA_VERSION,
     pid: process.pid,
     command: process.argv.join(' '),
+    program: path.basename(process.argv[1] ?? process.argv0 ?? '') || null,
     cwd: safeCwd(),
     hostname: os.hostname(),
     started_at: new Date().toISOString(),

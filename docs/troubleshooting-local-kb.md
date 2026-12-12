@@ -224,6 +224,17 @@ kb doctor --locks
 kb search "known phrase" --k=5
 ```
 
+When the call came from the MCP tools `add_document`, `delete_document` or `reindex_knowledge_base`, the error payload also carries a `lock_holder` object (RFC 022 M0) so you can see who to wait for:
+
+```json
+{"error": {"code": "REFRESH_LOCK_BUSY", "message": "...", "lock_holder": {
+  "owner": {"pid": 4242, "command": "cli.js", "started_at": "2026-12-12T03:00:00.000Z", "held_for_seconds": 840, "pid_alive": true},
+  "reindex": {"pid": 4242, "started_at": "2026-12-12T03:00:00.000Z", "elapsed_seconds": 840, "kbs_in_scope": ["notes"]}
+}}}
+```
+
+`owner` comes from `.kb-write.lock.owner.json` and shows only the program name, never its arguments. `pid_alive` is `null` when the owner ran on another host. `reindex` appears only while a live `.reindex.run.json` exists (it records start time and KBs, not per-file counters). Unlike `owner`, it is global to the index root, not per model, so it can describe a reindex running against a different model than the one that is locked. Older owner files written before this field existed show `command: null`. Either key may be absent, and the whole object is omitted when nothing readable is found; the error `code` is unchanged. A dead `pid_alive: false` owner means the lock is stale and clears on its own after the 10 s stale window.
+
 If read-only results are acceptable, keep working from the existing index and retry `--refresh` later. If the writer appears stuck, identify the shell, MCP client, or service that started a refresh before removing any lock file manually.
 
 ## Warm Daemon (`kb serve`)

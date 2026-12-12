@@ -100,8 +100,33 @@ export class ActiveModelResolutionError extends Error {
 // Moved from write-lock.ts so canonical-log.ts can classify write-lock
 // contention without introducing a cycle back into write-lock.ts.
 // Re-exported from write-lock.ts for existing consumers.
+/**
+ * Best-effort description of who holds a contended write lock (RFC 022 M0).
+ * Deliberately limited to non-sensitive fields: the owner file stores the
+ * full argv, which can carry credentials, so only the program name is kept.
+ */
+export interface WriteLockHolderInfo {
+  owner?: {
+    pid: number;
+    /** Program name only (basename of the script), as recorded by the lock writer; never arguments. Null for files written before this field existed. */
+    command: string | null;
+    started_at: string | null;
+    held_for_seconds: number | null;
+    /** null when the owner ran on another host and cannot be probed. */
+    pid_alive: boolean | null;
+  };
+  reindex?: {
+    pid: number;
+    started_at: string;
+    elapsed_seconds: number | null;
+    kbs_in_scope: string[];
+  };
+}
+
 export class WriteLockContentionError extends Error {
   readonly code = 'REFRESH_LOCK_BUSY';
+  /** Filled in by `attachWriteLockHolder`; absent when nothing readable was found. */
+  holder?: WriteLockHolderInfo;
   readonly resource: string;
   readonly lockPath: string;
   readonly causeMessage: string;
