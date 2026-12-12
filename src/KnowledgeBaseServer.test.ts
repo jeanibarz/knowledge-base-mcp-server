@@ -4655,8 +4655,8 @@ describe('KnowledgeBaseServer handlers', () => {
     );
     expect(describeOf(server, 'ask_knowledge')).toContain('Answers a question from retrieved knowledge-base context');
     expect(describeOf(server, 'ask_knowledge')).toContain('abstention_reason');
-    expect(describeOf(server, 'delete_document')).toContain('FAISS does not support vector deletion');
-    expect(describeOf(server, 'delete_document')).toContain('orphan vectors');
+    expect(describeOf(server, 'delete_document')).toContain('purged from the index');
+    expect(describeOf(server, 'delete_document')).toContain('Orphan vectors');
     expect(describeOf(server, 'diff_index')).toContain('retrieval-result churn');
   });
 

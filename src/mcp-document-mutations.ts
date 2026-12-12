@@ -661,7 +661,7 @@ export async function handleDeleteDocument(
                 hint: DELETE_PENDING_HINT,
                 ...(pendingHolder.holder === undefined ? {} : { lock_holder: pendingHolder.holder }),
               }),
-            faiss_orphan_vectors: 'Orphan vectors may persist until a full reindex_knowledge_base rebuild.',
+            faiss_orphan_vectors: 'Orphan vectors are hidden from retrieval immediately and purged by the next index refresh.',
           }, null, 2),
         }],
       };

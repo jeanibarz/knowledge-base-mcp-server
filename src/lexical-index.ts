@@ -35,6 +35,7 @@ import type { Document } from '@langchain/core/documents';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import { INGEST_EXCLUDE_PATHS, INGEST_EXTRA_EXTENSIONS } from './config/ingest.js';
 import { calculateSHA256, pathExists } from './file-utils.js';
+import { deadSourceGuard } from './deleted-sources.js';
 import { embeddingText } from './contextual-preface.js';
 import { buildChunkDocuments } from './file-ingest.js';
 import { KBError } from './errors.js';
@@ -371,11 +372,39 @@ export class LexicalIndex {
    * chunks wasting the top-k budget for document-shaped retrieval.
    */
   async query(query: string, k: number, options: LexicalQueryOptions = {}): Promise<LexicalSearchResult[]> {
-    if (k <= 0 || this.entries.size === 0) return [];
     const unit = options.unit ?? 'chunk';
-    return unit === 'source'
-      ? this.querySources(query, k, options)
-      : this.queryChunks(query, k, options);
+    // Issue #1401 — a file deleted since the last `refresh()` must not be
+    // returned. Dead files found in the hits are evicted from the in-memory
+    // entries and the query is re-ranked, so the remaining top-k is still
+    // full. A pass that evicts nothing returns, and every eviction shrinks the
+    // entries, so the loop terminates.
+    for (;;) {
+      if (k <= 0 || this.entries.size === 0) return [];
+      const hits = unit === 'source'
+        ? this.querySources(query, k, options)
+        : this.queryChunks(query, k, options);
+      const { dead, unverified } = await deadSourceGuard.check(hits.map((hit) => hit.metadata?.source));
+      if (dead.size === 0 && unverified.size === 0) return hits;
+      let evicted = 0;
+      for (const source of dead) {
+        const relPath = path.relative(this.kbPath, source).split(path.sep).join('/');
+        if (this.entries.delete(relPath)) {
+          this.needsSave = true;
+          evicted += 1;
+        }
+      }
+      if (evicted === 0) {
+        // Nothing could be evicted (a dead hit maps to no entry key, or only
+        // unverified hits remain): re-ranking would return the same hits
+        // forever. Return the hits that are neither dead nor unverified.
+        return hits.filter((hit) => {
+          const source = hit.metadata?.source as string;
+          return !dead.has(source) && !unverified.has(source);
+        });
+      }
+      this.chunkRankerCache.clear();
+      this.sourceRankerCache.clear();
+    }
   }
 
   numFiles(): number {

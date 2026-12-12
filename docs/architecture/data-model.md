@@ -56,7 +56,7 @@ flowchart LR
   end
 ```
 
-The two trees are independent (see [`c4-container.md`](./c4-container.md) for lifecycle notes). Hash sidecars travel with the source file, not with the vector index. Deleting `$FAISS_INDEX_PATH/` removes vectors but not source files; startup/update code treats the missing FAISS store as a rebuild signal and may purge stale sidecars before re-embedding. Moving a KB between roots does not orphan vectors for unrelated KBs.
+The two trees are independent (see [`c4-container.md`](./c4-container.md) for lifecycle notes). Hash sidecars travel with the source file, not with the vector index. Deleting `$FAISS_INDEX_PATH/` removes vectors but not source files; startup/update code treats the missing FAISS store as a rebuild signal and may purge stale sidecars before re-embedding. Moving a KB between roots does not orphan vectors for unrelated KBs. Deleting a source file is handled by the next refresh: vectors whose source no longer exists are removed in place from the index (no re-embedding), and the file's hash sidecar and chunk manifest are deleted; until then retrieval hides hits whose source file is gone (`src/deleted-sources.ts`).
 
 ## Artifacts
 

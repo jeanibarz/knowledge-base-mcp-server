@@ -338,6 +338,72 @@ function runKbCliSearch(
     expect(mcpIdentities).toEqual(cliIdentities);
   });
 
+  // Issue #1401 — a deleted document must stop surfacing in retrieval at once
+  // (query-time guard) and be purged from the index by the next refresh.
+  it('stops returning a document after delete_document and purges its vectors on refresh', async () => {
+    harness = await startMcpBinaryHarness({
+      activeModel: {
+        modelId: FAKE_PARITY_MODEL_ID,
+        modelName: FAKE_PARITY_MODEL_NAME,
+      },
+      extraEnv: {
+        EMBEDDING_PROVIDER: 'fake',
+        KB_FAKE_DIM: '32',
+      },
+      knowledgeBases: {
+        purge: {
+          files: {
+            'keep.md': '# Keep\n\nkeep document about sourdough starter hydration\n',
+            'drop.md': '# Drop\n\ndrop document about retired launch codes\n',
+          },
+        },
+      },
+    });
+    const search = (): string[] => {
+      const run = runKbCliSearch(harness as E2eHarness, [
+        'drop document about retired launch codes',
+        '--refresh',
+        '--kb=purge',
+        '--format=json',
+        '--no-freshness',
+        '--no-gate',
+      ]);
+      expect(run.status).toBe(0);
+      return parseCliSearchPayload(String(run.stdout)).results.map((result) =>
+        path.basename(String(result.metadata?.source)),
+      );
+    };
+    expect(search()).toEqual(expect.arrayContaining(['keep.md', 'drop.md']));
+
+    const mcpRetrieve = async (): Promise<string> => extractMcpMarkdownText(
+      await (harness as E2eHarness).client.callTool({
+        name: 'retrieve_knowledge',
+        arguments: {
+          query: 'drop document about retired launch codes',
+          knowledge_base_name: 'purge',
+          search_mode: 'dense',
+          gate: 'off',
+        },
+      }),
+    );
+    expect(await mcpRetrieve()).toContain('drop.md');
+
+    const deleted = await harness.client.callTool({
+      name: 'delete_document',
+      arguments: { knowledge_base_name: 'purge', path: 'drop.md' },
+    });
+    expect(deleted.isError).toBeFalsy();
+
+    // Hidden immediately, before any refresh purged the vector...
+    const afterDelete = await mcpRetrieve();
+    expect(afterDelete).toContain('keep.md');
+    expect(afterDelete).not.toContain('drop.md');
+    // ...and still hidden, now for good, once a refresh has purged it.
+    expect(search()).toEqual(['keep.md']);
+    const sidecars = await fsp.readdir(path.join(harness.knowledgeBasesRootDir, 'purge', '.index'));
+    expect(sidecars.filter((name) => name.startsWith('drop.md'))).toEqual([]);
+  });
+
   // Issue #1178 — a truly empty index directory (no models/, no active.txt)
   // must not block the first search: the server registers the env-derived
   // model on startup and the first dense retrieve succeeds.
