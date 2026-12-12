@@ -11,17 +11,17 @@ import * as path from 'path';
 const SRC_DIR = path.resolve(__dirname);
 
 const EXTRACTED = [
-  'args',
-  'batch',
-  'deps',
-  'explain',
-  'format',
-  'hybrid',
-  'lexical',
-  'output',
-  'progress',
-  'telemetry',
-].map((name) => `cli-search-${name}.ts`);
+  'cli-search-args.ts',
+  'cli-search-batch.ts',
+  'cli-search-deps.ts',
+  'cli-search-explain.ts',
+  'cli-search-format.ts',
+  'cli-search-hybrid.ts',
+  'cli-search-lexical.ts',
+  'cli-search-output.ts',
+  'cli-search-progress.ts',
+  'cli-search-telemetry.ts',
+];
 
 describe('cli-search split modules', () => {
   it.each(EXTRACTED)('%s does not import the cli-search entry', (file) => {
