@@ -6418,3 +6418,260 @@ describe('FaissIndexManager predicate-pushdown sidecar (#283)', () => {
     expect(timing.sidecar_fast_path).toBe('missing');
   });
 });
+
+describe('FaissIndexManager RFC 023 — semantic content hash', () => {
+  const originalEnv = {
+    KNOWLEDGE_BASES_ROOT_DIR: process.env.KNOWLEDGE_BASES_ROOT_DIR,
+    FAISS_INDEX_PATH: process.env.FAISS_INDEX_PATH,
+    EMBEDDING_PROVIDER: process.env.EMBEDDING_PROVIDER,
+    HUGGINGFACE_API_KEY: process.env.HUGGINGFACE_API_KEY,
+    KB_REFRESH_QUIESCE_MS: process.env.KB_REFRESH_QUIESCE_MS,
+    KB_CHUNK_SIZE: process.env.KB_CHUNK_SIZE,
+    KB_CHUNK_OVERLAP: process.env.KB_CHUNK_OVERLAP,
+    KB_CONTEXTUAL_RETRIEVAL: process.env.KB_CONTEXTUAL_RETRIEVAL,
+    KB_LLM_FAKE: process.env.KB_LLM_FAKE,
+    KB_LLM_ENDPOINT: process.env.KB_LLM_ENDPOINT,
+  };
+
+  beforeEach(() => {
+    saveMock.mockReset();
+    addDocumentsMock.mockReset();
+    addVectorsMock.mockReset();
+    fromTextsMock.mockReset();
+    loadMock.mockReset();
+    embedDocumentsMock.mockReset();
+    embedDocumentsMock.mockImplementation(async (texts: string[]) => texts.map(mockVectorForText));
+    embeddingConstructorMock.mockReset();
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(originalEnv) as Array<keyof typeof originalEnv>) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    jest.restoreAllMocks();
+  });
+
+  const BODY = '# Runbook\n\nRestart the queue worker if lag exceeds five minutes.\n';
+  const note = (frontmatter: string[], body = BODY): string =>
+    ['---', ...frontmatter, '---', body].join('\n');
+
+  async function setup(initial: string) {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-semhash-'));
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    const docPath = path.join(defaultKb, 'doc.md');
+    await fsp.writeFile(docPath, initial);
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    process.env.KB_REFRESH_QUIESCE_MS = '0';
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const { EMBEDDING_CANARY_TEXT } = await import('./faiss-store-layout.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+    const manifestPath = path.join(defaultKb, '.index', 'doc.md.chunks.json');
+    const hashPath = path.join(defaultKb, '.index', 'doc.md');
+    const readManifest = async () =>
+      JSON.parse(await fsp.readFile(manifestPath, 'utf-8')) as {
+        source_sha256: string;
+        semantic_sha256?: string;
+      };
+    const embeddedTexts = (): string[] =>
+      embedDocumentsMock.mock.calls
+        .flatMap((call) => (call as [string[]])[0])
+        .filter((text) => text !== EMBEDDING_CANARY_TEXT);
+    const clearCalls = () => {
+      embedDocumentsMock.mockClear();
+      saveMock.mockClear();
+      fromTextsMock.mockClear();
+      addDocumentsMock.mockClear();
+    };
+    return { manager, docPath, manifestPath, hashPath, readManifest, embeddedTexts, clearCalls, modelDir: modelDirIn(path.join(tempDir, '.faiss')) };
+  }
+
+  it('records semantic_sha256 next to source_sha256 on first index', async () => {
+    const t = await setup(note(['title: T']));
+    const manifest = await t.readManifest();
+    expect(manifest.semantic_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(manifest.source_sha256).toBe(sha256Hex(await fsp.readFile(t.docPath, 'utf-8')));
+  });
+
+  it('a stamp on dropped frontmatter keys (kbm map, document_id) is files_unchanged with zero embedding calls', async () => {
+    const t = await setup(note(['title: T']));
+    const before = await t.readManifest();
+    t.clearCalls();
+
+    const stamped = note(['title: T', 'document_id: 0b9f', 'kbm:', '  freshness: 2026-12-01', '  link_check: ok']);
+    await fsp.writeFile(t.docPath, stamped);
+    await t.manager.updateIndex('default');
+
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect(saveMock).not.toHaveBeenCalled();
+    expect(fromTextsMock).not.toHaveBeenCalled();
+    expect(addDocumentsMock).not.toHaveBeenCalled();
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({
+      files_changed: 0,
+      files_unchanged: 1,
+      chunks_added: 0,
+      index_mutated: false,
+    });
+    // Hashes advance so the next scan takes the byte-hash fast path.
+    const after = await t.readManifest();
+    expect(after.source_sha256).toBe(sha256Hex(stamped));
+    expect(after.semantic_sha256).toBe(before.semantic_sha256);
+    await expect(fsp.readFile(t.hashPath, 'utf-8')).resolves.toBe(sha256Hex(stamped));
+
+    // A second stamp keeps working and a no-op refresh stays a no-op.
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, stamped.replace('2026-12-01', '2026-12-02'));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 0, files_unchanged: 1 });
+  });
+
+  it('a body edit still re-embeds', async () => {
+    const t = await setup(note(['title: T']));
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: T'], '# Runbook\n\nA completely different body.\n'));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+  });
+
+  it('a change to lifted frontmatter or tags (stored chunk metadata) still updates the index', async () => {
+    const t = await setup(note(['title: T', 'tags: [ops]']));
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: Renamed', 'tags: [ops]']));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    const afterTitle = await t.readManifest();
+
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: Renamed', 'tags: [ops, oncall]']));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    expect((await t.readManifest()).semantic_sha256).not.toBe(afterTitle.semantic_sha256);
+  });
+
+  it('malformed frontmatter falls back to the whole-byte hash and re-embeds', async () => {
+    const t = await setup(note(['title: T']));
+    t.clearCalls();
+    // Unterminated frontmatter fence: the stamp cannot be proven harmless.
+    await fsp.writeFile(t.docPath, `---\ntitle: T\nkbm:\n  freshness: x\n\n${BODY}`);
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+  });
+
+  it('migration: a manifest without semantic_sha256 and unchanged bytes is backfilled without re-embedding, so the first stamp is free', async () => {
+    const t = await setup(note(['title: T']));
+    const legacy = await t.readManifest();
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')), semantic_sha256: undefined }));
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+    await fsp.rm(path.join(t.modelDir, 'semantic-backfill.json'), { force: true });
+    t.clearCalls();
+
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect(saveMock).not.toHaveBeenCalled();
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 0, files_unchanged: 1 });
+    const backfilled = await t.readManifest();
+    expect(backfilled.semantic_sha256).toBe(legacy.semantic_sha256);
+    expect(backfilled.source_sha256).toBe(legacy.source_sha256);
+
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: new']));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 0, files_unchanged: 1 });
+  });
+
+  it('migration: a legacy manifest whose bytes changed has no semantic hash to compare, so it re-embeds once and gains one', async () => {
+    const t = await setup(note(['title: T']));
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')), semantic_sha256: undefined }));
+    await fsp.writeFile(path.join(t.modelDir, 'semantic-backfill.json'), JSON.stringify({ schema_version: 'kb.semantic-backfill.v1', kbs: ['default'], extras_wire_visible: false }));
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: new']));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect((await t.readManifest()).semantic_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('backfill does not claim a semantic hash for chunks built under different settings (KB_CHUNK_SIZE changed across the upgrade)', async () => {
+    process.env.KB_CHUNK_SIZE = '80';
+    process.env.KB_CHUNK_OVERLAP = '0';
+    const paragraph = (label: string) => `${label} ${'stable words '.repeat(12)}`;
+    const body = [paragraph('alpha'), paragraph('beta'), paragraph('gamma')].join('\n\n');
+    const t = await setup(note(['title: T'], body));
+    const stored = JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')) as { chunks: unknown[] };
+    expect(stored.chunks.length).toBeGreaterThan(1);
+
+    // Simulate the pre-upgrade state, then upgrade with a different chunk size.
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...stored, source_sha256: (await t.readManifest()).source_sha256, semantic_sha256: undefined }));
+    await fsp.rm(path.join(t.modelDir, 'semantic-backfill.json'), { force: true });
+    process.env.KB_CHUNK_SIZE = '2000';
+    t.clearCalls();
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+
+    // The stamp must now re-chunk (stale 80-char chunks would be wrong).
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: new'], body));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect((await t.readManifest()).semantic_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('ignores stored semantic equality when the recorded FRONTMATTER_EXTRAS_WIRE_VISIBLE differs, then updates the record', async () => {
+    const t = await setup(note(['title: T']));
+    const recordPath = path.join(t.modelDir, 'semantic-backfill.json');
+    const record = JSON.parse(await fsp.readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+    expect(record.extras_wire_visible).toBe(false);
+    await fsp.writeFile(recordPath, JSON.stringify({ ...record, extras_wire_visible: true }));
+    t.clearCalls();
+
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped']));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    const updated = JSON.parse(await fsp.readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+    expect(updated.extras_wire_visible).toBe(false);
+
+    // Back in sync: the next stamp is free again.
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped-again']));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+  });
+
+  it('with contextual retrieval on, backfill records no hash, so stale metadata (a sibling PDF that appeared later) is never certified', async () => {
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    process.env.KB_LLM_FAKE = 'on';
+    delete process.env.KB_LLM_ENDPOINT;
+    const t = await setup(note(['title: T']));
+    const stored = JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')) as Record<string, unknown>;
+    expect(stored.semantic_sha256).toBeDefined();
+
+    // Pre-upgrade state: no semantic hash. A sibling PDF then appears without
+    // the note's bytes changing, so stored chunks still lack pdf_path.
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...stored, semantic_sha256: undefined }));
+    await fsp.rm(path.join(t.modelDir, 'semantic-backfill.json'), { force: true });
+    await fsp.writeFile(path.join(path.dirname(t.docPath), 'doc.pdf'), '%PDF-1.4');
+    t.clearCalls();
+
+    await t.manager.updateIndex('default');
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped']));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+  });
+});

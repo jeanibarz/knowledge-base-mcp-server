@@ -1321,7 +1321,7 @@ Stable fields:
   the summary `status: "partial"` rather than silently treating skipped
   directories as absent.
 
-Source and test anchors: `src/cli-doctor.ts:1446-1776`,
+Source and test anchors: `src/cli-doctor-report.ts::buildDoctorReport`,
 `src/cli-doctor.test.ts:717-1084`.
 
 Stdout/stderr and exit codes:
@@ -1519,9 +1519,11 @@ disabled, or the fake judge is active in the current process environment/profile
 state. The command exits `1` only when the focused endpoint report has overall
 `status: "error"`.
 
-Source and test anchors: `src/cli-doctor.ts:92-146`,
-`src/cli-doctor.ts:347-418`, `src/cli-doctor.ts:421-743`,
-`src/cli-doctor.ts:711-731`, `src/cli-doctor.ts:972-1032`,
+Source and test anchors: `src/cli-doctor-llm.ts::readLlmEndpointHealth`,
+`src/cli-doctor-endpoints.ts::buildEndpointReadinessReport`,
+`src/cli-doctor-endpoints.ts::readKbDaemonEndpointHealth`,
+`src/cli-doctor-endpoints.ts::probeTcpBind`,
+`src/cli-doctor-endpoints.ts::formatEndpointReadinessMarkdown`,
 `src/cli-doctor.test.ts:1425-1715`,
 `src/cli-json-contracts.test.ts:215-237`.
 

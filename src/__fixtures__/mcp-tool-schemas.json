@@ -134,6 +134,9 @@
       },
       "path": {
         "type": "string"
+      },
+      "wait": {
+        "type": "boolean"
       }
     },
     "required": [

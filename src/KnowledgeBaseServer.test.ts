@@ -1263,6 +1263,128 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('RFC 022: add_document under a held lock is accepted, then one coalesced background refresh indexes it once the lock frees', async () => {
+    const tempDir = await setRetrieveEnv();
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    updateIndexMock.mockResolvedValue(undefined);
+    const modelDir = path.join(process.env.FAISS_INDEX_PATH as string, 'models', 'huggingface__BAAI-bge-small-en-v1.5');
+    const server = await freshServer();
+    const { withWriteLock } = await import('./write-lock.js');
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void;
+    const gotLock = new Promise<void>((resolve) => { acquired = resolve; });
+    const holder = withWriteLock(modelDir, async () => { acquired(); await held; });
+    await gotLock;
+
+    const first = await server['handleAddDocument']({ knowledge_base_name: 'alpha', path: 'a.md', content: 'one' });
+    const second = await server['handleAddDocument']({ knowledge_base_name: 'alpha', path: 'b.md', content: 'two' });
+    const firstPayload = JSON.parse(first.content[0].text);
+    const secondPayload = JSON.parse(second.content[0].text);
+    expect(first.isError).toBeUndefined();
+    expect(firstPayload).toMatchObject({ indexed: false, index_status: { refresh_mode: 'background', state: 'queued' } });
+    // The second add found our own background refresh already running.
+    expect(secondPayload.index_status.state).toBe('refreshing');
+    await expect(fsp.readFile(path.join(tempDir, 'alpha', 'a.md'), 'utf-8')).resolves.toBe('one');
+    await expect(fsp.readFile(path.join(tempDir, 'alpha', 'b.md'), 'utf-8')).resolves.toBe('two');
+    expect(updateIndexMock).not.toHaveBeenCalled();
+
+    release();
+    await holder;
+    await server['mutationRefresh'].idle();
+    // Run 1 started with the first add; the second add's bit queued exactly one follow-up.
+    expect(updateIndexMock).toHaveBeenCalledTimes(2);
+    expect(updateIndexMock.mock.calls).toEqual([[undefined], [undefined]]);
+    // The lock is not left held.
+    await withWriteLock(modelDir, async () => undefined, { retries: 0 });
+  }, 30_000);
+
+  it('RFC 022: an add that lands while a mutation refresh is mid-updateIndex queues exactly one follow-up run', async () => {
+    const tempDir = await setRetrieveEnv();
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const server = await freshServer();
+    const manager = await server['managers'].getOrCreate('huggingface__BAAI-bge-small-en-v1.5');
+    // A refresh that has taken the lock and is parked inside updateIndex.
+    const gates: Array<() => void> = [];
+    updateIndexMock.mockImplementation(() => new Promise<void>((resolve) => { gates.push(resolve); }));
+    server['mutationRefresh'].trigger(manager.modelDir, () => server['refreshModelWhenLockFree'](manager));
+    for (let i = 0; i < 200 && gates.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(gates).toHaveLength(1);
+
+    // The lock is held by that run: the add degrades to pending and joins it as `refreshing`.
+    const added = await server['handleAddDocument']({ knowledge_base_name: 'alpha', path: 'late.md', content: 'late' });
+    expect(JSON.parse(added.content[0].text)).toMatchObject({
+      indexed: false,
+      index_status: { refresh_mode: 'background', state: 'refreshing' },
+    });
+    expect(server['mutationRefresh'].hasPending(manager.modelDir)).toBe(true);
+    expect(updateIndexMock).toHaveBeenCalledTimes(1);
+
+    gates[0]();
+    for (let i = 0; i < 200 && gates.length < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(gates).toHaveLength(2);
+    gates[1]();
+    await server['mutationRefresh'].idle();
+    expect(updateIndexMock.mock.calls).toEqual([[undefined], [undefined]]);
+    await expect(fsp.readFile(path.join(tempDir, 'alpha', 'late.md'), 'utf-8')).resolves.toBe('late');
+  }, 30_000);
+
+  it('RFC 022: a failed background refresh is re-armed once, and shutdown abandons new background work', async () => {
+    const tempDir = await setRetrieveEnv();
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const server = await freshServer();
+    const manager = await server['managers'].getOrCreate('huggingface__BAAI-bge-small-en-v1.5');
+    updateIndexMock.mockReset();
+    updateIndexMock.mockRejectedValueOnce(new Error('transient')).mockResolvedValue(undefined);
+    await server['refreshModelWhenLockFree'](manager);
+    expect(updateIndexMock).toHaveBeenCalledTimes(2);
+
+    // A second consecutive failure surfaces (and is logged by the coordinator) instead of looping.
+    updateIndexMock.mockReset();
+    updateIndexMock.mockRejectedValue(new Error('persistent'));
+    await expect(server['refreshModelWhenLockFree'](manager)).rejects.toThrow('persistent');
+    expect(updateIndexMock).toHaveBeenCalledTimes(2);
+
+    // After shutdown began, nothing new is scheduled or started.
+    updateIndexMock.mockReset();
+    server['mutationRefreshStopped'] = true;
+    expect(server['scheduleMutationRefresh'](manager)).toBe('queued');
+    await server['mutationRefresh'].idle();
+    await expect(server['refreshModelWhenLockFree'](manager)).rejects.toThrow('shutting down');
+    expect(updateIndexMock).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('RFC 022: a lock-waiting mutation refresh does not make async-mode reads park on it', async () => {
+    await setRetrieveEnv(); // no committed `index` pointer
+    process.env.KB_RETRIEVE_REFRESH_MODE = 'async';
+    hasLoadedIndexMock.mockReturnValue(false);
+    const modelDir = path.join(process.env.FAISS_INDEX_PATH as string, 'models', 'huggingface__BAAI-bge-small-en-v1.5');
+    await fsp.mkdir(path.join(process.env.KNOWLEDGE_BASES_ROOT_DIR as string, 'alpha'), { recursive: true });
+    const server = await freshServer();
+    const { withWriteLock } = await import('./write-lock.js');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void;
+    const gotLock = new Promise<void>((resolve) => { acquired = resolve; });
+    const holder = withWriteLock(modelDir, async () => { acquired(); await held; });
+    await gotLock;
+    try {
+      const added = await server['handleAddDocument']({ knowledge_base_name: 'alpha', path: 'a.md', content: 'a' });
+      expect(JSON.parse(added.content[0].text).indexed).toBe(false);
+      const started = Date.now();
+      const read = await server['handleRetrieveKnowledge']({ query: 'q' });
+      // Fails fast with the lock error (as before RFC 022) instead of waiting for the holder.
+      expect(read.isError).toBe(true);
+      expect(read.content[0].text).toContain('REFRESH_LOCK_BUSY');
+      expect(Date.now() - started).toBeLessThan(15_000);
+    } finally {
+      release();
+      await holder;
+      await server['shutdown']();
+    }
+  }, 40_000);
+
   it('handleAddDocument sends resource list notifications through the HTTP host in HTTP mode', async () => {
     const tempDir = await setRetrieveEnv();
     await fsp.mkdir(path.join(tempDir, 'alpha'));

@@ -31,7 +31,8 @@ import { resolveContextualPrefaces, sha256 as contextualPrefaceSha256 } from './
 import { handleFsOperationError } from './error-utils.js';
 import { writeFileAtomicDurable } from './file-utils.js';
 import { parseFrontmatter, parseFrontmatterStrict } from './frontmatter.js';
-import { detectSiblingPdfPath, liftFrontmatter } from './frontmatter-lift.js';
+import { detectSiblingPdfPath, liftFrontmatter, type LiftedFrontmatter } from './frontmatter-lift.js';
+import { FRONTMATTER_EXTRAS_WIRE_VISIBLE } from './config/retrieval.js';
 import { applyExtractedTextLimit } from './loaders.js';
 import { logger } from './logger.js';
 import { buildRetrievalViewDocuments, resolveRetrievalViews } from './retrieval-views.js';
@@ -57,6 +58,13 @@ export interface ChunkManifestEntry {
 export interface ChunkManifest {
   schema_version: typeof CHUNK_MANIFEST_SCHEMA_VERSION;
   source_sha256: string;
+  /**
+   * RFC 023 — hash of what determines the stored vectors/metadata (see
+   * `computeSemanticSourceHash`). Optional: absent on manifests written
+   * before RFC 023, on non-markdown sources, and when the semantic hash
+   * could not be computed (fail closed to the byte hash).
+   */
+  semantic_sha256?: string;
   chunks: ChunkManifestEntry[];
 }
 
@@ -120,10 +128,12 @@ function stableJsonStringify(value: unknown): string {
 export function buildChunkManifest(
   documents: ReadonlyArray<Document>,
   sourceHash: string,
+  semanticHash?: string,
 ): ChunkManifest {
   return {
     schema_version: CHUNK_MANIFEST_SCHEMA_VERSION,
     source_sha256: sourceHash,
+    ...(semanticHash !== undefined ? { semantic_sha256: semanticHash } : {}),
     chunks: documents.map((document, index) => {
       const chunkIndex = typeof document.metadata?.chunkIndex === 'number'
         ? document.metadata.chunkIndex
@@ -161,6 +171,8 @@ export function isChunkManifest(value: unknown): value is ChunkManifest {
     value.schema_version === CHUNK_MANIFEST_SCHEMA_VERSION &&
     typeof value.source_sha256 === 'string' &&
     /^[0-9a-f]{64}$/.test(value.source_sha256) &&
+    (value.semantic_sha256 === undefined ||
+      (typeof value.semantic_sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.semantic_sha256))) &&
     Array.isArray(value.chunks) &&
     value.chunks.every(isChunkManifestEntry)
   );
@@ -219,28 +231,32 @@ export function countStableChunkPrefix(
  * `frontmatter` (whitelisted) and `pdf_path` (sibling-PDF detection
  * for `.md`, RFC 011 §5.3.4).
  */
-export async function buildChunkDocuments(
+/**
+ * Everything `buildChunkDocuments` derives from a source file before it runs
+ * the splitter: the parsed body, tags, lifted frontmatter and the
+ * per-chunk metadata shared by every chunk. It is the single place that
+ * decides what reaches the stored document, and both the chunk builder and
+ * `computeSemanticSourceHash` (RFC 023) read it, so the change-detection
+ * hash cannot drift from what is actually embedded and stored.
+ */
+interface PreparedIndexSource {
+  isMarkdown: boolean;
+  body: string;
+  /** False when the frontmatter fence/YAML is malformed (strict parse throws). */
+  frontmatterSafeForLlm: boolean;
+  liftedFrontmatter: LiftedFrontmatter | undefined;
+  relativePath: string;
+  /** Metadata identical on every chunk (everything except chunkIndex and the preface). */
+  sharedMetadata: Record<string, unknown>;
+}
+
+function prepareIndexSource(
   filePath: string,
   content: string,
   knowledgeBaseName: string,
-  options: BuildChunkDocumentsOptions = {},
-): Promise<Document[]> {
-  const generateContextualPrefaces = options.generateContextualPrefaces ?? true;
-  const enforceSecretScan = options.enforceSecretScan ?? true;
+): PreparedIndexSource {
   const ext = path.extname(filePath).toLowerCase();
   const isMarkdown = ext === '.md' || ext === '.markdown';
-  const { chunkSize, chunkOverlap } = resolveChunkSize();
-  const splitter = isMarkdown
-    ? new MarkdownTextSplitter({
-        chunkSize,
-        chunkOverlap,
-        keepSeparator: false,
-      })
-    : new RecursiveCharacterTextSplitter({
-        chunkSize,
-        chunkOverlap,
-      });
-
   const boundedContent = applyExtractedTextLimit(filePath, content);
   const { tags, body, frontmatter } = parseFrontmatter(boundedContent);
   // The tolerant ingestion parser deliberately keeps malformed documents
@@ -262,7 +278,7 @@ export async function buildChunkDocuments(
   // other string-valued keys into `extras`. Non-string-valued keys are
   // dropped (FAILSAFE YAML produces strings, arrays, or maps — the last
   // two are not whitelisted and have no safe scalar representation here).
-  const liftedFrontmatter = frontmatterSafeForLlm
+  const liftedFrontmatter: LiftedFrontmatter | undefined = frontmatterSafeForLlm
     ? liftFrontmatter(frontmatter, filePath)
     : { kb_policy: { no_llm_context: true } };
 
@@ -272,6 +288,143 @@ export async function buildChunkDocuments(
   const pdfPath = isMarkdown
     ? detectSiblingPdfPath(filePath, knowledgeBaseName)
     : undefined;
+
+  return {
+    isMarkdown,
+    body,
+    frontmatterSafeForLlm,
+    liftedFrontmatter,
+    relativePath,
+    sharedMetadata: {
+      source: filePath,
+      relativePath,
+      knowledgeBase: knowledgeBaseName,
+      extension: ext,
+      tags,
+      ...(liftedFrontmatter !== undefined ? { frontmatter: liftedFrontmatter } : {}),
+      ...(pdfPath !== undefined ? { pdf_path: pdfPath } : {}),
+    },
+  };
+}
+
+export const SEMANTIC_HASH_VERSION = 1;
+
+/** RFC 023 — semantic hashing applies to markdown sources only. */
+export function isMarkdownSource(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext === '.md' || ext === '.markdown';
+}
+
+/**
+ * RFC 023 — hash of what determines the stored chunks of a markdown file:
+ * the parsed body (post frontmatter strip), the chunk metadata that
+ * `buildChunkDocuments` attaches (tags, lifted frontmatter, sibling PDF
+ * path, path/KB/extension), and the chunking/view configuration. It is
+ * derived from the same `prepareIndexSource` the chunk builder uses.
+ *
+ * Frontmatter that the lift drops (non-string values such as a nested
+ * `kbm:` map, `tags` duplicates) is absent from the prepared source and so
+ * from the hash. `frontmatter.extras` (unknown string-valued keys) IS
+ * stored on the chunk but is never embedded, never filterable, and is
+ * stripped from every response unless `FRONTMATTER_EXTRAS_WIRE_VISIBLE` is
+ * on, so it is only hashed when that flag is on (see RFC 023
+ * "Implementation notes").
+ *
+ * Returns `undefined` — callers fall back to the whole-byte hash — for
+ * non-markdown sources and whenever parsing or limits fail (fail closed).
+ */
+export function computeSemanticSourceHash(
+  filePath: string,
+  content: string,
+  knowledgeBaseName: string,
+  options: { extrasWireVisible?: boolean } = {},
+): string | undefined {
+  try {
+    if (!isMarkdownSource(filePath)) return undefined;
+    return semanticHashOfPreparedSource(
+      prepareIndexSource(filePath, content, knowledgeBaseName),
+      options.extrasWireVisible ?? FRONTMATTER_EXTRAS_WIRE_VISIBLE,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+function semanticHashOfPreparedSource(
+  prepared: PreparedIndexSource,
+  extrasWireVisible: boolean,
+): string | undefined {
+  if (!prepared.isMarkdown || !prepared.frontmatterSafeForLlm) return undefined;
+
+  // `source` is an absolute path (a KB root move purges sidecars separately);
+  // `relativePath` already identifies the file.
+  const { source: _source, frontmatter, ...metadata } = prepared.sharedMetadata;
+  void _source;
+  let hashedFrontmatter: unknown = frontmatter;
+  if (
+    !extrasWireVisible &&
+    typeof frontmatter === 'object' &&
+    frontmatter !== null &&
+    'extras' in frontmatter
+  ) {
+    const { extras: _extras, ...rest } = frontmatter as LiftedFrontmatter;
+    void _extras;
+    hashedFrontmatter = Object.keys(rest).length > 0 ? rest : undefined;
+  }
+  const { chunkSize, chunkOverlap } = resolveChunkSize();
+  return sha256Hex(
+    stableJsonStringify({
+      v: SEMANTIC_HASH_VERSION,
+      body: prepared.body,
+      metadata,
+      frontmatter: hashedFrontmatter,
+      chunking: { chunkSize, chunkOverlap, splitter: 'markdown' },
+      views: resolveRetrievalViews(),
+      extras_wire_visible: extrasWireVisible,
+    }),
+  );
+}
+
+export interface ChunkDocumentsWithSemanticHash {
+  documents: Document[];
+  /** Semantic hash of the SAME prepared source the documents were built from. */
+  semanticHash: string | undefined;
+}
+
+export async function buildChunkDocuments(
+  filePath: string,
+  content: string,
+  knowledgeBaseName: string,
+  options: BuildChunkDocumentsOptions = {},
+): Promise<Document[]> {
+  return (await buildChunkDocumentsWithSemanticHash(filePath, content, knowledgeBaseName, options))
+    .documents;
+}
+
+export async function buildChunkDocumentsWithSemanticHash(
+  filePath: string,
+  content: string,
+  knowledgeBaseName: string,
+  options: BuildChunkDocumentsOptions = {},
+): Promise<ChunkDocumentsWithSemanticHash> {
+  const generateContextualPrefaces = options.generateContextualPrefaces ?? true;
+  const enforceSecretScan = options.enforceSecretScan ?? true;
+  const { chunkSize, chunkOverlap } = resolveChunkSize();
+  const prepared = prepareIndexSource(filePath, content, knowledgeBaseName);
+  const { isMarkdown, body, liftedFrontmatter, relativePath, sharedMetadata } = prepared;
+  // Hashed before the (slow) preface wait, from the very source the chunks
+  // are built from, so sibling-PDF detection cannot differ between the two.
+  const semanticHash = semanticHashOfPreparedSource(prepared, FRONTMATTER_EXTRAS_WIRE_VISIBLE);
+  const splitter = isMarkdown
+    ? new MarkdownTextSplitter({
+        chunkSize,
+        chunkOverlap,
+        keepSeparator: false,
+      })
+    : new RecursiveCharacterTextSplitter({
+        chunkSize,
+        chunkOverlap,
+      });
 
   const documents = await splitter.createDocuments(
     [body],
@@ -343,18 +496,15 @@ export async function buildChunkDocuments(
     const preface = prefaces[i];
     documents[i].metadata = {
       ...documents[i].metadata,
-      source: filePath,
-      relativePath,
-      knowledgeBase: knowledgeBaseName,
-      extension: ext,
+      ...sharedMetadata,
       chunkIndex: i,
-      tags,
-      ...(liftedFrontmatter !== undefined ? { frontmatter: liftedFrontmatter } : {}),
-      ...(pdfPath !== undefined ? { pdf_path: pdfPath } : {}),
       ...(typeof preface === 'string' && preface.length > 0 ? { contextual_preface: preface } : {}),
     };
   }
-  return buildRetrievalViewDocuments(documents, resolveRetrievalViews());
+  return {
+    documents: buildRetrievalViewDocuments(documents, resolveRetrievalViews()),
+    semanticHash,
+  };
 }
 
 /**
