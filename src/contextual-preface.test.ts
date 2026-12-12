@@ -648,6 +648,56 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
     expect(FETCH_MOCK.mock.calls.length).toBeGreaterThan(1);
   });
 
+  describe('preface rejection reason -> sidecar error_code (#1394)', () => {
+    const lengthResponse = (content: string, finishReason: string): Response =>
+      new Response(
+        JSON.stringify({
+          model: 'mock-llm',
+          choices: [{ message: { content }, finish_reason: finishReason }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const cases: Array<[string, string, () => Response]> = [
+      // Whitespace-only replies are rejected by llm-client before the preface
+      // validator runs; the validator's own empty branch is covered below.
+      ['whitespace-only', 'llm_malformed', () => llmResponse('   ')],
+      ['oversize', 'llm_malformed', () => llmResponse('a'.repeat(601))],
+      ['refusal', 'llm_refusal', () => llmResponse('I cannot help with that request')],
+      ['truncated (finish_reason=length)', 'llm_truncated', () => lengthResponse('A cut off pref', 'length')],
+    ];
+
+    it.each(cases)('%s is recorded as %s', async (_label, expectedCode, respond) => {
+      FETCH_MOCK.mockImplementation(async () => respond());
+      const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
+      const source = path.join(tempDir, 'note.md');
+
+      const result = await resolveContextualPrefaces({
+        source,
+        knowledgeBaseName: 'alpha',
+        documentHash: 'h',
+        documentBody: 'b',
+        chunks: ['c'],
+      });
+
+      expect(result).toEqual([null]);
+      const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+      expect(parsed.chunks[0]).toMatchObject({ preface: null, error_code: expectedCode });
+    });
+
+    it('classifyLlmError honours the explicit code over misleading message text', async () => {
+      const { classifyLlmError, PrefaceRejectionError } = await loadModule();
+      expect(
+        classifyLlmError(
+          new PrefaceRejectionError('failed sanity checks (refusal / oversize)', 'llm_malformed'),
+        ),
+      ).toBe('llm_malformed');
+      expect(
+        classifyLlmError(new PrefaceRejectionError('totally unrelated text', 'llm_refusal')),
+      ).toBe('llm_refusal');
+    });
+  });
+
   it('produces different sidecar entries for two chunks with identical text — preface metadata is per-chunk', async () => {
     // Round-trip evidence for RFC 017 §3: "two chunks with identical text
     // but different prefaces no longer collide into one vector." We can't
