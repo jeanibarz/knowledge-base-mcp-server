@@ -4,7 +4,7 @@
 **Author:** @gundestrup (proposed in #1315)
 **Implementation notes:** M0 (lock owner and reindex run in the `REFRESH_LOCK_BUSY` error payload) is implemented; the run-state file records pid, start time and KBs in scope but no per-file counters, so "340/1157 files" style progress is not available from it. M1 (coordinator `pending` bit plus the `add_document` try-lock to accepted-pending path) and M2 (`delete_document` split with `wait: true`) are implemented; M3 remains.
 
-Implementation findings: (1) `delete_document` never re-embeds today (FAISS cannot delete vectors; a refresh does not purge them), so the §5 claim that `wait: true` "rebuilds synchronously (today's behavior)" does not hold: `wait: true` keeps today's lock-then-delete behavior and a contended delete schedules no refresh, because no refresh would change what retrieval returns. Only a forced rebuild removes orphan vectors. (2) The background refresh retries lock acquisition with backoff instead of using the short mutation budget, since the lock may be held for hours.
+Implementation findings: (1) `delete_document` never re-embeds today (FAISS cannot delete vectors; a refresh does not purge them), so the §5 claim that `wait: true` "rebuilds synchronously (today's behavior)" does not hold: `wait: true` keeps today's lock-then-delete behavior and a contended delete schedules no refresh, because no refresh would change what retrieval returns. Only a forced rebuild removes orphan vectors. (2) A lock held by the server process itself (parallel mutations) is waited for ~5 s before degrading; a foreign holder or live reindex degrades after ~350 ms. A rollback of a locked add only undoes the file if it still has the content that add wrote, so it never reverts a later lock-free add or delete. Lock-free writes follow an in-KB symlink like the locked path. (3) Known limit: a file edited and then reverted during one walk can be embedded from the intermediate content while its sidecar records the final (reverted) hash, so no drift is detected until the next edit, because the walker hashes before it loads; hashing the loaded bytes would fix it but touches the core walker and is out of scope. (4) The background refresh re-runs once (after >= 5 s or the quiesce window) when a run failed or skipped a not-yet-quiescent file. (5) The background refresh retries lock acquisition with backoff instead of using the short mutation budget, since the lock may be held for hours.
 **Depends on:** RFC 017 (contextual retrieval), issue #1228 / PR #1235
 (`KB_RETRIEVE_REFRESH_MODE`, `BackgroundRefreshCoordinator`, `index_status`)
 **Composes with:** `src/write-lock.ts`, `src/mcp-document-mutations.ts`,
@@ -147,8 +147,11 @@ Same accept/embed split, but:
   that retrieval may surface the doc until refresh.
 - Privacy/unpublish concern: a caller deleting *because content is
   sensitive* may need the vector gone *now*, not eventually. Offer an
-  opt-in `wait: true` arg that takes the lock and rebuilds
-  synchronously (today's behavior) for that case.
+  opt-in `wait: true` arg that takes the lock and deletes under it
+  (today's behavior) for that case. Note: a delete never rebuilds the
+  index today (FAISS cannot delete vectors), so `wait: true` serializes
+  the delete behind any in-flight index write but does not remove vectors;
+  that is tracked separately (#1401).
 
 ### 6. Error surfacing (carried from the TODO doc)
 

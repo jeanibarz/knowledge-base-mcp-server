@@ -697,5 +697,91 @@ describe('mcp-document-mutations', () => {
       expect(payload).not.toHaveProperty('indexed');
       expect(payload).not.toHaveProperty('lock_holder');
     });
+
+    it('a locked add that fails never reverts a later lock-free add of the same path', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-guard-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'doc.md');
+      const { manager, updateIndex } = createManager(tempDir);
+      // While add A is parked in its updateIndex (lock held), a second add B is accepted lock-free.
+      let failA!: (e: Error) => void;
+      let aInIndex!: () => void;
+      const aReady = new Promise<void>((resolve) => { aInIndex = resolve; });
+      updateIndex.mockImplementationOnce(() => new Promise<void>((_, reject) => { failA = reject; aInIndex(); }));
+      const { context } = createContext(tempDir, manager);
+      const a = handleAddDocument({ knowledge_base_name: 'alpha', path: 'doc.md', content: 'A' }, context);
+      await aReady;
+      const b = parseTextPayload(await handleAddDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md', content: 'B' },
+        // The holder is this process, so B waits ~5 s for it before degrading.
+        context,
+      ));
+      expect(b.indexed).toBe(false);
+      failA(new Error('embed boom'));
+      const aResult = await a;
+      expect(aResult.isError).toBe(true);
+      await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('B');
+    }, 30_000);
+
+    it('a locked add that fails never resurrects a file deleted lock-free meanwhile', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-guard-del-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'doc.md');
+      await fsp.writeFile(target, 'original');
+      const { manager, updateIndex } = createManager(tempDir);
+      let failA!: (e: Error) => void;
+      let aInIndex!: () => void;
+      const aReady = new Promise<void>((resolve) => { aInIndex = resolve; });
+      updateIndex.mockImplementationOnce(() => new Promise<void>((_, reject) => { failA = reject; aInIndex(); }));
+      const { context } = createContext(tempDir, manager);
+      const a = handleAddDocument({ knowledge_base_name: 'alpha', path: 'doc.md', content: 'A' }, context);
+      await aReady;
+      const del = parseTextPayload(await handleDeleteDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md' },
+        context,
+      ));
+      expect(del).toMatchObject({ deleted: true, indexed: false });
+      failA(new Error('embed boom'));
+      expect((await a).isError).toBe(true);
+      expect(await exists(target)).toBe(false);
+    }, 30_000);
+
+    it('parallel adds in one process queue behind each other and all report indexed: true', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-parallel-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockImplementation(() => new Promise<void>((resolve) => setTimeout(resolve, 400)));
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const results = await Promise.all(Array.from({ length: 6 }, (_, i) => handleAddDocument(
+        { knowledge_base_name: 'alpha', path: `p${i}.md`, content: `doc ${i}` },
+        context,
+      )));
+      expect(results.map((r) => parseTextPayload(r).indexed)).toEqual(Array(6).fill(true));
+      expect(schedule).not.toHaveBeenCalled();
+      expect(updateIndex).toHaveBeenCalledTimes(6);
+    }, 60_000);
+
+    it('lock-free add writes through an in-KB symlink like the locked path', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-symlink-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const real = path.join(tempDir, 'alpha', 'real.md');
+      const link = path.join(tempDir, 'alpha', 'link.md');
+      await fsp.writeFile(real, 'old');
+      await fsp.symlink(real, link);
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      try {
+        expect(parseTextPayload(await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'link.md', content: 'new' },
+          context,
+        )).indexed).toBe(false);
+      } finally {
+        await release();
+      }
+      expect((await fsp.lstat(link)).isSymbolicLink()).toBe(true);
+      await expect(fsp.readFile(real, 'utf-8')).resolves.toBe('new');
+    });
   });
 });

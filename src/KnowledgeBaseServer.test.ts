@@ -1330,6 +1330,31 @@ describe('KnowledgeBaseServer handlers', () => {
     await expect(fsp.readFile(path.join(tempDir, 'alpha', 'late.md'), 'utf-8')).resolves.toBe('late');
   }, 30_000);
 
+  it('RFC 022: a failed background refresh is re-armed once, and shutdown abandons new background work', async () => {
+    const tempDir = await setRetrieveEnv();
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const server = await freshServer();
+    const manager = await server['managers'].getOrCreate('huggingface__BAAI-bge-small-en-v1.5');
+    updateIndexMock.mockReset();
+    updateIndexMock.mockRejectedValueOnce(new Error('transient')).mockResolvedValue(undefined);
+    await server['refreshModelWhenLockFree'](manager);
+    expect(updateIndexMock).toHaveBeenCalledTimes(2);
+
+    // A second consecutive failure surfaces (and is logged by the coordinator) instead of looping.
+    updateIndexMock.mockReset();
+    updateIndexMock.mockRejectedValue(new Error('persistent'));
+    await expect(server['refreshModelWhenLockFree'](manager)).rejects.toThrow('persistent');
+    expect(updateIndexMock).toHaveBeenCalledTimes(2);
+
+    // After shutdown began, nothing new is scheduled or started.
+    updateIndexMock.mockReset();
+    server['mutationRefreshStopped'] = true;
+    expect(server['scheduleMutationRefresh'](manager)).toBe('queued');
+    await server['mutationRefresh'].idle();
+    await expect(server['refreshModelWhenLockFree'](manager)).rejects.toThrow('shutting down');
+    expect(updateIndexMock).not.toHaveBeenCalled();
+  }, 30_000);
+
   it('RFC 022: a lock-waiting mutation refresh does not make async-mode reads park on it', async () => {
     await setRetrieveEnv(); // no committed `index` pointer
     process.env.KB_RETRIEVE_REFRESH_MODE = 'async';

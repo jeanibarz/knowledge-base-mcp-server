@@ -75,6 +75,7 @@ import {
   INGEST_EXCLUDE_PATHS,
   INGEST_EXTRA_EXTENSIONS,
   KB_INGEST_ENABLED,
+  resolveRefreshQuiesceMs,
 } from './config/ingest.js';
 import {
   KB_FS_WATCH,
@@ -302,6 +303,8 @@ function withGateVerdict<T extends CallToolResult>(
 // RFC 022 — backoff for the background refresh that waits out a lock holder.
 const MUTATION_REFRESH_RETRY_MIN_MS = 1_000;
 const MUTATION_REFRESH_RETRY_MAX_MS = 30_000;
+// RFC 022 — one re-run after a failed run or a run that deferred the new file.
+const MUTATION_REFRESH_REARM_MS = 5_000;
 
 function withDegradationMetadata<T extends CallToolResult>(
   result: T,
@@ -410,7 +413,7 @@ export class KnowledgeBaseServer {
   private readonly mutationRefresh = new BackgroundRefreshCoordinator();
   // RFC 022 — set on shutdown so a background mutation refresh stops waiting for the lock.
   private mutationRefreshStopped = false;
-  private mutationRefreshWake?: () => void;
+  private readonly mutationRefreshWake = new Map<string, () => void>();
   private readonly committedSnapshots = new Map<string, { token: string; load: Promise<FaissIndexManager | null> }>();
   // RFC 007 §6.6 / issue #212 — opt-in recursive `fs.watch` per KB.
   // Complements `triggerWatcher` (root-level dotfile poller); this one
@@ -1419,41 +1422,74 @@ export class KnowledgeBaseServer {
   private scheduleMutationRefresh(manager: FaissIndexManager): 'refreshing' | 'queued' {
     const key = manager.modelDir;
     const wasRunning = this.mutationRefresh.isRefreshing(key);
-    this.mutationRefresh.trigger(
-      key,
-      () => this.refreshModelWhenLockFree(manager),
-      { followUp: true },
-    );
+    // Shutting down: do not start new background work. The file is already on
+    // disk, so the next refresh from any process embeds it.
+    if (!this.mutationRefreshStopped) {
+      this.mutationRefresh.trigger(
+        key,
+        () => this.refreshModelWhenLockFree(manager),
+        { followUp: true },
+      );
+    }
     return wasRunning ? 'refreshing' : 'queued';
   }
 
-  private async refreshModelWhenLockFree(manager: FaissIndexManager): Promise<void> {
-    let delayMs = MUTATION_REFRESH_RETRY_MIN_MS;
-    for (;;) {
-      try {
-        await withWriteLock(manager.modelDir, () => manager.updateIndex(undefined));
+  /** Sleeps `ms` (unref'd); shutdown wakes every sleeper early. Resolves false if shutdown began. */
+  private async sleepUnlessStopped(key: string, ms: number): Promise<boolean> {
+    await new Promise<void>((resolve) => {
+      if (this.mutationRefreshStopped) {
+        resolve();
         return;
-      } catch (err) {
-        if (!(err instanceof WriteLockContentionError) || this.mutationRefreshStopped) throw err;
       }
-      await new Promise<void>((resolve) => {
-        if (this.mutationRefreshStopped) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(resolve, delayMs);
-        timer.unref();
-        // Shutdown wakes the sleeper so draining does not wait out the backoff.
-        this.mutationRefreshWake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      this.mutationRefreshWake.set(key, () => {
+        clearTimeout(timer);
+        resolve();
       });
-      this.mutationRefreshWake = undefined;
+    });
+    this.mutationRefreshWake.delete(key);
+    return !this.mutationRefreshStopped;
+  }
+
+  /** True when the last refresh left a file for "a later refresh" (quiesce or changed-during-scan). */
+  private lastRefreshDeferredFiles(manager: FaissIndexManager): boolean {
+    const summary = typeof manager.getLastIndexUpdateSummary === 'function'
+      ? manager.getLastIndexUpdateSummary()
+      : undefined;
+    return (summary?.warnings ?? []).some((w) =>
+      w.code === 'KB_REFRESH_NOT_QUIESCENT' || w.code === 'KB_REFRESH_FILE_CHANGED_DURING_SCAN');
+  }
+
+  private async refreshModelWhenLockFree(manager: FaissIndexManager): Promise<void> {
+    const key = manager.modelDir;
+    let delayMs = MUTATION_REFRESH_RETRY_MIN_MS;
+    let rearmed = false;
+    for (;;) {
       if (this.mutationRefreshStopped) {
         throw new Error('background mutation refresh abandoned: server is shutting down');
       }
-      delayMs = Math.min(delayMs * 2, MUTATION_REFRESH_RETRY_MAX_MS);
+      try {
+        await withWriteLock(key, () => manager.updateIndex(undefined));
+        if (rearmed || !this.lastRefreshDeferredFiles(manager)) return;
+        // A file was skipped as not yet quiescent / changed mid-scan and nothing
+        // else will retry it: re-arm once after the quiesce window.
+        rearmed = true;
+        delayMs = Math.max(MUTATION_REFRESH_REARM_MS, resolveRefreshQuiesceMs() + 500);
+      } catch (err) {
+        if (err instanceof WriteLockContentionError) {
+          delayMs = Math.min(delayMs * 2, MUTATION_REFRESH_RETRY_MAX_MS);
+        } else if (!rearmed) {
+          // A failed run is retried once with backoff before giving up.
+          rearmed = true;
+          delayMs = MUTATION_REFRESH_REARM_MS;
+        } else {
+          throw err;
+        }
+      }
+      if (!(await this.sleepUnlessStopped(key, delayMs))) {
+        throw new Error('background mutation refresh abandoned: server is shutting down');
+      }
     }
   }
 
@@ -2867,7 +2903,7 @@ export class KnowledgeBaseServer {
 
   private async shutdown(): Promise<void> {
     this.mutationRefreshStopped = true;
-    this.mutationRefreshWake?.();
+    for (const wake of this.mutationRefreshWake.values()) wake();
     if (this.triggerWatcher) {
       try {
         await this.triggerWatcher.stop();

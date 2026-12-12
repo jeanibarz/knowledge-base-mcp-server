@@ -82,7 +82,7 @@ stressDescribe('parallel MCP mutation stress suite', () => {
 
   // RFC 022: an add that cannot get the per-model write lock within the short
   // try-lock budget is accepted without indexing instead of waiting or failing,
-  // so exactly one of the concurrent adds holds the lock for its updateIndex.
+  // so exactly one of the concurrent adds holds the lock for its updateIndex (the rest wait the ~5 s self-held budget first because the holder is this process).
   it('serializes concurrent add_document mutations through the per-model write lock', async () => {
     const probe = createMutationProbe();
     const manager = {
@@ -143,7 +143,7 @@ stressDescribe('parallel MCP mutation stress suite', () => {
     const settledEarly: boolean[] = [];
     await Promise.race([
       Promise.all(pending.map((p) => p.then(() => settledEarly.push(true)))),
-      new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 15_000)),
     ]);
     expect(settledEarly).toHaveLength(mutationCount - 1);
     probe.releaseOne();
@@ -165,5 +165,5 @@ stressDescribe('parallel MCP mutation stress suite', () => {
       await expect(fsp.readFile(documentPath, 'utf-8')).resolves.toBe(`# Parallel ${index}\n\nmutation ${index}\n`);
       expect(payloads[index].path).toBe(`parallel/doc-${index}.md`);
     }
-  }, 20_000);
+  }, 40_000);
 });

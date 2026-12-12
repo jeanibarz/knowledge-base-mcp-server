@@ -1,4 +1,5 @@
 import type { CallToolResult, TextContent } from '@modelcontextprotocol/sdk/types.js';
+import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { ActiveModelResolutionError } from './model-resolution.js';
@@ -89,13 +90,14 @@ const DELETE_PENDING_HINT =
 async function tryWithWriteLock<T>(
   resource: string,
   fn: () => Promise<T>,
+  retries: typeof MUTATION_TRY_LOCK_RETRIES = MUTATION_TRY_LOCK_RETRIES,
 ): Promise<{ acquired: true; value: T } | { acquired: false; error: WriteLockContentionError }> {
   let entered = false;
   try {
     const value = await withWriteLock(resource, async () => {
       entered = true;
       return fn();
-    }, { retries: MUTATION_TRY_LOCK_RETRIES });
+    }, { retries });
     return { acquired: true, value };
   } catch (error: unknown) {
     if (!entered && error instanceof WriteLockContentionError) {
@@ -107,6 +109,37 @@ async function tryWithWriteLock<T>(
 
 async function holderOf(error: WriteLockContentionError): Promise<WriteLockHolderInfo | undefined> {
   return (await attachWriteLockHolder(error)).holder;
+}
+
+/**
+ * Budget used when the lock is held by THIS process (for example other
+ * in-flight mutations, each holding it for an embed of a few hundred ms):
+ * about 5 s, enough for a handful of parallel writes to queue instead of
+ * degrading to accepted-pending.
+ */
+const SELF_HELD_LOCK_RETRIES = { retries: 20, factor: 1, minTimeout: 250, maxTimeout: 250 };
+
+/**
+ * Runs `fn` under the model write lock for an RFC 022 mutation. First a short
+ * try-lock. If that is contended and the holder is this very process with no
+ * live reindex run, wait longer for it (ordinary self-contention between
+ * parallel writes). A foreign holder or a live reindex, or a self-held lock
+ * that outlasts that wait, yields `{ acquired: false }` so the caller takes the
+ * accepted-pending path.
+ */
+async function runUnderMutationLock<T>(
+  resource: string,
+  fn: () => Promise<T>,
+): Promise<{ acquired: true; value: T } | { acquired: false; holder?: WriteLockHolderInfo }> {
+  const first = await tryWithWriteLock(resource, fn);
+  if (first.acquired) return first;
+  let holder = await holderOf(first.error);
+  if (holder?.owner?.pid === process.pid && holder.reindex === undefined) {
+    const second = await tryWithWriteLock(resource, fn, SELF_HELD_LOCK_RETRIES);
+    if (second.acquired) return second;
+    holder = (await holderOf(second.error)) ?? holder;
+  }
+  return { acquired: false, holder };
 }
 
 export interface AddDocumentArgs {
@@ -265,6 +298,17 @@ async function rollbackAddDocumentWrite(options: {
   }
 }
 
+function leftModifiedFileRollback(): RollbackStatus {
+  logger.warn(
+    'add_document rollback skipped: the file was changed by a later accepted write; leaving it as is',
+  );
+  return {
+    attempted: true,
+    succeeded: true,
+    message: 'left the document untouched: it was changed by a later accepted write',
+  };
+}
+
 async function restoreIndexAfterAddDocumentRollback(
   manager: FaissIndexManager,
   rollback: RollbackStatus,
@@ -377,17 +421,23 @@ export async function handleAddDocument(
         const snapshot = await snapshotDocumentForRollback(documentPath);
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
         await fsp.writeFile(documentPath, args.content, 'utf-8');
+        const writtenHash = crypto.createHash('sha256').update(args.content, 'utf-8').digest('hex');
         try {
           await manager.updateIndex(args.knowledge_base_name);
         } catch (error: unknown) {
           indexingFailed = true;
           const originalError = toError(error);
-          const fileRollback = await rollbackAddDocumentWrite({
-            documentPath,
-            kbDir,
-            snapshot,
-            existingDirs,
-          });
+          // A lock-free add or delete (RFC 022) may have replaced or removed this
+          // file while we embedded. Undo only our own write: never overwrite or
+          // resurrect a change that was accepted after it.
+          const fileRollback = (await sha256OfFileOrNull(documentPath)) === writtenHash
+            ? await rollbackAddDocumentWrite({
+              documentPath,
+              kbDir,
+              snapshot,
+              existingDirs,
+            })
+            : leftModifiedFileRollback();
           const rollback = await restoreIndexAfterAddDocumentRollback(manager, fileRollback);
           throw new AddDocumentRollbackError(originalError, rollback);
         }
@@ -401,25 +451,30 @@ export async function handleAddDocument(
       // this file re-embeds it. No rollback: the accepted write is never undone.
       const writeWithoutLock = async (): Promise<void> => {
         await prepareWrite();
+        // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
+        // replacing the link: resolveKbPath already proved its target is inside
+        // the KB (and refuses dangling links).
+        let target = documentPath;
         let mode: number | undefined;
         try {
-          mode = (await fsp.stat(documentPath)).mode;
+          target = await fsp.realpath(documentPath);
+          mode = (await fsp.stat(target)).mode;
         } catch (statErr: unknown) {
           if (!isMissingPathError(statErr)) throw statErr;
         }
         await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-        await writeFileAtomicDurable(documentPath, args.content, { encoding: 'utf-8', mode });
+        await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
         writePerformed = true;
       };
 
       let pending: { state: 'refreshing' | 'queued'; holder?: WriteLockHolderInfo } | undefined;
-      const attempt = await tryWithWriteLock(manager.modelDir, writeAndIndexUnderLock);
+      const attempt = await runUnderMutationLock(manager.modelDir, writeAndIndexUnderLock);
       if (!attempt.acquired) {
         await writeWithoutLock();
         deferredRefresh = true;
         pending = {
           state: context.scheduleBackgroundRefresh(manager),
-          holder: await holderOf(attempt.error),
+          holder: attempt.holder,
         };
       }
 
@@ -560,10 +615,10 @@ export async function handleDeleteDocument(
       if (args.wait === true) {
         await withWriteLock(manager.modelDir, deleteFiles);
       } else {
-        const attempt = await tryWithWriteLock(manager.modelDir, deleteFiles);
+        const attempt = await runUnderMutationLock(manager.modelDir, deleteFiles);
         if (!attempt.acquired) {
           await deleteFiles();
-          pendingHolder = { holder: await holderOf(attempt.error) };
+          pendingHolder = { holder: attempt.holder };
         }
       }
 
