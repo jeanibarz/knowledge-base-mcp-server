@@ -21,6 +21,8 @@ export interface ChatCompletionResult {
   model: string | null;
   raw: unknown;
   usage?: ChatCompletionUsage;
+  /** `choices[0].finish_reason` when the provider reports it (non-streaming calls only). */
+  finishReason?: string;
 }
 
 export interface LlmRetryOptions {

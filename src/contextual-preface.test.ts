@@ -620,6 +620,34 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
     expect(sentMaxTokens()).toBe(500);
   });
 
+  it('rejects a completion truncated by max_tokens (finish_reason=length) as a failed preface', async () => {
+    FETCH_MOCK.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'mock-llm',
+            choices: [{ message: { content: 'A short but cut off pref' }, finish_reason: 'length' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
+    const source = path.join(tempDir, 'note.md');
+
+    const result = await resolveContextualPrefaces({
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'h',
+      documentBody: 'b',
+      chunks: ['c'],
+    });
+
+    expect(result).toEqual([null]);
+    const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
+    expect(parsed.chunks[0]).toMatchObject({ preface: null });
+    expect(FETCH_MOCK.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('produces different sidecar entries for two chunks with identical text — preface metadata is per-chunk', async () => {
     // Round-trip evidence for RFC 017 §3: "two chunks with identical text
     // but different prefaces no longer collide into one vector." We can't

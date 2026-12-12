@@ -270,7 +270,7 @@ Operator defaults and validation commands are summarized in
 | env var | default | effect |
 |---|---|---|
 | `KB_CONTEXTUAL_RETRIEVAL` | `off` | master switch; when `off`, the new code paths are no-ops. |
-| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | completion budget for the LLM call (reasoning-model thinking tokens consume it). It does not set the accepted-preface length: responses over a fixed 600 characters are rejected as malformed regardless of this value. |
+| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | completion budget for the LLM call (reasoning-model thinking tokens consume it). It does not set the accepted-preface length: responses over a fixed 600 characters are rejected and recorded as a failed preface (see #1394 for the error-code classification) regardless of this value. |
 | `KB_LLM_ENDPOINT` | (RFC 015 default) | reused unchanged. |
 
 Hard-coded constants (not env vars):

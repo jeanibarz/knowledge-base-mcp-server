@@ -920,6 +920,13 @@ async function callPrefaceLlm(args: {
       random: () => 1,
     },
     validateResponse: (response) => {
+      // A completion cut off by max_tokens (e.g. a reasoning model spending the
+      // budget on thinking) can be a non-empty, short, mid-sentence preface.
+      if (response.finishReason === 'length') {
+        throw new LlmClientError('preface response failed sanity checks (truncated by max_tokens)', {
+          transient: true,
+        });
+      }
       if (cleanPrefaceText(response.content) === null) {
         throw new LlmClientError(
           'preface response failed sanity checks (empty / refusal / oversize)',
@@ -970,7 +977,8 @@ export const CONTEXTUAL_PREFACE_MAX_CHARS = 600;
 
 // Sanity-check a preface. Returns the trimmed text, or `null` if it
 // should be treated as a failure (the caller turns that into a transient
-// `llm_malformed` error, so it is retried and then recorded in the sidecar).
+// error, so it is retried and then recorded as a failed preface in the
+// sidecar; see #1394 for the error-code classification).
 function cleanPrefaceText(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
