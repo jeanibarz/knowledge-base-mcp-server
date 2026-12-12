@@ -6,7 +6,7 @@ import {
   maybeRedact,
   redactSecrets,
 } from './redaction.js';
-import { redactSecretsMain } from './redaction-main-frozen.test-helper.js';
+import { redactSecretsMain } from './test-support/redaction-main-frozen.js';
 import { detectSecretsInText, type SecretFindingCategory } from './secret-scanner.js';
 import {
   REDACTION_NEGATIVE_CORPUS,
@@ -603,6 +603,14 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     ['api_key: secret:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMx\n-----END RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMx'], // pragma: allowlist secret gitleaks:allow
     ['api_key=\nsecret=\nBearer abcdef123456789xyz', 'abcdef123456789xyz'], // pragma: allowlist secret gitleaks:allow
     ['token=mytoken:SECRET123abc', 'SECRET123abc'], // pragma: allowlist secret gitleaks:allow
+    ['password: token: s3cr3tPassw0rd', 's3cr3tPassw0rd'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: key=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: (Bearer abcdefghijkl123456)', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['password: secret: header=Bearer abcdefghijkl123456', 'abcdefghijkl123456'], // pragma: allowlist secret gitleaks:allow
+    ['GITHUB_TOKEN=prefix api_key: secret: abc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
+    ['PWD=hunter secret: pwd: abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
+    ['TOKEN=x token: pwd: abc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
+    ['DB_PASSWORD=x token: password:\nx = secret=\n  "hunter two"', 'hunter two'], // pragma: allowlist secret gitleaks:allow
     ['PWD=pwd=abc123xyz', 'abc123xyz'], // pragma: allowlist secret gitleaks:allow
   ])('does not leak any part of the value in %s', (input, secret) => {
     expect(redactSecrets(input).text).not.toContain(secret);
@@ -640,6 +648,8 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       () => `Authorization: Bearer ${word(14 + below(10))}`,
       () => `Authorization: Basic ${word(16 + below(10))}`,
       () => pem(),
+      () => `${pick(['key=', 'header=', '(', 'x:'])}${pem()}`,
+      () => `${pick(['(', 'header=', 'x:'])}Bearer ${word(14 + below(10))}${pick(['', ')'])}`,
       () => `eyJ${word(12)}.${word(14)}.${word(14)}`,
       () => `https://user:${word(10)}@host.example/p`,
       () => `ghp_${word(30)}`,
@@ -652,7 +662,7 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       let chain = '';
       const chainLength = below(5);
       for (let k = 0; k < chainLength; k++) chain += `${pick(keys)}${pick(seps)}`;
-      const input = `${pick(['', 'x ', '{ ', 'a\n', '  '])}${chain}${pick(values)()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
+      const input = `${pick(['', 'x ', '{ ', 'a\n', '  ', 'GITHUB_TOKEN=pre ', 'PWD=hunter ', 'DB_PASSWORD=x ', 'TOKEN=x ', 'API_KEY=a\nb: '])}${chain}${pick(values)()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
       const mainOut = redactSecretsMain(input).text;
       const out = redactSecrets(input).text;
       for (const run of new Set(input.match(/[A-Za-z0-9+/_.-]{6,}/g) ?? [])) {
