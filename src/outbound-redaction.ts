@@ -11,6 +11,8 @@
 // resolved remote (OpenRouter) or because the endpoint URL itself is a
 // non-loopback http(s) address.
 
+import { isIPv4 } from 'node:net';
+
 import { resolveLlmProvider } from './config/llm-provider.js';
 import { redactSecrets } from './redaction.js';
 
@@ -39,7 +41,9 @@ export function isRemoteLlmEndpoint(endpoint: string | null | undefined): boolea
 
 function isLoopbackHostname(hostname: string): boolean {
   if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
-  if (hostname === '0.0.0.0' || hostname.startsWith('127.')) return true;
+  if (hostname === '0.0.0.0') return true;
+  // 127.0.0.0/8 only as a literal IPv4: `127.example.com` is a public DNS name.
+  if (isIPv4(hostname) && hostname.startsWith('127.')) return true;
   // WHATWG URL keeps the IPv6 brackets in `hostname`.
   const bare = hostname.startsWith('[') && hostname.endsWith(']')
     ? hostname.slice(1, -1)
@@ -67,6 +71,24 @@ export function resolveLlmOutboundRedactionEnabled(
     if (REDACT_FALSY_VALUES.has(raw)) return false;
   }
   return resolveLlmProvider(env).remote || isRemoteLlmEndpoint(endpoint);
+}
+
+/**
+ * Env-only view of {@link resolveLlmOutboundRedactionEnabled} for display
+ * surfaces (config listings) that have no per-call endpoint: redaction
+ * defaults on when the provider is remote or any env-configured LLM endpoint
+ * (`KB_LLM_ENDPOINT`, `KB_GATE_LLM_ENDPOINT`, `KB_DECOMPOSE_LLM_ENDPOINT`) is
+ * non-loopback.
+ */
+export function resolveLlmOutboundRedactionDefaultFromEnv(
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): boolean {
+  return (
+    resolveLlmProvider(env as NodeJS.ProcessEnv).remote ||
+    [env.KB_LLM_ENDPOINT, env.KB_GATE_LLM_ENDPOINT, env.KB_DECOMPOSE_LLM_ENDPOINT].some(
+      isRemoteLlmEndpoint,
+    )
+  );
 }
 
 /**
