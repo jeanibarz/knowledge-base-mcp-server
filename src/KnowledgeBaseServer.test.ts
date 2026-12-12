@@ -89,7 +89,7 @@ jest.mock('./FaissIndexManager.js', () => ({
   FaissIndexManager: FaissIndexManagerMock,
 }));
 
-// Each KnowledgeBaseServer constructor registers a SIGINT listener; the
+// Each KnowledgeBaseServer.run() registers SIGINT/SIGTERM listeners; the
 // default cap of 10 would warn once we cross it across the suite.
 process.setMaxListeners(100);
 
@@ -172,7 +172,7 @@ describe('KnowledgeBaseServer handlers', () => {
         process.env[key] = value;
       }
     }
-    // SIGINT listener is added in the constructor; keep the test process tidy.
+    // run() adds SIGINT/SIGTERM listeners; keep the test process tidy.
     process.removeAllListeners('SIGINT');
     jest.restoreAllMocks();
   });
@@ -4358,6 +4358,60 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(updateIndexMock).toHaveBeenCalledTimes(1);
     resolveUpdate();
     await server['activeWarmupPromise'];
+  });
+
+  describe('process signal handlers (#1356)', () => {
+    // Dependencies such as signal-exit (via proper-lockfile) own their own
+    // SIGINT/SIGTERM listeners once imported, so assert on the delta over a
+    // baseline taken after the server module is loaded.
+    const counts = () => ({
+      sigint: process.listenerCount('SIGINT'),
+      sigterm: process.listenerCount('SIGTERM'),
+    });
+
+    it('constructing a server installs no SIGINT/SIGTERM handlers', async () => {
+      await setRetrieveEnv();
+      const first = await freshServer();
+      const baseline = counts();
+      new first.constructor();
+      expect(counts()).toEqual(baseline);
+    });
+
+    it('run() installs SIGINT and SIGTERM handlers once, and shutdown removes them', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      const baseline = counts();
+
+      await server.run();
+      await server.run();
+      expect(counts()).toEqual({ sigint: baseline.sigint + 1, sigterm: baseline.sigterm + 1 });
+
+      await server['shutdown']();
+      expect(counts()).toEqual(baseline);
+    });
+
+    it('SIGTERM drains the server and exits 0 on stdio, and a repeated signal drains only once', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      const shutdown = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = shutdown;
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const baseline = counts();
+
+      await server.run();
+      const [sigtermHandler] = process.listeners('SIGTERM').slice(baseline.sigterm);
+      const [sigintHandler] = process.listeners('SIGINT').slice(baseline.sigint);
+      sigtermHandler('SIGTERM');
+      sigintHandler('SIGINT');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(shutdown).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(0);
+      process.off('SIGTERM', sigtermHandler);
+      process.off('SIGINT', sigintHandler);
+    });
   });
 
   it('startup warm-up rebuilds the active model when initialize finds no loaded index (#87)', async () => {

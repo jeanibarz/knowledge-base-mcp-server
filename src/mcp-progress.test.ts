@@ -47,7 +47,7 @@ jest.mock('./FaissIndexManager.js', () => ({
   FaissIndexManager: FaissIndexManagerMock,
 }));
 
-// The constructor registers a SIGINT listener per server instance.
+// Each server instance's run() registers signal listeners.
 process.setMaxListeners(100);
 
 interface ProgressFrame {

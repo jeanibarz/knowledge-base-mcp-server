@@ -119,7 +119,10 @@ export class KnowledgeBaseServer {
   // observes per-file edits *inside* each KB tree.
   private fsWatcher?: RecursiveKbWatcher;
   private resourceListFingerprint: string | null = null;
-  private shutdownInstalled = false;
+  // Installed by run() (never by the constructor, so building a server in a test
+  // leaves the process's signal listeners alone) and removed again by shutdown().
+  private signalHandlers?: Array<{ signal: NodeJS.Signals; handler: () => void }>;
+  private signalShutdownStarted = false;
   // Issue #54 — uptime baseline for kb_stats.server.uptime_ms.
   private readonly startedAt: number = Date.now();
 
@@ -127,11 +130,6 @@ export class KnowledgeBaseServer {
     logger.info('Initializing KnowledgeBaseServer');
 
     this.mcp = this.buildMcpServer();
-
-    process.on('SIGINT', async () => {
-      await this.shutdown();
-      process.exit(0);
-    });
   }
 
   // RFC 022 — set on shutdown so a background mutation refresh stops waiting for the lock.
@@ -443,6 +441,7 @@ export class KnowledgeBaseServer {
       return;
     }
 
+    this.installSignalHandlers();
     try {
       if (transportConfig.transport === 'stdio') {
         await this.runStdio();
@@ -483,7 +482,6 @@ export class KnowledgeBaseServer {
       readinessTimeoutMs: KB_READY_TIMEOUT_MS,
     });
     this.sseHost = host;
-    this.installHttpShutdown();
     // Start watcher only after the HTTP bind succeeds; a throw from
     // host.start() unwinds without leaving a dangling polling timer.
     await host.start();
@@ -503,7 +501,6 @@ export class KnowledgeBaseServer {
       readinessTimeoutMs: KB_READY_TIMEOUT_MS,
     });
     this.httpHost = host;
-    this.installHttpShutdown();
     await host.start();
     this.transportMode = 'http';
     await this.refreshResourceListFingerprint();
@@ -757,13 +754,29 @@ export class KnowledgeBaseServer {
     void this.triggerWatcher.start();
   }
 
-  private installHttpShutdown(): void {
-    if (this.shutdownInstalled) return;
-    this.shutdownInstalled = true;
-    process.on('SIGTERM', () => {
-      logger.info('Received SIGTERM, draining...');
-      void this.shutdown().then(() => process.exit(0));
+  /**
+   * SIGINT and SIGTERM both drain and exit 0, on every transport. Installed once
+   * per server (a second `run()` is a no-op) and guarded so a second signal
+   * during the drain does not start a second shutdown.
+   */
+  private installSignalHandlers(): void {
+    if (this.signalHandlers !== undefined) return;
+    const drainOn = (signal: NodeJS.Signals): { signal: NodeJS.Signals; handler: () => void } => ({
+      signal,
+      handler: () => {
+        if (this.signalShutdownStarted) return;
+        this.signalShutdownStarted = true;
+        if (signal === 'SIGTERM') logger.info('Received SIGTERM, draining...');
+        void this.shutdown().then(() => process.exit(0));
+      },
     });
+    this.signalHandlers = [drainOn('SIGINT'), drainOn('SIGTERM')];
+    for (const { signal, handler } of this.signalHandlers) process.on(signal, handler);
+  }
+
+  private removeSignalHandlers(): void {
+    for (const { signal, handler } of this.signalHandlers ?? []) process.off(signal, handler);
+    this.signalHandlers = undefined;
   }
 
   private async shutdown(): Promise<void> {
@@ -817,6 +830,7 @@ export class KnowledgeBaseServer {
     } catch (err) {
       logger.warn(`Error during OpenTelemetry shutdown: ${(err as Error).message}`);
     }
+    this.removeSignalHandlers();
     // Drain the LOG_FILE stream last — everything above may still log (issue
     // #979). Best effort: callers exit immediately after.
     try {
