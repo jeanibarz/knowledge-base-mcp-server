@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { FaissStore, type FaissLibArgs } from '@langchain/community/vectorstores/faiss';
 import type { EmbeddingsInterface } from '@langchain/core/embeddings';
 import type { Document } from '@langchain/core/documents';
@@ -34,6 +35,17 @@ type FaissIndexHandle = {
   getDimension: () => number;
   isTrained?: () => boolean;
   train?: (vectors: number[]) => void;
+  add: (vectors: number[]) => void;
+};
+
+// `addVectorsToStore` replicates the bookkeeping of langchain's
+// `FaissStore.addVectors` (label = ntotal before the add + row; `_mapping[label]`
+// = fresh uuid; `docstore.add({ [uuid]: doc })`) as of @langchain/community
+// 1.1.29. `src/faiss-store-adapter-parity.test.ts` runs both paths side by side
+// and fails if langchain changes that bookkeeping; update both together.
+type FaissStoreInternals = FaissStore & {
+  _mapping: Record<number, string>;
+  docstore: { add: (texts: Record<string, Document>) => void };
 };
 
 type FaissNodeModule = {
@@ -109,6 +121,62 @@ async function createIndexForVectors(
     index.train?.(trainingVectors ?? flattenVectors(vectors));
   }
   return index;
+}
+
+/**
+ * Inserts a whole batch into the native index with ONE `index.add` call, then
+ * records ids and documents exactly as `FaissStore.addVectors` does (same
+ * sequential label -> uuid mapping, same docstore entries).
+ *
+ * Why not `store.addVectors`: it calls `index.add(vector)` once per row. For
+ * an SQ8 index each native call fans out to every OpenMP thread, which costs
+ * ~20 ms per call for a single row (issue #1408), so a 20k-chunk build spent
+ * minutes in thread wake-ups instead of encoding. One call per batch pays that
+ * once per 64 rows.
+ */
+export async function addVectorsToStore(
+  store: FaissStore,
+  vectors: readonly number[][],
+  documents: readonly Document[],
+): Promise<void> {
+  let nativeIndex: { add?: unknown } | undefined;
+  try {
+    nativeIndex = (store as { index?: { add?: unknown } }).index;
+  } catch {
+    // langchain's `index` getter throws until the lazily created flat index exists.
+    nativeIndex = undefined;
+  }
+  if (typeof nativeIndex?.add !== 'function') {
+    // No native index yet (the very first flat batch: langchain creates its
+    // IndexFlatL2 lazily) or a lightweight unit-test stand-in. Flat adds are
+    // cheap per row, so langchain's own path is fine here.
+    await store.addVectors(vectors as number[][], [...documents]);
+    return;
+  }
+  if (vectors.length === 0) return;
+  if (vectors.length !== documents.length) {
+    throw new Error('Vectors and documents must have the same length');
+  }
+  const index = getIndexHandle(store);
+  const dimension = index.getDimension();
+  const flat = new Array<number>(vectors.length * dimension);
+  for (let row = 0; row < vectors.length; row += 1) {
+    const vector = vectors[row];
+    if (vector.length !== dimension) {
+      throw new Error(`Vectors must have the same length as the number of dimensions (${dimension})`);
+    }
+    for (let col = 0; col < dimension; col += 1) {
+      flat[row * dimension + col] = vector[col];
+    }
+  }
+  const firstLabel = index.ntotal();
+  const ids = documents.map(() => randomUUID());
+  index.add(flat);
+  const internals = store as FaissStoreInternals;
+  for (let row = 0; row < ids.length; row += 1) {
+    internals._mapping[firstLabel + row] = ids[row];
+    internals.docstore.add({ [ids[row]]: documents[row] });
+  }
 }
 
 /**
@@ -201,7 +269,7 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
     const indexType = options.indexType ?? resolveFaissIndexType();
     const index = await createIndexForVectors(embedded.vectors, indexType, options.trainingVectors);
     const store = new FaissStore(embeddings, { ...(index ? { index } : {}) } as FaissLibArgs);
-    await store.addVectors(embedded.vectors, [...embedded.documents]);
+    await addVectorsToStore(store, embedded.vectors, embedded.documents);
     // Post-batch invariant: the FaissStore.addVectors call must produce a
     // 1:1 docstore-to-vector ratio. RFC 017 §3 mandates this check to catch
     // a partial-failure where `index.add()` succeeded but `docstore.add()`
@@ -239,7 +307,7 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
 
   async addEmbeddedDocuments(embedded: EmbeddedDocumentsBatch): Promise<void> {
     assertEmbeddingsSlot(this.store);
-    await this.store.addVectors(embedded.vectors, [...embedded.documents]);
+    await addVectorsToStore(this.store, embedded.vectors, embedded.documents);
     assertIndexDocstoreParity(this.store, 'FaissStoreAdapter.addEmbeddedDocuments');
   }
 
