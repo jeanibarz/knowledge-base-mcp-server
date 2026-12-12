@@ -47,6 +47,10 @@ jobs:
       # packed tarball, or a stdio-handshake break fails the release before
       # `npm publish`.
       - run: KB_RUN_E2E=1 npm test
+      # Publishing authenticates with npm Trusted Publishing (GitHub OIDC,
+      # via `id-token: write` above); no npm token secret is used (#1177).
+      # NODE_AUTH_TOKEN is set empty on purpose: setup-node otherwise exports
+      # a placeholder token that npm would try instead of OIDC.
       - run: npm publish --provenance --access public
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ''
