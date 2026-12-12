@@ -1,6 +1,7 @@
 // FaissIndexManager.ts — RFC 013 M1+M2 (multi-model layout).
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import type { EmbeddingsInterface } from '@langchain/core/embeddings';
 import { Document } from "@langchain/core/documents";
 import { emitCanonicalLog, type CanonicalProcess } from './canonical-log.js';
 import { createEmbeddingsClient, embeddingTaskPrefixesFor, type EmbeddingsClient } from './embedding-provider.js';
@@ -149,7 +150,11 @@ import {
 } from './faiss-sidecar-recovery.js';
 import { resolveFaissStoreForPersistence } from './faiss-persistence.js';
 import { purgeDeletedSourceVectorsFromAdapter } from './faiss-deleted-source-purge.js';
-import { IndexingEmbeddingDeduper } from './faiss-indexing-embeddings.js';
+import {
+  IndexingEmbeddingDeduper,
+  SQ8_TRAINING_SAMPLE_SIZE,
+  selectTrainingSample,
+} from './faiss-indexing-embeddings.js';
 import {
   progressiveFetchSizes,
   retrievalViewFetchMultiplier,
@@ -902,6 +907,21 @@ export class FaissIndexManager {
     return resolveFaissStoreForPersistence(this.faissIndex);
   }
 
+  private async embedSq8TrainingVectors(
+    allDocuments: readonly Document[],
+    firstBatch: EmbeddedDocumentsBatch,
+    embeddings: EmbeddingsInterface,
+  ): Promise<number[][]> {
+    const sample = selectTrainingSample(allDocuments, SQ8_TRAINING_SAMPLE_SIZE);
+    const vectors = [...firstBatch.vectors];
+    for (let offset = 0; offset < sample.length; offset += this.indexingBatchSize) {
+      const chunk = sample.slice(offset, offset + this.indexingBatchSize);
+      const embedded = await FaissStoreAdapter.embedDocumentsForIndexing(chunk, embeddings);
+      vectors.push(...embedded.vectors);
+    }
+    return vectors;
+  }
+
   private async addDocumentsToIndex(
     documentsToAdd: Document[],
     opts: {
@@ -972,6 +992,12 @@ export class FaissIndexManager {
       opts?.onMutating?.();
       if (this.faissIndex === null) {
         logger.info(`Creating new ${this.indexBackend.toUpperCase()} index from ${embedded.documents.length} text(s)...`);
+        // SQ8 trains once, at creation. When more batches follow, train on a
+        // strided sample of the whole corpus instead of only this first batch;
+        // the sample goes through the deduper so later batches hit its cache.
+        const trainingVectors = this.indexBackend === 'faiss' && this.indexType === 'sq8' && batches.length > 1
+          ? await this.embedSq8TrainingVectors(documentsToAdd, embedded, indexingEmbeddings)
+          : undefined;
         this.faissIndex = this.indexBackend === 'hnsw'
           ? await HnswIndexAdapter.fromEmbeddedDocuments(
               embedded,
@@ -980,7 +1006,7 @@ export class FaissIndexManager {
           : await FaissStoreAdapter.fromEmbeddedDocuments(
               embedded,
               this.embeddings,
-              { indexType: this.indexType === 'sq8' ? 'sq8' : 'flat' },
+              { indexType: this.indexType === 'sq8' ? 'sq8' : 'flat', trainingVectors },
             );
       } else {
         await this.faissIndex.addEmbeddedDocuments(embedded);

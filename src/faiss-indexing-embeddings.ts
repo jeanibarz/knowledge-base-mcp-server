@@ -48,3 +48,22 @@ export class IndexingEmbeddingDeduper implements EmbeddingsInterface {
     return this.delegate.embedQuery(text);
   }
 }
+
+/** Upper bound on documents used to train a new SQ8 quantizer. */
+export const SQ8_TRAINING_SAMPLE_SIZE = 10_000;
+
+/**
+ * Picks an evenly strided, deterministic sample of at most `maxSamples` items
+ * spanning the whole list. SQ8 learns per-dimension min/max from its training
+ * vectors, so a sample drawn from the entire corpus (rather than only the
+ * first insert batch, which is often one KB or one file type) keeps later
+ * batches from being clipped to the first batch's value range.
+ */
+export function selectTrainingSample<T>(items: readonly T[], maxSamples: number): T[] {
+  if (items.length <= maxSamples) return [...items];
+  const sample: T[] = [];
+  for (let i = 0; i < maxSamples; i += 1) {
+    sample.push(items[Math.floor((i * items.length) / maxSamples)]);
+  }
+  return sample;
+}
