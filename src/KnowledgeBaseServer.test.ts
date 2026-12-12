@@ -598,7 +598,12 @@ describe('KnowledgeBaseServer handlers', () => {
 
       let done = false;
       const pending = server['handleRetrieveKnowledge']({ query: 'q' }).then((r: unknown) => { done = true; return r; });
-      await new Promise((r) => setTimeout(r, 30));
+      // Wait until the handler is parked on the gated refresh (the real write
+      // lock can take 100ms+), then let pending microtasks/macrotasks flush so
+      // a premature resolution would have surfaced before we assert.
+      await waitFor(() => updateIndexMock.mock.calls.length > 0);
+      expect(updateIndexMock).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
@@ -631,7 +636,8 @@ describe('KnowledgeBaseServer handlers', () => {
       const expected = { refresh_mode: 'async', state: 'refreshing', served_from: 'committed_snapshot' };
       expect((first as any).structuredContent.index_status).toEqual(expected);
       expect((second as any).structuredContent.index_status).toEqual(expected);
-      await new Promise((r) => setTimeout(r, 30));
+      // The refresh runs behind the real file lock; wait for it, not a fixed sleep.
+      await waitFor(() => updateIndexMock.mock.calls.length === 1);
       expect(updateIndexMock).toHaveBeenCalledTimes(1);
       expect(updateIndexMock).toHaveBeenCalledWith(undefined);
 
@@ -696,7 +702,12 @@ describe('KnowledgeBaseServer handlers', () => {
 
       let done = false;
       const pending = server['handleRetrieveKnowledge']({ query: 'q' }).then((r: unknown) => { done = true; return r; });
-      await new Promise((r) => setTimeout(r, 30));
+      // Wait until the handler is parked on the gated refresh (the real write
+      // lock can take 100ms+), then let pending microtasks/macrotasks flush so
+      // a premature resolution would have surfaced before we assert.
+      await waitFor(() => updateIndexMock.mock.calls.length > 0);
+      expect(updateIndexMock).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
