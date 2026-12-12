@@ -80,6 +80,9 @@ stressDescribe('parallel MCP mutation stress suite', () => {
     await fsp.rm(workspace.tempDir, { recursive: true, force: true });
   });
 
+  // RFC 022: an add that cannot get the per-model write lock within the short
+  // try-lock budget is accepted without indexing instead of waiting or failing,
+  // so exactly one of the concurrent adds holds the lock for its updateIndex (the rest wait the ~5 s self-held budget first because the holder is this process).
   it('serializes concurrent add_document mutations through the per-model write lock', async () => {
     const probe = createMutationProbe();
     const manager = {
@@ -109,6 +112,7 @@ stressDescribe('parallel MCP mutation stress suite', () => {
       })),
     } as unknown as FaissIndexManager;
     const canonicalBases: Array<Record<string, unknown>> = [];
+    let scheduled = 0;
     const context: DocumentMutationHandlerContext = {
       knowledgeBasesRootDir: workspace.kbRoot,
       getActiveManagerForMutation: async () => manager,
@@ -118,6 +122,10 @@ stressDescribe('parallel MCP mutation stress suite', () => {
       ): Promise<T> => {
         canonicalBases.push(base);
         return operation();
+      },
+      scheduleBackgroundRefresh: () => {
+        scheduled += 1;
+        return 'queued';
       },
     };
     const { handleAddDocument } = await import('../../../src/mcp-document-mutations.js');
@@ -129,18 +137,25 @@ stressDescribe('parallel MCP mutation stress suite', () => {
     }));
 
     const pending = mutations.map((mutation) => handleAddDocument(mutation, context));
-    for (let expectedCalls = 1; expectedCalls <= mutationCount; expectedCalls += 1) {
-      await probe.waitForCallCount(expectedCalls);
-      expect(probe.maxConcurrent).toBe(1);
-      probe.releaseOne();
-    }
-
+    // One add wins the lock and parks inside its updateIndex; the other five
+    // exhaust the try-lock budget and are accepted without the lock.
+    await probe.waitForCallCount(1);
+    const settledEarly: boolean[] = [];
+    await Promise.race([
+      Promise.all(pending.map((p) => p.then(() => settledEarly.push(true)))),
+      new Promise<void>((resolve) => setTimeout(resolve, 15_000)),
+    ]);
+    expect(settledEarly).toHaveLength(mutationCount - 1);
+    probe.releaseOne();
     const results = await Promise.all(pending);
 
     expect(results.every((result) => result.isError !== true)).toBe(true);
-    expect(probe.calls).toHaveLength(mutationCount);
-    expect(probe.calls.every((kb) => kb === workspace.kbName)).toBe(true);
+    expect(probe.calls).toHaveLength(1);
     expect(probe.maxConcurrent).toBe(1);
+    expect(scheduled).toBe(mutationCount - 1);
+    const payloads = results.map((r) => parseTextPayload<{ indexed: boolean; path: string }>(r));
+    expect(payloads.filter((p) => p.indexed)).toHaveLength(1);
+    expect(payloads.filter((p) => !p.indexed)).toHaveLength(mutationCount - 1);
     expect(canonicalBases).toEqual(
       Array.from({ length: mutationCount }, () => ({ tool: 'add_document', kb_scope: workspace.kbName })),
     );
@@ -148,10 +163,7 @@ stressDescribe('parallel MCP mutation stress suite', () => {
     for (let index = 0; index < mutationCount; index += 1) {
       const documentPath = path.join(workspace.kbPath, 'parallel', `doc-${index}.md`);
       await expect(fsp.readFile(documentPath, 'utf-8')).resolves.toBe(`# Parallel ${index}\n\nmutation ${index}\n`);
-      expect(parseTextPayload<{ indexed: boolean; path: string }>(results[index])).toMatchObject({
-        indexed: true,
-        path: `parallel/doc-${index}.md`,
-      });
+      expect(payloads[index].path).toBe(`parallel/doc-${index}.md`);
     }
-  }, 20_000);
+  }, 40_000);
 });

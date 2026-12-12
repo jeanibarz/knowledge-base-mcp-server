@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import { KB_WRITE_POLICY_FILENAME } from './kb-write-policy.js';
+import { withWriteLock, writeLockPathFor } from './write-lock.js';
 import {
   handleAddDocument,
   handleDeleteDocument,
@@ -51,6 +52,7 @@ describe('mcp-document-mutations', () => {
   function createContext(
     knowledgeBasesRootDir: string,
     manager: FaissIndexManager,
+    scheduleBackgroundRefresh?: DocumentMutationHandlerContext['scheduleBackgroundRefresh'],
   ): { context: DocumentMutationHandlerContext; canonicalBases: Array<Record<string, unknown>> } {
     const canonicalBases: Array<Record<string, unknown>> = [];
     const context: DocumentMutationHandlerContext = {
@@ -63,6 +65,7 @@ describe('mcp-document-mutations', () => {
         canonicalBases.push(base);
         return operation();
       },
+      scheduleBackgroundRefresh: scheduleBackgroundRefresh ?? (() => 'queued'),
     };
 
     return { context, canonicalBases };
@@ -465,5 +468,342 @@ describe('mcp-document-mutations', () => {
     expect(dirPayload.error.code).toBe('VALIDATION');
     expect(dirPayload.error.message).toContain('directory');
     expect(dirPayload.error.message).not.toContain(tempDir);
+  });
+
+  // RFC 022 M1/M2 — accepted-pending path while another writer holds the lock.
+  describe('contended write lock (RFC 022)', () => {
+    async function holdLock(modelDir: string): Promise<() => Promise<void>> {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let acquired!: () => void;
+      const gotLock = new Promise<void>((resolve) => { acquired = resolve; });
+      const holder = withWriteLock(modelDir, async () => {
+        acquired();
+        await held;
+      });
+      await gotLock;
+      return async () => {
+        release();
+        await holder;
+      };
+    }
+
+    async function lockIsFree(modelDir: string): Promise<boolean> {
+      // A fresh acquisition with the short budget succeeds only if nothing leaked.
+      let ok = false;
+      await withWriteLock(modelDir, async () => { ok = true; }, { retries: 0 });
+      await expect(fsp.stat(writeLockPathFor(modelDir))).rejects.toMatchObject({ code: 'ENOENT' });
+      return ok;
+    }
+
+    it('add_document accepts the write without indexing, schedules one refresh and reports the holder', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-contended-add-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      const schedule = jest.fn(() => 'refreshing' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'deep/er/new.md', content: '# pending\n' },
+          context,
+        );
+        expect(result.isError).toBeUndefined();
+        const payload = parseTextPayload(result);
+        expect(payload).toMatchObject({
+          knowledge_base_name: 'alpha',
+          path: 'deep/er/new.md',
+          indexed: false,
+          index_status: { refresh_mode: 'background', state: 'refreshing' },
+        });
+        expect(typeof payload.index_status.hint).toBe('string');
+        expect(payload.lock_holder.owner.pid).toBe(process.pid);
+        await expect(fsp.readFile(path.join(tempDir, 'alpha', 'deep', 'er', 'new.md'), 'utf-8'))
+          .resolves.toBe('# pending\n');
+        expect(schedule).toHaveBeenCalledTimes(1);
+        expect(schedule).toHaveBeenCalledWith(manager);
+        expect(updateIndex).not.toHaveBeenCalled();
+        // No torn-write temp files are left beside the document.
+        expect(await fsp.readdir(path.join(tempDir, 'alpha', 'deep', 'er'))).toEqual(['new.md']);
+      } finally {
+        await release();
+      }
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    });
+
+    it('add_document overwrites an existing file atomically and keeps its mode when contended', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-contended-overwrite-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'note.md');
+      await fsp.writeFile(target, 'old');
+      await fsp.chmod(target, 0o640);
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'new' },
+          context,
+        );
+        expect(parseTextPayload(result).indexed).toBe(false);
+      } finally {
+        await release();
+      }
+      await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('new');
+      expect((await fsp.stat(target)).mode & 0o777).toBe(0o640);
+    });
+
+    it('add_document still enforces the write policy and writes nothing when contended', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-contended-policy-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      await fsp.writeFile(
+        path.join(tempDir, 'alpha', KB_WRITE_POLICY_FILENAME),
+        JSON.stringify({ mutations: 'deny', reason: 'curated' }),
+      );
+      const { manager } = createManager(tempDir);
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'x.md', content: 'x' },
+          context,
+        );
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result)).toContain('curated');
+      } finally {
+        await release();
+      }
+      expect(await exists(path.join(tempDir, 'alpha', 'x.md'))).toBe(false);
+      expect(schedule).not.toHaveBeenCalled();
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    });
+
+    it('an uncontended add keeps indexed: true, never schedules, and releases the lock', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-uncontended-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const payload = parseTextPayload(await handleAddDocument(
+        { knowledge_base_name: 'alpha', path: 'a.md', content: 'a' },
+        context,
+      ));
+      expect(payload.indexed).toBe(true);
+      expect(payload).not.toHaveProperty('index_status');
+      expect(payload).not.toHaveProperty('lock_holder');
+      expect(updateIndex).toHaveBeenCalledWith('alpha');
+      expect(schedule).not.toHaveBeenCalled();
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    });
+
+    it('a failing updateIndex under an acquired lock still rolls back, never goes pending, and frees the lock', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockRejectedValueOnce(new Error('embed boom'));
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const result = await handleAddDocument(
+        { knowledge_base_name: 'alpha', path: 'a.md', content: 'a' },
+        context,
+      );
+      expect(result.isError).toBe(true);
+      expect(await exists(path.join(tempDir, 'alpha', 'a.md'))).toBe(false);
+      expect(schedule).not.toHaveBeenCalled();
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    });
+
+    it('delete_document without wait deletes the file and sidecar, reports indexed: false, and does not schedule', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-contended-delete-'));
+      const kbDir = path.join(tempDir, 'alpha');
+      await fsp.mkdir(path.join(kbDir, '.index'), { recursive: true });
+      await fsp.writeFile(path.join(kbDir, 'gone.md'), 'bye');
+      await fsp.writeFile(path.join(kbDir, '.index', 'gone.md'), 'hash');
+      const { manager, updateIndex } = createManager(tempDir);
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const payload = parseTextPayload(await handleDeleteDocument(
+          { knowledge_base_name: 'alpha', path: 'gone.md' },
+          context,
+        ));
+        expect(payload).toMatchObject({ deleted: true, indexed: false });
+        expect(payload.hint).toContain('may still surface');
+        expect(payload.lock_holder.owner.pid).toBe(process.pid);
+      } finally {
+        await release();
+      }
+      expect(await exists(path.join(kbDir, 'gone.md'))).toBe(false);
+      expect(await exists(path.join(kbDir, '.index', 'gone.md'))).toBe(false);
+      expect(schedule).not.toHaveBeenCalled();
+      expect(updateIndex).not.toHaveBeenCalled();
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    });
+
+    it('delete_document with wait: true fails with REFRESH_LOCK_BUSY and keeps the file while contended', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-wait-delete-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      await fsp.writeFile(path.join(tempDir, 'alpha', 'keep.md'), 'stay');
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const result = await handleDeleteDocument(
+          { knowledge_base_name: 'alpha', path: 'keep.md', wait: true },
+          context,
+        );
+        expect(result.isError).toBe(true);
+        expect(parseTextPayload(result).error.code).toBe('REFRESH_LOCK_BUSY');
+      } finally {
+        await release();
+      }
+      expect(await exists(path.join(tempDir, 'alpha', 'keep.md'))).toBe(true);
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    }, 30_000);
+
+    it('delete_document with wait: true rides out a short-held lock and deletes under it', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-wait-ok-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      await fsp.writeFile(path.join(tempDir, 'alpha', 'doc.md'), 'x');
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      const pending = handleDeleteDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md', wait: true },
+        context,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await release();
+      const payload = parseTextPayload(await pending);
+      expect(payload.deleted).toBe(true);
+      expect(payload).not.toHaveProperty('indexed');
+      expect(await exists(path.join(tempDir, 'alpha', 'doc.md'))).toBe(false);
+      expect(await lockIsFree(manager.modelDir)).toBe(true);
+    }, 30_000);
+
+    it('an uncontended delete keeps the pre-RFC payload', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-delete-plain-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      await fsp.writeFile(path.join(tempDir, 'alpha', 'doc.md'), 'x');
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const payload = parseTextPayload(await handleDeleteDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md' },
+        context,
+      ));
+      expect(payload.deleted).toBe(true);
+      expect(payload).not.toHaveProperty('indexed');
+      expect(payload).not.toHaveProperty('lock_holder');
+    });
+
+    it('a locked add that fails never reverts a later lock-free add of the same path', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-guard-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'doc.md');
+      const { manager, updateIndex } = createManager(tempDir);
+      // While add A is parked in its updateIndex (lock held), a second add B is accepted lock-free.
+      let failA!: (e: Error) => void;
+      let aInIndex!: () => void;
+      const aReady = new Promise<void>((resolve) => { aInIndex = resolve; });
+      updateIndex.mockImplementationOnce(() => new Promise<void>((_, reject) => { failA = reject; aInIndex(); }));
+      const { context } = createContext(tempDir, manager);
+      const a = handleAddDocument({ knowledge_base_name: 'alpha', path: 'doc.md', content: 'A' }, context);
+      await aReady;
+      const b = parseTextPayload(await handleAddDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md', content: 'B' },
+        // The holder is this process, so B waits ~5 s for it before degrading.
+        context,
+      ));
+      expect(b.indexed).toBe(false);
+      failA(new Error('embed boom'));
+      const aResult = await a;
+      expect(aResult.isError).toBe(true);
+      await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('B');
+    }, 30_000);
+
+    it('a locked add that fails never resurrects a file deleted lock-free meanwhile', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-guard-del-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'doc.md');
+      await fsp.writeFile(target, 'original');
+      const { manager, updateIndex } = createManager(tempDir);
+      let failA!: (e: Error) => void;
+      let aInIndex!: () => void;
+      const aReady = new Promise<void>((resolve) => { aInIndex = resolve; });
+      updateIndex.mockImplementationOnce(() => new Promise<void>((_, reject) => { failA = reject; aInIndex(); }));
+      const { context } = createContext(tempDir, manager);
+      const a = handleAddDocument({ knowledge_base_name: 'alpha', path: 'doc.md', content: 'A' }, context);
+      await aReady;
+      const del = parseTextPayload(await handleDeleteDocument(
+        { knowledge_base_name: 'alpha', path: 'doc.md' },
+        context,
+      ));
+      expect(del).toMatchObject({ deleted: true, indexed: false });
+      failA(new Error('embed boom'));
+      expect((await a).isError).toBe(true);
+      expect(await exists(target)).toBe(false);
+    }, 30_000);
+
+    it('parallel adds in one process queue behind each other and all report indexed: true', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-parallel-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockImplementation(() => new Promise<void>((resolve) => setTimeout(resolve, 400)));
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const results = await Promise.all(Array.from({ length: 6 }, (_, i) => handleAddDocument(
+        { knowledge_base_name: 'alpha', path: `p${i}.md`, content: `doc ${i}` },
+        context,
+      )));
+      expect(results.map((r) => parseTextPayload(r).indexed)).toEqual(Array(6).fill(true));
+      expect(schedule).not.toHaveBeenCalled();
+      expect(updateIndex).toHaveBeenCalledTimes(6);
+    }, 60_000);
+
+    it('an in-process non-mutation holder (e.g. a watcher refresh) degrades an add quickly, without the self-held wait', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-watcher-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const release = await holdLock(manager.modelDir); // holder is this pid, but not an add/delete
+      try {
+        const started = Date.now();
+        const payload = parseTextPayload(await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'w.md', content: 'w' },
+          context,
+        ));
+        expect(Date.now() - started).toBeLessThan(2_500);
+        expect(payload.indexed).toBe(false);
+        expect(schedule).toHaveBeenCalledTimes(1);
+        expect(updateIndex).not.toHaveBeenCalled();
+      } finally {
+        await release();
+      }
+    });
+
+    it('lock-free add writes through an in-KB symlink like the locked path', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-symlink-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const real = path.join(tempDir, 'alpha', 'real.md');
+      const link = path.join(tempDir, 'alpha', 'link.md');
+      await fsp.writeFile(real, 'old');
+      await fsp.symlink(real, link);
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      try {
+        expect(parseTextPayload(await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'link.md', content: 'new' },
+          context,
+        )).indexed).toBe(false);
+      } finally {
+        await release();
+      }
+      expect((await fsp.lstat(link)).isSymbolicLink()).toBe(true);
+      await expect(fsp.readFile(real, 'utf-8')).resolves.toBe('new');
+    });
   });
 });

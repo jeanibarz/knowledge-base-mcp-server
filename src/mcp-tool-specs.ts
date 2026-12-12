@@ -274,6 +274,10 @@ export const ADD_DOCUMENT_INPUT = {
 export const DELETE_DOCUMENT_INPUT = {
   knowledge_base_name: z.string().describe('The name of the knowledge base to delete from.'),
   path: z.string().describe('KB-relative document path to delete.'),
+  wait: z
+    .boolean()
+    .optional()
+    .describe('When true, wait for the per-model write lock and delete under it (fails with REFRESH_LOCK_BUSY if it stays contended). Default false: if another writer holds the lock the file is deleted anyway and the response reports indexed: false.'),
 };
 
 export const REINDEX_KNOWLEDGE_BASE_INPUT = {

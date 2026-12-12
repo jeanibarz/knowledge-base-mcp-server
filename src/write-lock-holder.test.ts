@@ -47,6 +47,7 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
         _base: unknown,
         operation: () => Promise<T>,
       ): Promise<T> => operation(),
+      scheduleBackgroundRefresh: () => 'queued',
     };
   }
 
@@ -72,12 +73,13 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
     );
   }
 
-  it('add_document and delete_document report the live lock owner and reindex run while the lock is held', async () => {
+  it('add_document, delete_document and delete_document wait:true report the live lock owner and reindex run while the lock is held', async () => {
     const { withWriteLock } = await import('./write-lock.js');
     const { handleAddDocument, handleDeleteDocument } = await import('./mcp-document-mutations.js');
     const updateIndex = jest.fn(async () => undefined);
     const manager = { modelDir, updateIndex } as unknown as FaissIndexManager;
     await writeRunState(new Date(Date.now() - 5_000).toISOString());
+    await fsp.writeFile(path.join(kbRoot, 'notes', 'gone.md'), 'bye');
 
     let releaseHolder!: () => void;
     const held = new Promise<void>((resolve) => { releaseHolder = resolve; });
@@ -89,31 +91,50 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
     });
     await acquired;
 
+    const payloadOf = (result: CallToolResult): any => {
+      expect(result.isError).not.toBe(true);
+      const content = result.content[0];
+      if (content.type !== 'text') throw new Error('expected text content');
+      return JSON.parse(content.text);
+    };
+    const expectHolder = (lockHolder: any): void => {
+      expect(lockHolder.owner).toMatchObject({
+        pid: process.pid,
+        pid_alive: true,
+      });
+      expect(typeof lockHolder.owner.command).toBe('string');
+      expect(lockHolder.owner.held_for_seconds).toBeGreaterThanOrEqual(0);
+      expect(lockHolder.reindex).toMatchObject({
+        pid: process.pid,
+        kbs_in_scope: ['notes'],
+      });
+      expect(lockHolder.reindex.elapsed_seconds).toBeGreaterThanOrEqual(5);
+    };
+
     try {
-      const add = errorOf(await handleAddDocument(
+      // Without `wait`, RFC 022 accepts the write and reports the holder in the success payload.
+      const add = payloadOf(await handleAddDocument(
         { knowledge_base_name: 'notes', path: 'a.md', content: 'hello' },
         context(manager),
       ));
-      const del = errorOf(await handleDeleteDocument(
-        { knowledge_base_name: 'notes', path: 'a.md' },
+      expect(add.indexed).toBe(false);
+      expectHolder(add.lock_holder);
+      const del = payloadOf(await handleDeleteDocument(
+        { knowledge_base_name: 'notes', path: 'gone.md' },
         context(manager),
       ));
-      for (const error of [add, del]) {
-        expect(error.code).toBe('REFRESH_LOCK_BUSY');
-        expect(error.lock_holder.owner).toMatchObject({
-          pid: process.pid,
-          pid_alive: true,
-        });
-        expect(typeof error.lock_holder.owner.command).toBe('string');
-        expect(error.lock_holder.owner.held_for_seconds).toBeGreaterThanOrEqual(0);
-        expect(error.lock_holder.reindex).toMatchObject({
-          pid: process.pid,
-          kbs_in_scope: ['notes'],
-        });
-        expect(error.lock_holder.reindex.elapsed_seconds).toBeGreaterThanOrEqual(5);
-      }
+      expect(del).toMatchObject({ deleted: true, indexed: false });
+      expectHolder(del.lock_holder);
+      // `wait: true` keeps the REFRESH_LOCK_BUSY failure, with the holder attached.
+      await fsp.writeFile(path.join(kbRoot, 'notes', 'kept.md'), 'stay');
+      const waited = errorOf(await handleDeleteDocument(
+        { knowledge_base_name: 'notes', path: 'kept.md', wait: true },
+        context(manager),
+      ));
+      expect(waited.code).toBe('REFRESH_LOCK_BUSY');
+      expectHolder(waited.lock_holder);
+      await expect(fsp.stat(path.join(kbRoot, 'notes', 'kept.md'))).resolves.toBeDefined();
       expect(updateIndex).not.toHaveBeenCalled();
-      await expect(fsp.stat(path.join(kbRoot, 'notes', 'a.md'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       releaseHolder();
       await holder;

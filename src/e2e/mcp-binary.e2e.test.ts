@@ -27,6 +27,7 @@ import {
   parseToolJsonText,
   type E2eHarness,
 } from './test-fixtures.js';
+import { withWriteLock } from '../write-lock.js';
 
 const RUN_E2E = process.env.KB_RUN_E2E === '1';
 const REPO_ROOT = path.resolve(process.cwd());
@@ -357,4 +358,97 @@ function runKbCliSearch(
     expect((await fsp.readFile(path.join(harness.faissIndexPath, 'active.txt'), 'utf-8')).trim())
       .toMatch(/^fake__/);
   });
+
+  // RFC 022 M1/M2 — a writer holds the per-model lock (as a reindex would):
+  // add_document is accepted with indexed:false, and once the lock frees the
+  // server's background follow-up refresh makes the document retrievable.
+  it('add_document under a held write lock is accepted, then indexed by the background refresh; delete honors wait', async () => {
+    harness = await startMcpBinaryHarness({
+      activeModel: { modelId: FAKE_PARITY_MODEL_ID, modelName: FAKE_PARITY_MODEL_NAME },
+      extraEnv: {
+        EMBEDDING_PROVIDER: 'fake',
+        KB_FAKE_DIM: '32',
+        // Reads never refresh, so only the mutation's follow-up can index the new file.
+        KB_RETRIEVE_REFRESH_MODE: 'off',
+      },
+      knowledgeBases: { rfc022: { files: { 'seed.md': '# Seed\n\nseed document about gardening tomatoes\n' } } },
+    });
+    const callJson = async (name: string, args: Record<string, unknown>) => {
+      const result = await harness!.client.callTool({ name, arguments: args });
+      return { result, text: (result.content as Array<{ text: string }>)[0].text };
+    };
+    const retrieve = async (query: string): Promise<string> => {
+      const result = await harness!.client.callTool({
+        name: 'retrieve_knowledge',
+        arguments: { query, knowledge_base_name: 'rfc022', gate: 'off', search_mode: 'dense' },
+      });
+      expect(result.isError).toBeFalsy();
+      return extractMcpMarkdownText(result);
+    };
+
+    expect((await harness.client.callTool({ name: 'reindex_knowledge_base', arguments: {} })).isError).toBeFalsy();
+    expect(await retrieve('gardening tomatoes')).toContain('seed.md');
+
+    // Uncontended add keeps the synchronous contract.
+    const sync = await callJson('add_document', {
+      knowledge_base_name: 'rfc022', path: 'sync.md', content: '# Sync\n\nsynchronous zebra crossing note\n',
+    });
+    expect(JSON.parse(sync.text)).toMatchObject({ indexed: true });
+    expect(await retrieve('synchronous zebra crossing')).toContain('sync.md');
+
+    const modelDir = path.join(harness.faissIndexPath, 'models', FAKE_PARITY_MODEL_ID);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void;
+    const gotLock = new Promise<void>((resolve) => { acquired = resolve; });
+    const holder = withWriteLock(modelDir, async () => { acquired(); await held; });
+    await gotLock;
+    let released = false;
+    try {
+      const added = await callJson('add_document', {
+        knowledge_base_name: 'rfc022', path: 'pending.md', content: '# Pending\n\nasync quokka habitat note\n',
+      });
+      expect(added.result.isError).toBeFalsy();
+      const addedPayload = JSON.parse(added.text);
+      expect(addedPayload.indexed).toBe(false);
+      expect(addedPayload.index_status).toMatchObject({ refresh_mode: 'background' });
+      expect(['refreshing', 'queued']).toContain(addedPayload.index_status.state);
+      await expect(fsp.readFile(path.join(harness.knowledgeBasesRootDir, 'rfc022', 'pending.md'), 'utf-8'))
+        .resolves.toContain('quokka');
+      // Not retrievable while the lock holder blocks the embed.
+      expect(await retrieve('async quokka habitat')).not.toContain('pending.md');
+
+      // delete without wait goes through under contention ...
+      const del = await callJson('delete_document', { knowledge_base_name: 'rfc022', path: 'sync.md' });
+      expect(JSON.parse(del.text)).toMatchObject({ deleted: true, indexed: false });
+      await expect(fsp.stat(path.join(harness.knowledgeBasesRootDir, 'rfc022', 'sync.md')))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+      // ... while wait: true keeps REFRESH_LOCK_BUSY and the file.
+      const waited = await callJson('delete_document', { knowledge_base_name: 'rfc022', path: 'seed.md', wait: true });
+      expect(waited.result.isError).toBe(true);
+      expect(JSON.parse(waited.text).error.code).toBe('REFRESH_LOCK_BUSY');
+      await expect(fsp.stat(path.join(harness.knowledgeBasesRootDir, 'rfc022', 'seed.md'))).resolves.toBeDefined();
+
+      release();
+      released = true;
+      await holder;
+
+      let found = '';
+      for (let attempt = 0; attempt < 40 && !found.includes('pending.md'); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        found = await retrieve('async quokka habitat');
+      }
+      expect(found).toContain('pending.md');
+    } finally {
+      if (!released) {
+        release();
+        await holder;
+      }
+    }
+    // No lock left behind: the next synchronous write is indexed inline again.
+    const after = await callJson('add_document', {
+      knowledge_base_name: 'rfc022', path: 'after.md', content: '# After\n\nlater platypus burrow note\n',
+    });
+    expect(JSON.parse(after.text)).toMatchObject({ indexed: true });
+  }, 90_000);
 });
