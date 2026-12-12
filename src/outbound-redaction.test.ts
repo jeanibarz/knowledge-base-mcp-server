@@ -6,6 +6,7 @@ import { describe, expect, it } from '@jest/globals';
 import {
   isRemoteLlmEndpoint,
   redactOutboundLlmMessages,
+  resolveLlmOutboundRedactionDefaultFromEnv,
   resolveLlmOutboundRedactionEnabled,
 } from './outbound-redaction.js';
 
@@ -14,12 +15,14 @@ describe('isRemoteLlmEndpoint', () => {
     'https://openrouter.ai/api/v1/chat/completions',
     'http://llm.example.com:8080/v1/chat/completions',
     'https://10.0.0.5/v1/chat/completions',
+    'http://127.example.com/v1/chat/completions',
   ])('treats non-loopback http(s) %s as remote', (endpoint) => {
     expect(isRemoteLlmEndpoint(endpoint)).toBe(true);
   });
 
   it.each([
     'http://127.0.0.1:8080/v1/chat/completions',
+    'http://127.1.2.3:8080/v1/chat/completions',
     'https://localhost:8080/v1/chat/completions',
     'http://kb.localhost/v1/chat/completions',
     'http://0.0.0.0:8091/v1/chat/completions',
@@ -34,6 +37,21 @@ describe('isRemoteLlmEndpoint', () => {
       expect(isRemoteLlmEndpoint(endpoint)).toBe(false);
     },
   );
+});
+
+describe('resolveLlmOutboundRedactionDefaultFromEnv', () => {
+  const remote = 'https://llm.example.com/v1/chat/completions';
+  it.each<[string, Record<string, string>, boolean]>([
+    ['nothing set', {}, false],
+    ['openrouter provider', { KB_LLM_PROVIDER: 'openrouter' }, true],
+    ['remote KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: remote }, true],
+    ['remote KB_GATE_LLM_ENDPOINT', { KB_GATE_LLM_ENDPOINT: remote }, true],
+    ['remote KB_DECOMPOSE_LLM_ENDPOINT', { KB_DECOMPOSE_LLM_ENDPOINT: remote }, true],
+    ['loopback KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/v1/chat/completions' }, false],
+    ['127.example.com KB_LLM_ENDPOINT', { KB_LLM_ENDPOINT: 'http://127.example.com/v1/chat/completions' }, true],
+  ])('%s -> %s', (_label, env, expected) => {
+    expect(resolveLlmOutboundRedactionDefaultFromEnv(env)).toBe(expected);
+  });
 });
 
 describe('resolveLlmOutboundRedactionEnabled', () => {
