@@ -17,6 +17,16 @@ const MUTATION_REFRESH_RETRY_MAX_MS = 30_000;
 const MUTATION_REFRESH_REARM_MS = 5_000;
 
 /**
+ * Upper bound on cached committed-index snapshots (one per model id, least
+ * recently used evicted first). A server only ever serves the handful of models
+ * registered on the host, so this is a safety net against unbounded growth over
+ * a long-lived process (each entry pins a loaded read-only FAISS index), not a
+ * tuning knob. An evicted model simply reloads its snapshot on the next
+ * retrieval that needs one.
+ */
+export const COMMITTED_SNAPSHOT_MAX_ENTRIES = 8;
+
+/**
  * Collaborators the controller cannot own itself: the server's in-flight
  * startup warmup (a synchronous refresh waits for it) and its read-only
  * manager factory (used for committed-snapshot loads).
@@ -160,7 +170,12 @@ export class IndexRefreshController {
       throw err;
     }
     const cached = this.committedSnapshots.get(manager.modelId);
-    if (cached !== undefined && cached.token === token) return cached.load;
+    if (cached !== undefined && cached.token === token) {
+      // Re-insert so Map iteration order stays least- to most-recently used.
+      this.committedSnapshots.delete(manager.modelId);
+      this.committedSnapshots.set(manager.modelId, cached);
+      return cached.load;
+    }
     const load = (async (): Promise<FaissIndexManager | null> => {
       try {
         const snapshot = await this.deps.createReadOnlyManager(manager.modelId);
@@ -171,7 +186,12 @@ export class IndexRefreshController {
       }
     })();
     const entry = { token, load };
+    this.committedSnapshots.delete(manager.modelId);
     this.committedSnapshots.set(manager.modelId, entry);
+    while (this.committedSnapshots.size > COMMITTED_SNAPSHOT_MAX_ENTRIES) {
+      const oldest = this.committedSnapshots.keys().next().value as string;
+      this.committedSnapshots.delete(oldest);
+    }
     void load.then((snapshot) => {
       if (snapshot === null && this.committedSnapshots.get(manager.modelId) === entry) {
         this.committedSnapshots.delete(manager.modelId);
