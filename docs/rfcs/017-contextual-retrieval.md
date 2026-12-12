@@ -206,7 +206,7 @@ quote the chunk.
 
 Hard-coded parameters:
 - `temperature`: 0.2.
-- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 500; reasoning models consume part of this budget for thinking tokens).
+- `max_tokens`: `KB_CONTEXTUAL_MAX_TOKENS` (env, default 500; reasoning models consume part of this budget for thinking tokens). The accepted preface length is a separate fixed ceiling (600 chars), not derived from this value.
 - `timeoutMs`: 30_000.
 - Document body truncated to 48_000 characters before being sent.
 
@@ -270,7 +270,7 @@ Operator defaults and validation commands are summarized in
 | env var | default | effect |
 |---|---|---|
 | `KB_CONTEXTUAL_RETRIEVAL` | `off` | master switch; when `off`, the new code paths are no-ops. |
-| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | upper bound on preface length passed to the LLM as `max_tokens`; reasoning-model thinking tokens consume this budget. |
+| `KB_CONTEXTUAL_MAX_TOKENS` | `500` | completion budget for the LLM call (reasoning-model thinking tokens consume it). It does not set the accepted-preface length: responses over a fixed 600 characters are rejected and recorded as a failed preface (see #1394 for the error-code classification) regardless of this value. |
 | `KB_LLM_ENDPOINT` | (RFC 015 default) | reused unchanged. |
 
 Hard-coded constants (not env vars):
