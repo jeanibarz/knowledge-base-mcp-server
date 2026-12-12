@@ -38,6 +38,11 @@ type FaissIndexHandle = {
   add: (vectors: number[]) => void;
 };
 
+// `addVectorsToStore` replicates the bookkeeping of langchain's
+// `FaissStore.addVectors` (label = ntotal before the add + row; `_mapping[label]`
+// = fresh uuid; `docstore.add({ [uuid]: doc })`) as of @langchain/community
+// 1.1.29. `src/faiss-store-adapter-parity.test.ts` runs both paths side by side
+// and fails if langchain changes that bookkeeping; update both together.
 type FaissStoreInternals = FaissStore & {
   _mapping: Record<number, string>;
   docstore: { add: (texts: Record<string, Document>) => void };
@@ -129,7 +134,7 @@ async function createIndexForVectors(
  * minutes in thread wake-ups instead of encoding. One call per batch pays that
  * once per 64 rows.
  */
-async function addVectorsToStore(
+export async function addVectorsToStore(
   store: FaissStore,
   vectors: readonly number[][],
   documents: readonly Document[],
