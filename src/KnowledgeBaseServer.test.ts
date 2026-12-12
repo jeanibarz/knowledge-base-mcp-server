@@ -4391,6 +4391,23 @@ describe('KnowledgeBaseServer handlers', () => {
       expect(counts()).toEqual(baseline);
     });
 
+    // Fire the handlers run() installed on top of the baseline listeners.
+    async function runAndGetHandlers(server: any) {
+      const baseline = counts();
+      await server.run();
+      const sigterm = process.listeners('SIGTERM').slice(baseline.sigterm)[0] as (s: NodeJS.Signals) => void;
+      const sigint = process.listeners('SIGINT').slice(baseline.sigint)[0] as (s: NodeJS.Signals) => void;
+      return {
+        sigterm: () => sigterm('SIGTERM'),
+        sigint: () => sigint('SIGINT'),
+        cleanup: () => {
+          process.off('SIGTERM', sigterm);
+          process.off('SIGINT', sigint);
+        },
+      };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
     it('SIGTERM drains the server and exits 0 on stdio, and a repeated signal drains only once', async () => {
       await setRetrieveEnv();
       const server = await freshServer();
@@ -4398,19 +4415,73 @@ describe('KnowledgeBaseServer handlers', () => {
       const shutdown = jest.fn().mockResolvedValue(undefined);
       server['shutdown'] = shutdown;
       const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const baseline = counts();
+      const handlers = await runAndGetHandlers(server);
 
-      await server.run();
-      const [sigtermHandler] = process.listeners('SIGTERM').slice(baseline.sigterm);
-      const [sigintHandler] = process.listeners('SIGINT').slice(baseline.sigint);
-      sigtermHandler('SIGTERM');
-      sigintHandler('SIGINT');
-      await new Promise((resolve) => setImmediate(resolve));
-
+      handlers.sigterm();
+      await settle();
       expect(shutdown).toHaveBeenCalledTimes(1);
       expect(exit).toHaveBeenCalledWith(0);
-      process.off('SIGTERM', sigtermHandler);
-      process.off('SIGINT', sigintHandler);
+      handlers.cleanup();
+    });
+
+    it('a hung drain is abandoned after the drain budget and exits non-zero', async () => {
+      await setRetrieveEnv();
+      process.env.KB_DAEMON_DRAIN_TIMEOUT_MS = '50';
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = jest.fn(() => new Promise<void>(() => {})); // e.g. a refresh stuck in an embed call
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      try {
+        handlers.sigterm();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(exit).not.toHaveBeenCalled();
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        expect(exit).toHaveBeenCalledTimes(1);
+        expect(exit).toHaveBeenCalledWith(1);
+      } finally {
+        delete process.env.KB_DAEMON_DRAIN_TIMEOUT_MS;
+        handlers.cleanup();
+      }
+    });
+
+    it('a second signal during a hung drain force-exits at once with 128 + signal', async () => {
+      await setRetrieveEnv();
+      process.env.KB_DAEMON_DRAIN_TIMEOUT_MS = '60000';
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      const shutdown = jest.fn(() => new Promise<void>(() => {}));
+      server['shutdown'] = shutdown;
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      try {
+        handlers.sigterm();
+        await settle();
+        expect(exit).not.toHaveBeenCalled();
+        handlers.sigterm();
+        await settle();
+        expect(exit).toHaveBeenCalledWith(143);
+        handlers.sigint();
+        await settle();
+        expect(exit).toHaveBeenCalledWith(130);
+        expect(shutdown).toHaveBeenCalledTimes(1);
+      } finally {
+        delete process.env.KB_DAEMON_DRAIN_TIMEOUT_MS;
+        handlers.cleanup();
+      }
+    });
+
+    it('a rejected shutdown still exits, non-zero', async () => {
+      await setRetrieveEnv();
+      const server = await freshServer();
+      server['runStdio'] = jest.fn().mockResolvedValue(undefined);
+      server['shutdown'] = jest.fn().mockRejectedValue(new Error('idle wait failed'));
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const handlers = await runAndGetHandlers(server);
+      handlers.sigint();
+      await settle();
+      expect(exit).toHaveBeenCalledWith(1);
+      handlers.cleanup();
     });
   });
 

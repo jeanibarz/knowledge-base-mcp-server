@@ -38,6 +38,7 @@ import {
 import { attachWriteLockHolder } from './write-lock-holder.js';
 import { withWriteLock } from './write-lock.js';
 import { logger, closeLogFile } from './logger.js';
+import { resolveDaemonDrainTimeoutMs } from './daemon-admission.js';
 import { toError } from './error-utils.js';
 import * as path from 'path';
 import { StreamableHttpHost } from './transport/http.js';
@@ -755,23 +756,70 @@ export class KnowledgeBaseServer {
   }
 
   /**
-   * SIGINT and SIGTERM both drain and exit 0, on every transport. Installed once
-   * per server (a second `run()` is a no-op) and guarded so a second signal
-   * during the drain does not start a second shutdown.
+   * SIGINT and SIGTERM both drain and exit, on every transport. Installed once
+   * per server (a second `run()` is a no-op).
+   *
+   * The first signal starts one bounded drain: `shutdown()` raced against the
+   * `kb serve` drain budget (`KB_DAEMON_DRAIN_TIMEOUT_MS`, default 5 s) so a hung
+   * background refresh cannot make the process ignore its client's SIGTERM.
+   * Exit code is 0 after a clean drain and 1 after a timed-out or failed one. A
+   * second signal while draining force-exits at once with the conventional
+   * 128 + signal number (130 for SIGINT, 143 for SIGTERM).
    */
   private installSignalHandlers(): void {
     if (this.signalHandlers !== undefined) return;
-    const drainOn = (signal: NodeJS.Signals): { signal: NodeJS.Signals; handler: () => void } => ({
+    const drainOn = (
+      signal: NodeJS.Signals,
+      forceExitCode: number,
+    ): { signal: NodeJS.Signals; handler: () => void } => ({
       signal,
       handler: () => {
-        if (this.signalShutdownStarted) return;
+        if (this.signalShutdownStarted) {
+          logger.warn(`Received ${signal} again while draining, forcing exit`);
+          void this.flushLogBestEffort().then(() => process.exit(forceExitCode));
+          return;
+        }
         this.signalShutdownStarted = true;
         if (signal === 'SIGTERM') logger.info('Received SIGTERM, draining...');
-        void this.shutdown().then(() => process.exit(0));
+        void this.drainWithinBudget().then((code) => process.exit(code));
       },
     });
-    this.signalHandlers = [drainOn('SIGINT'), drainOn('SIGTERM')];
+    this.signalHandlers = [drainOn('SIGINT', 130), drainOn('SIGTERM', 143)];
     for (const { signal, handler } of this.signalHandlers) process.on(signal, handler);
+  }
+
+  /** Runs `shutdown()` under the drain budget; resolves the process exit code (never rejects). */
+  private async drainWithinBudget(): Promise<number> {
+    const budgetMs = resolveDaemonDrainTimeoutMs();
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), budgetMs);
+      timer.unref();
+    });
+    try {
+      const outcome = await Promise.race([this.shutdown().then(() => 'done' as const), timedOut]);
+      if (outcome === 'timeout') {
+        logger.warn(`Shutdown drain did not finish within ${budgetMs}ms, exiting anyway`);
+        await this.flushLogBestEffort();
+        return 1;
+      }
+      return 0;
+    } catch (err) {
+      logger.error(`Shutdown failed: ${toError(err).message}`);
+      await this.flushLogBestEffort();
+      return 1;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.signalShutdownStarted = false;
+    }
+  }
+
+  private async flushLogBestEffort(): Promise<void> {
+    try {
+      await Promise.race([closeLogFile(), new Promise<void>((resolve) => setTimeout(resolve, 500).unref())]);
+    } catch {
+      // logging teardown is best-effort
+    }
   }
 
   private removeSignalHandlers(): void {
@@ -830,7 +878,6 @@ export class KnowledgeBaseServer {
     } catch (err) {
       logger.warn(`Error during OpenTelemetry shutdown: ${(err as Error).message}`);
     }
-    this.removeSignalHandlers();
     // Drain the LOG_FILE stream last — everything above may still log (issue
     // #979). Best effort: callers exit immediately after.
     try {
@@ -838,5 +885,8 @@ export class KnowledgeBaseServer {
     } catch {
       // logging teardown is best-effort; never block shutdown on it
     }
+    // Listeners go last: until the drain is done, a repeated signal must still
+    // reach the force-exit path instead of Node's default action.
+    this.removeSignalHandlers();
   }
 }
