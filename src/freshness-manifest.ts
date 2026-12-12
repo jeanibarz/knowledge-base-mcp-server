@@ -141,12 +141,19 @@ export async function writeFreshnessManifest(
 }
 
 /**
- * Issue #1345 — discriminated freshness result. `filter_mismatch` is the only
- * status that proves the committed index generation was built under a
- * different ingest filter; every other failure to read or match the manifest
- * is `unavailable` and must not be conflated with a filter change.
+ * Issue #1345 / #1381 — discriminated freshness result. `filter_mismatch`
+ * proves the committed index generation was built under a different ingest
+ * filter; `root_mismatch` proves it was built for a different
+ * `KNOWLEDGE_BASES_ROOT_DIR` (or model), so its vectors carry stale absolute
+ * `source` paths. Both force a full rebuild. Every other failure to read or
+ * match the manifest (missing, unreadable, malformed, mtime-stale) is
+ * `unavailable` and must not be conflated with either.
  */
-export type FreshnessManifestStatus = 'fresh' | 'filter_mismatch' | 'unavailable';
+export type FreshnessManifestStatus =
+  | 'fresh'
+  | 'filter_mismatch'
+  | 'root_mismatch'
+  | 'unavailable';
 
 export interface FreshnessManifestCheck {
   status: FreshnessManifestStatus;
@@ -174,11 +181,8 @@ export async function checkFreshnessManifest(
   }
 
   const kbRootDir = input.kbRootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
-  if (parsed.model_id !== input.modelId) {
-    return { status: 'unavailable', manifest: null };
-  }
-  if (parsed.kb_root !== kbRootDir) {
-    return { status: 'unavailable', manifest: null };
+  if (parsed.model_id !== input.modelId || parsed.kb_root !== kbRootDir) {
+    return { status: 'root_mismatch', manifest: parsed };
   }
   const expectedFilterHash = computeFreshnessManifestFilterHash(
     input.filterConfig ?? defaultFilterConfig(),
