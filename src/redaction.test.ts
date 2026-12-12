@@ -562,6 +562,21 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(redactSecrets('token: pwd: /home/x').text).toBe('token: pwd: /home/x');
   });
 
+  it('does not blank wordlike chain values elsewhere in the text', () => {
+    for (const word of ['true', 'null', 'main', 'that', 'admin', 'http']) {
+      const input = `password: secret: ${word}\nfeature_enabled: ${word}\nbranch is ${word}`;
+      expect(redactSecrets(input).text).toBe(redactSecretsMain(input).text);
+    }
+    const quotedShort = 'password: secret: "ab"\nname: "ab"';
+    expect(redactSecrets(quotedShort).text).toBe(redactSecretsMain(quotedShort).text);
+  });
+
+  it('still redacts credential-shaped and long quoted chain values everywhere', () => {
+    expect(redactSecrets('password: secret: "correct horse battery"').text).not.toContain('correct horse battery'); // pragma: allowlist secret gitleaks:allow
+    const out = redactSecrets('password: token: s3cr3tPassw0rd\nagain s3cr3tPassw0rd').text; // pragma: allowlist secret gitleaks:allow
+    expect(out).not.toContain('s3cr3tPassw0rd');
+  });
+
   it('keeps redacting ordinary values that contain : or =', () => {
     expect(redactSecrets('token=https://host.example/p?a=b&c=d1234').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
     expect(redactSecrets('token: dGVzdFRva2VuMTIzNDU2Nzg5MA==').text).toBe('token: [REDACTED]'); // pragma: allowlist secret gitleaks:allow
@@ -592,7 +607,7 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     ['{ token: Ab1pwdCDEFG= }', 'Ab1pwdCDEFG'], // pragma: allowlist secret gitleaks:allow
     ['x token=abcTokenXyz9= secret1234ab', 'abcTokenXyz9'], // pragma: allowlist secret gitleaks:allow
     ['x token: pwd: token:\n  abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow
-    ['password: pwd: secret:\nhunter2', 'hunter2'], // pragma: allowlist secret gitleaks:allow
+    ['password: pwd: secret:\nhunter2024x', 'hunter2024x'], // pragma: allowlist secret gitleaks:allow
     ['api_key: secret: password:\n  s3cr3tValue9', 's3cr3tValue9'], // pragma: allowlist secret gitleaks:allow
     ['x token=pwd: mytoken:\nabc12345x', 'abc12345x'], // pragma: allowlist secret gitleaks:allow
     ['api_key: token: abc12345xyz', 'abc12345xyz'], // pragma: allowlist secret gitleaks:allow

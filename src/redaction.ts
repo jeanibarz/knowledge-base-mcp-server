@@ -36,13 +36,15 @@ const CHAIN_KEY_SOURCE =
   String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
 const CHAIN_KEY_FIND = new RegExp(CHAIN_KEY_SOURCE, 'gi');
 const CHAIN_KEY_NEXT = new RegExp(CHAIN_KEY_SOURCE, 'iy');
-// Keywords the generic rule owns; a chain governed by anything else (bare
-// `token`/`pwd`) uses the credential-shape gate, like main.
-const UNGATED_KEYWORD =
-  /(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)/i;
 const CHAIN_QUOTED_VALUE = /(['"])((?!\1)[^\r\n])+\1/y;
 const CHAIN_BARE_VALUE = /[^\s'",}]+/y;
-const MIN_CHAIN_VALUE_LENGTH = 4;
+// A collected value is redacted wherever it recurs, so it must look like a
+// credential: >= 8 characters with a letter and a digit (bare), or >= 8 inner
+// characters (quoted). Short or wordlike values (`true`, `null`, `main`) fail
+// this and are left exactly as the original rules leave them.
+const MIN_CHAIN_VALUE_LENGTH = 8;
+const hasCredentialShape = (value: string): boolean =>
+  value.length >= MIN_CHAIN_VALUE_LENGTH && /[A-Za-z]/.test(value) && /\d/.test(value);
 
 function collectChainValues(input: string): Set<string> {
   const values = new Set<string>();
@@ -53,13 +55,11 @@ function collectChainValues(input: string): Set<string> {
     if (!first) break;
     let end = first.index + first[0].length;
     let keys = 1;
-    let lastKey = first[0];
     for (;;) {
       CHAIN_KEY_NEXT.lastIndex = end;
       const next = CHAIN_KEY_NEXT.exec(input);
       if (!next) break;
       keys++;
-      lastKey = next[0];
       end += next[0].length;
     }
     pos = end;
@@ -68,20 +68,15 @@ function collectChainValues(input: string): Set<string> {
     CHAIN_QUOTED_VALUE.lastIndex = end;
     const quoted = CHAIN_QUOTED_VALUE.exec(input);
     if (quoted) {
-      if (quoted[0].length >= MIN_CHAIN_VALUE_LENGTH) values.add(quoted[0]);
+      // Quoted values qualify on their inner text alone.
+      if (quoted[0].length - 2 >= MIN_CHAIN_VALUE_LENGTH) values.add(quoted[0]);
       pos = end + quoted[0].length;
       continue;
     }
     CHAIN_BARE_VALUE.lastIndex = end;
     const bare = CHAIN_BARE_VALUE.exec(input)?.[0];
-    if (bare === undefined || bare.length < MIN_CHAIN_VALUE_LENGTH) continue;
-    if (bare.startsWith(REDACTION_PLACEHOLDER)) continue;
-    if (
-      !UNGATED_KEYWORD.test(lastKey) &&
-      !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))
-    ) {
-      continue;
-    }
+    if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER)) continue;
+    if (!hasCredentialShape(bare)) continue;
     values.add(bare);
     pos = end + bare.length;
   }
