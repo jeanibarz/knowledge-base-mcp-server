@@ -45,6 +45,8 @@ export interface ChatCompletionOptions {
   operation?: LlmCallOperation | null;
   messages: LlmChatMessage[];
   temperature?: number;
+  /** Completion budget sent as `max_tokens`; omitted from the request when unset. */
+  maxTokens?: number;
   timeoutMs?: number;
   stream?: ChatCompletionStreamOptions;
   /** Retry policy for transient provider/network failures. Set to false to disable. */

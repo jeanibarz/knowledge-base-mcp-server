@@ -41,6 +41,7 @@ import {
   isContextualRetrievalEnabled,
   resolveContextualConcurrency,
   resolveContextualLlmEndpoint,
+  resolveContextualMaxTokens,
 } from './config/contextual-preface.js';
 import { mapBounded } from './bounded-concurrency.js';
 import { resolveChunkSize } from './config/indexing.js';
@@ -889,6 +890,7 @@ async function callPrefaceLlm(args: {
   chunkText: string;
   isLlmContextAllowed?: () => Promise<boolean>;
 }): Promise<LlmCallResult> {
+  const maxTokens = resolveContextualMaxTokens();
   const userMessage = buildUserMessage(args.documentBody, args.chunkText);
   if (args.isLlmContextAllowed !== undefined && !(await args.isLlmContextAllowed())) {
     throw new ContextualPolicyBoundaryError();
@@ -908,6 +910,7 @@ async function callPrefaceLlm(args: {
       resolveLlmOutboundRedactionEnabled(process.env, args.endpoint),
     ),
     temperature: 0.2,
+    maxTokens,
     timeoutMs: CONTEXTUAL_LLM_TIMEOUT_MS,
     retry: {
       maxRetries: CONTEXTUAL_RETRY_LIMIT,

@@ -131,6 +131,9 @@ export async function callChatCompletion(
       temperature: options.temperature ?? 0.2,
       stream: options.stream !== undefined,
     };
+    if (options.maxTokens !== undefined) {
+      payload.max_tokens = options.maxTokens;
+    }
     // `chat_template_kwargs` is a llama.cpp / vLLM extension; hosted providers
     // (OpenRouter) reject or ignore unknown body fields, so only send it locally.
     if (!remote) {
