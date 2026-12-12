@@ -43,4 +43,11 @@ export interface SearchIndexAdapter {
   anyDocument(predicate: (doc: Document) => boolean): boolean;
   docstoreEntries(): Array<[string, Document]>;
   chunkCountsByKnowledgeBase(): Record<string, number>;
+  /**
+   * Issue #1401 — remove every document matching `predicate` together with its
+   * stored vector, WITHOUT re-embedding anything. Surviving vectors keep their
+   * values and relative order. In-memory only; the caller persists afterwards.
+   * Returns the number of documents removed.
+   */
+  removeDocuments(predicate: (doc: Document) => boolean): Promise<number>;
 }

@@ -1,0 +1,254 @@
+// Issue #1401 — a deleted source file must stop surfacing in retrieval, and its
+// vectors, sidecars and lexical entry must be purged by the next refresh
+// without re-embedding the surviving documents.
+//
+// These tests drive the real FaissIndexManager (real faiss-node store, fake
+// deterministic embeddings) against a temp knowledge-base root. Paths are
+// module-load-time constants, so the env is set before a dynamic import.
+
+import * as fsp from 'fs/promises';
+import * as path from 'path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { makeTempDir } from './test-support/tempdir.js';
+
+type ManagerModule = typeof import('./FaissIndexManager.js');
+type LexicalModule = typeof import('./lexical-index.js');
+type GuardModule = typeof import('./deleted-sources.js');
+
+let tmpRoot: string;
+let kbRoot: string;
+let FaissIndexManager: ManagerModule['FaissIndexManager'];
+let LexicalIndex: LexicalModule['LexicalIndex'];
+let guard: GuardModule['deadSourceGuard'];
+const envBackup = { ...process.env };
+
+// 'fake' is accepted at runtime (issue #204) but is not in the public provider union.
+const FAKE_OPTIONS = { provider: 'fake', modelName: 'purge-test' } as unknown as ConstructorParameters<
+  ManagerModule['FaissIndexManager']
+>[0];
+const KB = 'notes';
+const ALPHA = 'alpha document about quantum entanglement and photons';
+const BETA = 'beta document about sourdough baking and wild yeast';
+const GAMMA = 'gamma document about glacier retreat and meltwater';
+
+beforeAll(async () => {
+  tmpRoot = await makeTempDir('kb-deleted-sources-');
+  kbRoot = path.join(tmpRoot, 'kbs');
+  await fsp.mkdir(kbRoot, { recursive: true });
+  process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+  process.env.FAISS_INDEX_PATH = path.join(tmpRoot, 'faiss');
+  process.env.EMBEDDING_PROVIDER = 'fake';
+  process.env.KB_FAKE_DIM = '16';
+  process.env.KB_REFRESH_QUIESCE_MS = '0';
+  jest.resetModules();
+  ({ FaissIndexManager } = await import('./FaissIndexManager.js'));
+  ({ LexicalIndex } = await import('./lexical-index.js'));
+  ({ deadSourceGuard: guard } = await import('./deleted-sources.js'));
+});
+
+afterAll(async () => {
+  process.env = envBackup;
+  await fsp.rm(tmpRoot, { recursive: true, force: true });
+});
+
+async function writeDoc(name: string, body: string): Promise<string> {
+  const file = path.join(kbRoot, KB, name);
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, `# ${name}\n\n${body}\n`);
+  return file;
+}
+
+async function newManager(): Promise<InstanceType<ManagerModule['FaissIndexManager']>> {
+  const manager = new FaissIndexManager(FAKE_OPTIONS);
+  await manager.initialize();
+  return manager;
+}
+
+async function sourcesOf(
+  manager: InstanceType<ManagerModule['FaissIndexManager']>,
+  query: string,
+): Promise<string[]> {
+  const hits = await manager.similaritySearch(query, 10, 100, KB);
+  return [...new Set(hits.map((hit) => path.basename(String(hit.metadata.source))))].sort();
+}
+
+/** Texts embedded for documents, excluding the save-time canary probe. */
+type EmbedSpy = jest.SpiedFunction<(texts: string[]) => Promise<number[][]>>;
+function spyOnEmbeddings(manager: object): EmbedSpy {
+  const client = (manager as { embeddings: { embedDocuments: (texts: string[]) => Promise<number[][]> } })
+    .embeddings;
+  return jest.spyOn(client, 'embedDocuments');
+}
+
+function chunkEmbedCalls(spy: EmbedSpy): string[] {
+  return spy.mock.calls.flatMap(([texts]) => texts).filter((text) => text.includes('document about'));
+}
+
+describe('deleted source purge (#1401)', () => {
+  beforeEach(async () => {
+    await fsp.rm(path.join(kbRoot, KB), { recursive: true, force: true });
+    await fsp.rm(path.join(kbRoot, 'other'), { recursive: true, force: true });
+    await fsp.rm(process.env.FAISS_INDEX_PATH as string, { recursive: true, force: true });
+    guard.clear();
+  });
+
+  it('refresh removes vectors of a deleted file, keeps the others, and does not re-embed', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    await writeDoc('beta.md', BETA);
+    const gammaFile = await writeDoc('gamma.md', GAMMA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(3);
+
+    await fsp.rm(gammaFile);
+    const embedSpy = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(embedSpy)).toEqual([]);
+    } finally {
+      embedSpy.mockRestore();
+    }
+
+    expect(manager.getStats().totalChunks).toBe(2);
+    expect(await sourcesOf(manager, GAMMA)).toEqual(['alpha.md', 'beta.md']);
+    // Control: the spy does see chunk embeddings when a new file is indexed.
+    await writeDoc('delta.md', 'delta document about volcanic basalt columns');
+    const controlSpy = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(controlSpy)).toHaveLength(1);
+    } finally {
+      controlSpy.mockRestore();
+    }
+    expect(manager.getStats().totalChunks).toBe(3);
+    await fsp.rm(path.join(kbRoot, KB, 'delta.md'));
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(2);
+    // The survivors still rank correctly after the id renumbering.
+    const best = await manager.similaritySearch(BETA, 1, 100, KB);
+    expect(path.basename(String(best[0].metadata.source))).toBe('beta.md');
+
+    // The purge is persisted: a fresh manager sees the same index.
+    const reloaded = await newManager();
+    expect(reloaded.getStats().totalChunks).toBe(2);
+    expect(await sourcesOf(reloaded, GAMMA)).toEqual(['alpha.md', 'beta.md']);
+  });
+
+  it('removes the hash sidecar and chunk manifest of the deleted file only', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    const indexDir = path.join(kbRoot, KB, '.index');
+    expect((await fsp.readdir(indexDir)).sort()).toEqual([
+      'alpha.md', 'alpha.md.chunks.json', 'beta.md', 'beta.md.chunks.json',
+    ]);
+    // A ledger-like file at the top of .index must survive the cleanup.
+    await fsp.writeFile(path.join(indexDir, 'relevance-feedback.jsonl'), '{}\n');
+
+    await fsp.rm(betaFile);
+    await manager.updateIndex();
+    expect((await fsp.readdir(indexDir)).sort()).toEqual([
+      'alpha.md', 'alpha.md.chunks.json', 'relevance-feedback.jsonl',
+    ]);
+  });
+
+  it('hides a deleted file from dense retrieval immediately, before any refresh', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md', 'beta.md']);
+
+    await fsp.rm(betaFile);
+    guard.clear();
+    expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md']);
+    // The vector is still there until the refresh purges it.
+    expect(manager.getStats().totalChunks).toBe(2);
+    // A small k still fills from live documents (dead rows widen the window).
+    const top1 = await manager.similaritySearch(BETA, 1, 100, KB);
+    expect(top1).toHaveLength(1);
+    expect(path.basename(String(top1[0].metadata.source))).toBe('alpha.md');
+  });
+
+  it('keeps lexical (and so hybrid) retrieval consistent with a deletion', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const kbPath = path.join(kbRoot, KB);
+    const lexical = await LexicalIndex.load(KB, kbPath);
+    await lexical.refresh();
+    await lexical.save();
+    const before = await lexical.query('sourdough', 5);
+    expect(before.map((hit) => path.basename(String(hit.metadata.source)))).toEqual(['beta.md']);
+
+    await fsp.rm(betaFile);
+    guard.clear();
+    // Stale persisted index, no refresh: the deleted file is still filtered.
+    const stale = await (await LexicalIndex.load(KB, kbPath)).query('sourdough', 5);
+    expect(stale).toEqual([]);
+    const sourceUnit = await (await LexicalIndex.load(KB, kbPath)).query('sourdough', 5, { unit: 'source' });
+    expect(sourceUnit).toEqual([]);
+
+    // A refresh drops the entry for good.
+    const refreshed = await LexicalIndex.load(KB, kbPath);
+    expect((await refreshed.refresh()).removed).toBe(1);
+    expect(await refreshed.query('sourdough', 5)).toEqual([]);
+    const alpha = await refreshed.query('entanglement', 5);
+    expect(alpha.map((hit) => path.basename(String(hit.metadata.source)))).toEqual(['alpha.md']);
+  });
+
+  it('converges on the next refresh after a crash between the delete and the purge', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+
+    // The file is deleted and the process "crashes" before any refresh ran.
+    await fsp.rm(betaFile);
+    const afterCrash = await newManager();
+    expect(afterCrash.getStats().totalChunks).toBe(2);
+    expect(await sourcesOf(afterCrash, BETA)).toEqual(['alpha.md']);
+
+    await afterCrash.updateIndex();
+    expect(afterCrash.getStats().totalChunks).toBe(1);
+
+    // Crash after the index was saved but before sidecars were removed:
+    // restore the orphan sidecars and confirm the next refresh clears them.
+    const indexDir = path.join(kbRoot, KB, '.index');
+    await fsp.writeFile(path.join(indexDir, 'beta.md'), 'a'.repeat(64));
+    await fsp.writeFile(path.join(indexDir, 'beta.md.chunks.json'), '{}');
+    await afterCrash.updateIndex();
+    expect((await fsp.readdir(indexDir)).sort()).toEqual(['alpha.md', 'alpha.md.chunks.json']);
+    expect(afterCrash.getStats().totalChunks).toBe(1);
+  });
+
+  it('drops the persisted index when every document is deleted', async () => {
+    const alphaFile = await writeDoc('alpha.md', ALPHA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    await fsp.rm(alphaFile);
+    await manager.updateIndex();
+    expect(manager.hasLoadedIndex).toBe(false);
+    const reloaded = new FaissIndexManager(FAKE_OPTIONS);
+    await reloaded.initialize();
+    expect(reloaded.hasLoadedIndex).toBe(false);
+  });
+
+  it('a scoped refresh purges only that knowledge base', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const otherFile = path.join(kbRoot, 'other', 'gamma.md');
+    await fsp.mkdir(path.dirname(otherFile), { recursive: true });
+    await fsp.writeFile(otherFile, `# gamma\n\n${GAMMA}\n`);
+    const manager = await newManager();
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(3);
+
+    await fsp.rm(betaFile);
+    await fsp.rm(otherFile);
+    await manager.updateIndex('other');
+    expect(manager.getStats().chunkCountsByKb).toEqual({ [KB]: 2 });
+    await manager.updateIndex(KB);
+    expect(manager.getStats().chunkCountsByKb).toEqual({ [KB]: 1 });
+  });
+});

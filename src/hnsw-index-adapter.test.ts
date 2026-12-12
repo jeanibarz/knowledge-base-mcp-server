@@ -106,4 +106,32 @@ describe('HnswIndexAdapter', () => {
     })).rejects.toThrow(/dimension mismatch/);
     expect(adapter.totalVectors()).toBe(1);
   });
+
+  it('removes documents by rebuilding from the stored vectors, without re-embedding (#1401)', async () => {
+    const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+      documents: docs(),
+      vectors: [
+        [0, 0],
+        [10, 0],
+        [0, 10],
+      ],
+    }, config);
+
+    const removed = await adapter.removeDocuments((doc) => doc.pageContent === 'alpha');
+    expect(removed).toBe(1);
+    expect(adapter.totalVectors()).toBe(2);
+    expect(adapter.docstoreDocuments().map((doc) => doc.pageContent)).toEqual(['beta', 'gamma']);
+
+    const hits = await adapter.similaritySearchUsingBestPath({
+      query: 'ignored',
+      k: 1,
+      getQueryEmbedding: async () => ({
+        embedding: [0, 9],
+        status: 'miss',
+        telemetry: { enabled: true, outcome: 'miss', model_id: 'm', elapsed_ms: 0 },
+      }),
+    });
+    expect(hits[0][0].pageContent).toBe('gamma');
+    expect(await adapter.removeDocuments(() => false)).toBe(0);
+  });
 });

@@ -108,6 +108,7 @@ import { queryEmbeddingCache, type QueryCacheLookupStatus, type QueryCacheTeleme
 import { withSidecarLock, withWriteLock } from './write-lock.js';
 import { FaissStoreAdapter, type EmbeddedDocumentsBatch } from './faiss-store-adapter.js';
 import { HnswIndexAdapter } from './hnsw-index-adapter.js';
+import { deadSourceGuard, findMissingSources, removeOrphanSidecars } from './deleted-sources.js';
 import type { SearchIndexAdapter } from './search-index-adapter.js';
 import {
   IngestQuarantineSnapshot,
@@ -992,7 +993,12 @@ export class FaissIndexManager {
   }
 
   private async purgePersistedIndexStore(
-    reason: 'force_reindex' | 'ingest_filter_changed' | 'kb_root_changed' | 'pending_sidecar_commit',
+    reason:
+      | 'force_reindex'
+      | 'ingest_filter_changed'
+      | 'kb_root_changed'
+      | 'pending_sidecar_commit'
+      | 'deleted_sources',
   ): Promise<void> {
     const removed: string[] = [];
     let entries: Array<{ name: string }>;
@@ -1656,7 +1662,8 @@ export class FaissIndexManager {
       // upgrade and rebuild globally.
       let scopedKnowledgeBase = specificKnowledgeBase;
       let shouldPurgePersistedIndexIfEmpty = false;
-      let rebuildReason: 'ingest_filter_changed' | 'kb_root_changed' = 'ingest_filter_changed';
+      let rebuildReason: 'ingest_filter_changed' | 'kb_root_changed' | 'deleted_sources' =
+        'ingest_filter_changed';
       if (forceReindex) {
         hadActiveIndexBeforeForce = (await this.resolveActiveIndexFilePath()) !== null;
         markIndexMutated();
@@ -2601,6 +2608,17 @@ export class FaissIndexManager {
           );
         }
       }
+      // Issue #1401 — drop the vectors of sources whose file is gone. Runs
+      // before inserts so deletions compact the index first. A full rebuild
+      // above already re-embedded only files that exist, so `faissIndex` is
+      // fresh (or null) there and there is nothing to remove.
+      let purgedDeletedChunks = 0;
+      if (!forceReindex && this.faissIndex !== null) {
+        purgedDeletedChunks = await this.purgeDeletedSourceVectors(
+          scopedKnowledgeBase,
+          markIndexMutated,
+        );
+      }
       const documentsToAdd = changedFileDocuments.flatMap((entry) => entry.documents);
       let addedChangedDocuments = false;
       try {
@@ -2644,6 +2662,18 @@ export class FaissIndexManager {
           logger.debug(`Index updated in-memory for ${entry.filePath}.`);
           processedFiles += 1;
           await reportProgress(entry.filePath);
+        }
+      }
+      if (purgedDeletedChunks > 0 && this.faissIndex !== null) {
+        if (this.faissIndex.totalVectors() === 0) {
+          // Every vector belonged to a deleted source: there is nothing left
+          // to save, so drop the persisted store like an emptied rebuild.
+          this.faissIndex = null;
+          shouldPurgePersistedIndexIfEmpty = true;
+          rebuildReason = 'deleted_sources';
+        } else {
+          indexMutated = true;
+          runSummary.index_mutated = true;
         }
       }
       for (const entry of metadataOnlyFileUpdates) {
@@ -2963,6 +2993,26 @@ export class FaissIndexManager {
           throw sidecarError;
         }
       }
+      // Issue #1401 — sidecars and chunk manifests of deleted sources go only
+      // after the index no longer holds their vectors (saved above). A crash
+      // before this point leaves orphan sidecars that the next refresh removes
+      // here, so the purge always converges.
+      for (const { knowledgeBasePath } of knowledgeBaseFiles) {
+        try {
+          const removedSidecars = await removeOrphanSidecars(knowledgeBasePath);
+          if (removedSidecars.length > 0) {
+            logger.info(
+              `Removed ${removedSidecars.length} orphan sidecar(s) of deleted sources under ` +
+                `${knowledgeBasePath}.`,
+            );
+          }
+        } catch (orphanError: unknown) {
+          logger.warn(
+            `Could not remove orphan sidecars under ${knowledgeBasePath}: ` +
+              `${toError(orphanError).message}`,
+          );
+        }
+      }
       if (
         (semanticBackfillKbs.size > 0 || !semanticFlagMatches) &&
         !semanticBackfillIncomplete &&
@@ -3072,6 +3122,40 @@ export class FaissIndexManager {
   }
 
   /**
+   * Issue #1401 — remove the vectors (and docstore entries) of every indexed
+   * source whose file no longer exists, without re-embedding the survivors.
+   * `scopedKnowledgeBase` limits the check to one KB's chunks. Mutates the
+   * in-memory adapter only; the caller saves it. Returns chunks removed.
+   */
+  private async purgeDeletedSourceVectors(
+    scopedKnowledgeBase: string | undefined,
+    markIndexMutated: () => void,
+  ): Promise<number> {
+    const adapter = this.faissIndex;
+    if (adapter === null) return 0;
+    const sources = new Set<string>();
+    for (const [, doc] of adapter.docstoreEntries()) {
+      const metadata = doc.metadata as Record<string, unknown> | undefined;
+      if (scopedKnowledgeBase !== undefined && metadata?.knowledgeBase !== scopedKnowledgeBase) {
+        continue;
+      }
+      if (typeof metadata?.source === 'string') sources.add(metadata.source);
+    }
+    const missing = await findMissingSources(sources, resolveFsConcurrency());
+    if (missing.size === 0) return 0;
+    markIndexMutated();
+    const removed = await adapter.removeDocuments((doc) => {
+      const metadata = doc.metadata as Record<string, unknown> | undefined;
+      return typeof metadata?.source === 'string' && missing.has(metadata.source);
+    });
+    logger.info(
+      `Purged ${removed} vector(s) from ${missing.size} deleted source file(s) for model ` +
+        `${this.modelId} without re-embedding.`,
+    );
+    return removed;
+  }
+
+  /**
    * Performs a similarity search and returns the results with their similarity scores.
    * When `knowledgeBaseName` is provided, results are scoped to documents whose `source`
    * metadata lives under that KB directory; otherwise all KBs are searched.
@@ -3143,15 +3227,26 @@ export class FaissIndexManager {
       return queryEmbeddingLookup;
     };
 
+    // Issue #1401 — rows of a source file deleted since the last refresh are
+    // dropped here, before any exhaustion check. `rawRowCount` keeps the
+    // pre-filter length so "FAISS returned fewer rows than asked" still means
+    // the index is exhausted, not that dead rows were filtered out.
+    let rawRowCount = 0;
+    let droppedDeadRows = false;
     const runFaissSearch = async (
       fetchK: number,
     ): Promise<Array<[Document, number]>> => {
-      return this.faissIndex!.similaritySearchUsingBestPath({
+      const rows = await this.faissIndex!.similaritySearchUsingBestPath({
         query,
         k: fetchK,
         timing,
         getQueryEmbedding,
       });
+      rawRowCount = rows.length;
+      const dead = await deadSourceGuard.deadSources(rows.map(([doc]) => doc.metadata?.source));
+      if (dead.size === 0) return rows;
+      droppedDeadRows = true;
+      return rows.filter(([doc]) => !dead.has(doc.metadata?.source as string));
     };
     const ntotal = this.faissIndex.totalVectors();
     const hasViewDocuments = this.hasRetrievalViewDocuments();
@@ -3173,12 +3268,13 @@ export class FaissIndexManager {
     if (!postFilter.requiresOverfetch) {
       // No scope or metadata filter — FAISS top-k is already the final result
       // set (threshold is a cheap drop-in post-filter). One call.
-      const fetchSizes = hasViewFiltering ? progressiveFetchSizes(k, ntotal) : [k];
+      let fetchSizes = hasViewFiltering ? progressiveFetchSizes(k, ntotal) : [k];
       let lastFetchK = k;
       let cumulativePostFilterMs = 0;
       let filtered: ScoredDocument[] = [];
       let shaped: SearchResultDocument[] = [];
-      for (const fetchK of fetchSizes) {
+      for (let rung = 0; rung < fetchSizes.length; rung += 1) {
+        const fetchK = fetchSizes[rung];
         lastFetchK = fetchK;
         const resultsWithScore = await runFaissSearch(fetchK);
         const postFilterStartedAt = Date.now();
@@ -3186,7 +3282,12 @@ export class FaissIndexManager {
         cumulativePostFilterMs += Date.now() - postFilterStartedAt;
         shaped = shapeResults(filtered);
         if (shaped.length >= k) break;
-        if (resultsWithScore.length < fetchK) break;
+        if (rawRowCount < fetchK) break;
+        if (droppedDeadRows && rung === fetchSizes.length - 1) {
+          // Deleted-source rows consumed top-k slots; widen the window so live
+          // documents ranked just below them still fill the result.
+          fetchSizes = [...fetchSizes, ...progressiveFetchSizes(k, ntotal).filter((size) => size > fetchK)];
+        }
       }
       if (timing) {
         timing.fetch_k = lastFetchK;
@@ -3247,7 +3348,7 @@ export class FaissIndexManager {
         const shaped = shapeResults(filtered);
         const fastPathSatisfied =
           (hasViewFiltering ? shaped.length >= k : filtered.length >= searchK) ||
-          resultsWithScore.length < fastFetchK;
+          rawRowCount < fastFetchK;
         if (fastPathSatisfied) {
           if (timing) {
             timing.fetch_k = fastFetchK;
@@ -3282,7 +3383,7 @@ export class FaissIndexManager {
       cumulativePostFilterMs += Date.now() - postFilterStartedAt;
       shaped = shapeResults(filtered);
       if (hasViewFiltering ? shaped.length >= k : filtered.length >= searchK) break;
-      if (resultsWithScore.length < fetchK) break;
+      if (rawRowCount < fetchK) break;
     }
     if (timing) {
       timing.fetch_k = lastFetchK;

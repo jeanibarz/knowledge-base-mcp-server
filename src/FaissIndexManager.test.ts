@@ -5751,6 +5751,12 @@ describe('FaissIndexManager progressive overfetch (#229)', () => {
       0.05,
     ];
     similaritySearchMock.mockResolvedValueOnce([outOfScope, ...inScope]);
+    // Issue #1401 — retrieval hides hits whose source file is gone, so the
+    // fixture sources must exist on disk.
+    for (const [doc] of [outOfScope, ...inScope] as Array<[{ metadata: { source: string } }, number]>) {
+      await fsp.mkdir(path.dirname(doc.metadata.source), { recursive: true });
+      await fsp.writeFile(doc.metadata.source, 'x');
+    }
 
     const results = await manager.similaritySearch('q', 10, undefined, 'scoped');
 
