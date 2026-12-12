@@ -4450,7 +4450,8 @@ describe('KnowledgeBaseServer handlers', () => {
       process.env.KB_DAEMON_DRAIN_TIMEOUT_MS = '60000';
       const server = await freshServer();
       server['runStdio'] = jest.fn().mockResolvedValue(undefined);
-      const shutdown = jest.fn(() => new Promise<void>(() => {}));
+      let releaseDrain!: () => void;
+      const shutdown = jest.fn(() => new Promise<void>((resolve) => { releaseDrain = resolve; }));
       server['shutdown'] = shutdown;
       const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
       const handlers = await runAndGetHandlers(server);
@@ -4465,6 +4466,10 @@ describe('KnowledgeBaseServer handlers', () => {
         await settle();
         expect(exit).toHaveBeenCalledWith(130);
         expect(shutdown).toHaveBeenCalledTimes(1);
+        // Let the drain finish while process.exit is still mocked, so its budget
+        // timer is cleared and nothing can call the real process.exit later.
+        releaseDrain();
+        await settle();
       } finally {
         delete process.env.KB_DAEMON_DRAIN_TIMEOUT_MS;
         handlers.cleanup();
