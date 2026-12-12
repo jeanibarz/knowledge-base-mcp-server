@@ -63,6 +63,13 @@ function boundedString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value.slice(0, MAX_STRING_CHARS) : null;
 }
 
+/** Program name only: drops any directory prefix a foreign writer may have recorded. */
+function programBasename(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const base = value.split(/[\\/]/).pop() ?? '';
+  return boundedString(base);
+}
+
 async function readOwner(resource: string, now: number): Promise<WriteLockHolderInfo['owner']> {
   const parsed = await readBoundedJson(writeLockOwnerPathFor(resource));
   if (parsed === undefined) return undefined;
@@ -74,7 +81,7 @@ async function readOwner(resource: string, now: number): Promise<WriteLockHolder
     pid,
     // Only the dedicated `program` field is trusted; `command` holds the full
     // argv (possibly with secrets) and is never parsed or surfaced.
-    command: boundedString(parsed.program),
+    command: programBasename(parsed.program),
     started_at: startedAt,
     held_for_seconds: secondsSince(startedAt, now),
     pid_alive: sameHost ? isPidAlive(pid) : null,
@@ -83,7 +90,7 @@ async function readOwner(resource: string, now: number): Promise<WriteLockHolder
 
 // Side-effect-free: unlike `checkReindexRunState`, never deletes the run-state
 // file or logs a zombie cleanup from the error path.
-async function readReindex(now: number): Promise<WriteLockHolderInfo['reindex']> {
+export async function readLiveReindexRun(now: number = Date.now()): Promise<WriteLockHolderInfo['reindex']> {
   const parsed = await readBoundedJson(runStateFilePath());
   if (parsed === undefined || parsed.schema_version !== REINDEX_RUN_SCHEMA_VERSION) return undefined;
   const pid = parsed.pid;
@@ -118,7 +125,7 @@ export async function readWriteLockHolder(resource: string): Promise<WriteLockHo
     logger.warn(`write-lock holder: could not read owner metadata: ${(err as Error).message}`);
   }
   try {
-    const reindex = await readReindex(now);
+    const reindex = await readLiveReindexRun(now);
     if (reindex !== undefined) holder.reindex = reindex;
   } catch (err) {
     logger.warn(`write-lock holder: could not read reindex run-state: ${(err as Error).message}`);

@@ -73,6 +73,24 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
     );
   }
 
+  it('reduces a recorded program path to its basename and never surfaces the command', async () => {
+    const { readWriteLockHolder } = await import('./write-lock-holder.js');
+    await fsp.mkdir(modelDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(modelDir, '.kb-write.lock.owner.json'),
+      JSON.stringify({
+        pid: process.pid,
+        started_at: new Date().toISOString(),
+        program: '/opt/private/dir/kb-reindex',
+        command: 'node /opt/private/dir/kb-reindex --token=abc', // pragma: allowlist secret gitleaks:allow
+      }),
+    );
+    const holder = await readWriteLockHolder(modelDir);
+    expect(holder?.owner?.command).toBe('kb-reindex');
+    expect(JSON.stringify(holder)).not.toContain('private');
+    expect(JSON.stringify(holder)).not.toContain('--token');
+  });
+
   it('add_document, delete_document and delete_document wait:true report the live lock owner and reindex run while the lock is held', async () => {
     const { withWriteLock } = await import('./write-lock.js');
     const { handleAddDocument, handleDeleteDocument } = await import('./mcp-document-mutations.js');

@@ -324,6 +324,18 @@
     },
     "$schema": "http://json-schema.org/draft-07/schema#"
   },
+  "reindex_status": {
+    "type": "object",
+    "properties": {
+      "model_name": {
+        "type": "string"
+      },
+      "knowledge_base_name": {
+        "type": "string"
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  },
   "retrieve_knowledge": {
     "type": "object",
     "properties": {

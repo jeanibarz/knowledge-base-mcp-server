@@ -43,7 +43,7 @@ describe('MCP tool JSON Schema contract', () => {
       await client.connect(clientTransport);
 
       const response = await client.listTools();
-      expect(response.tools).toHaveLength(13);
+      expect(response.tools).toHaveLength(14);
 
       const emitted = Object.fromEntries(
         response.tools

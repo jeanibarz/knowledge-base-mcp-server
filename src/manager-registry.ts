@@ -68,6 +68,11 @@ export class ManagerRegistry {
     this.createManager = options.createManager ?? defaultCreateManager;
   }
 
+  /** Cached manager for `modelId`, or undefined. Never constructs one and never touches recency. */
+  peek(modelId: string): FaissIndexManager | undefined {
+    return this.cache.get(modelId);
+  }
+
   /**
    * Resolve `modelId` to a `FaissIndexManager`, constructing on first
    * use. Throws if `model_name.txt` is missing for the (otherwise

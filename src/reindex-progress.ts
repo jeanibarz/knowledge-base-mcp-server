@@ -112,6 +112,13 @@ export interface ComputeReindexProgressOptions {
    * zero counts) so a resume check on a specific KB is never silently empty.
    */
   knowledgeBases?: readonly string[];
+  /**
+   * Skip the run-state lookup (`run_active` false, `run` null). The default
+   * `checkReindexRunState` may delete a dead run-state file; read-only callers
+   * (the MCP `reindex_status` tool) read the run state through a
+   * side-effect-free path instead.
+   */
+  skipRunState?: boolean;
 }
 
 export function reindexProgressFilePath(): string {
@@ -176,8 +183,10 @@ function fileStatusOf(status: ContextualSidecarStatus): ReindexFileStatus {
 export async function computeReindexProgress(
   options: ComputeReindexProgressOptions = {},
 ): Promise<ReindexProgress> {
-  const statuses = await readContextualSidecarStatuses();
-  const runState = await checkReindexRunState();
+  const statuses = await readContextualSidecarStatuses(options.knowledgeBases);
+  const runState = options.skipRunState === true
+    ? { alive: false, state: null }
+    : await checkReindexRunState();
 
   const byKb = new Map<string, ContextualSidecarStatus[]>();
   for (const status of statuses) {
