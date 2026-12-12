@@ -45,6 +45,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 
+import { minimatch } from 'minimatch';
 import { filterIngestablePaths } from './ingest-filter.js';
 import { logger } from './logger.js';
 
@@ -101,6 +102,8 @@ export class RecursiveKbWatcher {
   private readonly extraExtensions: readonly string[];
   private readonly excludePaths: readonly string[];
   private readonly forceNonRecursive: boolean;
+  /** Synthetic KB root for `isExcludedDirectory` probes; the filter only uses relative shapes. */
+  private readonly dirProbeRoot = path.resolve(path.sep, 'kb-root');
 
   private readonly states: Map<string, PerKbState> = new Map();
   private started = false;
@@ -358,6 +361,11 @@ export class RecursiveKbWatcher {
     // Same skip as `enumerateDirectories`: `.index/` and `.git/` are
     // indexer / vcs sidecars, never corpus.
     if (relFromKb.split(path.sep).some((segment) => segment.startsWith('.'))) return;
+    // Prune directories the ingest filter excludes wholesale (`node_modules/`,
+    // `logs/`, operator `excludePaths` like `vendor/**`) so no watch slot is
+    // spent on, and no scan descends into, a subtree that can never yield an
+    // ingestable file.
+    if (relFromKb !== '' && this.isExcludedDirectory(relFromKb)) return;
 
     const resolved = path.resolve(absPath);
     let st: fs.Stats;
@@ -382,6 +390,36 @@ export class RecursiveKbWatcher {
     // Subscribe before listing. Children created before subscription are in
     // the listing; children created afterward also produce a parent event.
     await this.scanDirectory(state, absPath, emitExisting);
+  }
+
+  /**
+   * True only when the ingest filter rejects EVERY path under `relDir`,
+   * whatever its name or extension. Two sources qualify:
+   *  - built-in directory rules (`logs/`, `tmp/`, sidecar segments), checked
+   *    with a probe: it is rejected only by segment rules, which do not depend
+   *    on the basename or extension;
+   *  - operator patterns shaped `<dir-glob>/**`, matched structurally against
+   *    `relDir` and each of its ancestors. File-shaped patterns such as
+   *    `**\/*.md` or `drafts/*\/*` can leave ingestable files beneath a
+   *    directory, so they never prune.
+   * Anything doubtful stays watched; `onRawFsEvent` still filters its events.
+   */
+  private isExcludedDirectory(relDir: string): boolean {
+    const probe = path.join(this.dirProbeRoot, relDir, 'probe.md');
+    if (filterIngestablePaths([probe], this.dirProbeRoot).length === 0) return true;
+    const segments = relDir.split(path.sep).filter((segment) => segment.length > 0);
+    for (const raw of this.excludePaths) {
+      const pattern = raw.trim();
+      if (!pattern.endsWith('/**')) continue;
+      const dirGlob = pattern.slice(0, -'/**'.length);
+      if (dirGlob.length === 0) continue;
+      for (let depth = 1; depth <= segments.length; depth += 1) {
+        if (minimatch(segments.slice(0, depth).join('/'), dirGlob, { dot: true, nonegate: true })) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private async scanDirectory(state: PerKbState, dir: string, emitExisting: boolean): Promise<void> {
