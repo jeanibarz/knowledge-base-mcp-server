@@ -384,9 +384,18 @@ export class LexicalIndex {
         : this.queryChunks(query, k, options);
       const dead = await deadSourceGuard.deadSources(hits.map((hit) => hit.metadata?.source));
       if (dead.size === 0) return hits;
+      let evicted = 0;
       for (const source of dead) {
         const relPath = path.relative(this.kbPath, source).split(path.sep).join('/');
-        if (this.entries.delete(relPath)) this.needsSave = true;
+        if (this.entries.delete(relPath)) {
+          this.needsSave = true;
+          evicted += 1;
+        }
+      }
+      if (evicted === 0) {
+        // A dead hit whose source maps to no entry key cannot be evicted;
+        // re-ranking would return it again forever. Drop it from this result.
+        return hits.filter((hit) => !dead.has(hit.metadata?.source as string));
       }
       this.chunkRankerCache.clear();
       this.sourceRankerCache.clear();

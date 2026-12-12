@@ -1835,6 +1835,12 @@ export class FaissIndexManager {
           });
         }
       }
+      // Issue #1401 — a KB whose enumeration failed this run must not be judged
+      // by its (partial) file list: its vectors are neither purged nor its
+      // sidecars removed.
+      const failedKbs = new Set(
+        enumerations.filter((entry) => entry.diagnostics.failure_count > 0).map((entry) => entry.kbName),
+      );
       const knowledgeBaseFiles = enumerations.map((entry) => ({
         knowledgeBaseName: entry.kbName,
         knowledgeBasePath: entry.kbPath,
@@ -2090,6 +2096,43 @@ export class FaissIndexManager {
           }
         },
       );
+      // Files whose chunk manifest is missing are only rebuild-worthy when
+      // vectors for them may already be committed: a stored hash sidecar or a
+      // docstore entry proves prior indexing. A brand-new file has neither, so
+      // its chunks can append without invalidating anything. The docstore set
+      // is built lazily — manifest misses are rare and the scan is O(ntotal)
+      // on first use only.
+      let committedFileKeys: Set<string> | null = null;
+      const fileHasCommittedVectors = (scan: IndexableScan): boolean => {
+        if (!this.faissIndex) return true;
+        if (committedFileKeys === null) {
+          committedFileKeys = new Set<string>();
+          for (const [, document] of this.faissIndex.docstoreEntries()) {
+            const metadata = document.metadata as Record<string, unknown> | undefined;
+            const source = metadata?.source;
+            if (typeof source === 'string' && source.length > 0) {
+              committedFileKeys.add(source);
+            }
+            // relativePath is stored root-relative (kbName/relPath), so it can
+            // disambiguate files whose absolute source moved between runs.
+            const kb = metadata?.knowledgeBase;
+            const rel = metadata?.relativePath;
+            if (typeof kb === 'string' && typeof rel === 'string') {
+              committedFileKeys.add(`${kb}::${rel}`);
+            }
+          }
+        }
+        return (
+          committedFileKeys.has(scan.filePath) ||
+          committedFileKeys.has(
+            `${scan.knowledgeBaseName}::${scan.knowledgeBaseName}/${scan.relativePath}`,
+          )
+        );
+      };
+      // Issue #1401 — files whose bytes match their sidecar but whose vectors are
+      // missing from the index (restored after a purge, or sidecars that outlived
+      // the vectors) are re-embedded instead of skipped forever.
+      const healPaths = new Set<string>();
       for (const scan of fileScanResults) {
         anyFileProcessed = true;
         runSummary.files_scanned += 1;
@@ -2161,6 +2204,17 @@ export class FaissIndexManager {
               : `File ${scan.filePath} has changed. Updating index...`,
           );
           extractionJobs.push(scan);
+        } else if (
+          this.faissIndex !== null &&
+          !fileHasCommittedVectors(scan) &&
+          ((await readChunkManifest(scan.chunkManifestPath))?.chunks.length ?? 0) > 0
+        ) {
+          healPaths.add(scan.filePath);
+          runSummary.files_changed += 1;
+          logger.info(
+            `File ${scan.filePath} is unchanged but has no vectors in the index. Re-embedding it...`,
+          );
+          extractionJobs.push(scan);
         } else {
           await recordQuarantineSuccess(scan.knowledgeBasePath, scan.relativePath);
           runSummary.files_unchanged += 1;
@@ -2184,7 +2238,7 @@ export class FaissIndexManager {
       if (semanticFlagMatches && !rebuildFromEmptyIndex && !forceReindex && extractionJobs.length > 0) {
         const skipped = new Set<string>();
         await mapBounded(extractionJobs, fsConcurrency, async (scan) => {
-          if (!isMarkdownSource(scan.filePath) || scan.storedHash === null) return;
+          if (!isMarkdownSource(scan.filePath) || scan.storedHash === null || healPaths.has(scan.filePath)) return;
           const previous = await readChunkManifest(scan.chunkManifestPath).catch(() => null);
           if (
             previous === null ||
@@ -2270,39 +2324,6 @@ export class FaissIndexManager {
           }
         },
       );
-      // Files whose chunk manifest is missing are only rebuild-worthy when
-      // vectors for them may already be committed: a stored hash sidecar or a
-      // docstore entry proves prior indexing. A brand-new file has neither, so
-      // its chunks can append without invalidating anything. The docstore set
-      // is built lazily — manifest misses are rare and the scan is O(ntotal)
-      // on first use only.
-      let committedFileKeys: Set<string> | null = null;
-      const fileHasCommittedVectors = (scan: IndexableScan): boolean => {
-        if (!this.faissIndex) return true;
-        if (committedFileKeys === null) {
-          committedFileKeys = new Set<string>();
-          for (const [, document] of this.faissIndex.docstoreEntries()) {
-            const metadata = document.metadata as Record<string, unknown> | undefined;
-            const source = metadata?.source;
-            if (typeof source === 'string' && source.length > 0) {
-              committedFileKeys.add(source);
-            }
-            // relativePath is stored root-relative (kbName/relPath), so it can
-            // disambiguate files whose absolute source moved between runs.
-            const kb = metadata?.knowledgeBase;
-            const rel = metadata?.relativePath;
-            if (typeof kb === 'string' && typeof rel === 'string') {
-              committedFileKeys.add(`${kb}::${rel}`);
-            }
-          }
-        }
-        return (
-          committedFileKeys.has(scan.filePath) ||
-          committedFileKeys.has(
-            `${scan.knowledgeBaseName}::${scan.knowledgeBaseName}/${scan.relativePath}`,
-          )
-        );
-      };
       for (const result of extractionResults) {
         const { scan } = result;
         if (!result.success) {
@@ -2335,7 +2356,7 @@ export class FaissIndexManager {
         if (documentsToAdd.length > 0) {
           const nextManifest = buildChunkManifest(documentsToAdd, scan.fileHash, result.semanticHash);
           let documentsForIndex = documentsToAdd;
-          if (!rebuildFromEmptyIndex && !forceReindex) {
+          if (!rebuildFromEmptyIndex && !forceReindex && !healPaths.has(scan.filePath)) {
             const previousManifest = await readChunkManifest(scan.chunkManifestPath);
             if (previousManifest === null) {
               if (scan.storedHash !== null || fileHasCommittedVectors(scan)) {
@@ -2392,7 +2413,7 @@ export class FaissIndexManager {
             }
           }
         } else {
-          if (!rebuildFromEmptyIndex && !forceReindex) {
+          if (!rebuildFromEmptyIndex && !forceReindex && !healPaths.has(scan.filePath)) {
             const previousManifest = await readChunkManifest(scan.chunkManifestPath);
             const hadCommittedVectors =
               previousManifest !== null
@@ -2617,6 +2638,7 @@ export class FaissIndexManager {
         purgedDeletedChunks = await this.purgeDeletedSourceVectors(
           scopedKnowledgeBase,
           markIndexMutated,
+          failedKbs,
         );
       }
       const documentsToAdd = changedFileDocuments.flatMap((entry) => entry.documents);
@@ -2997,22 +3019,38 @@ export class FaissIndexManager {
       // after the index no longer holds their vectors (saved above). A crash
       // before this point leaves orphan sidecars that the next refresh removes
       // here, so the purge always converges.
-      for (const { knowledgeBasePath } of knowledgeBaseFiles) {
-        try {
-          const removedSidecars = await removeOrphanSidecars(knowledgeBasePath);
-          if (removedSidecars.length > 0) {
-            logger.info(
-              `Removed ${removedSidecars.length} orphan sidecar(s) of deleted sources under ` +
-                `${knowledgeBasePath}.`,
+      // A sidecar survives while its source still has vectors in the index.
+      let indexedSources: Set<string> | null = null;
+      const isIndexed = (source: string): boolean => {
+        if (indexedSources === null) {
+          indexedSources = new Set<string>();
+          for (const [, doc] of this.faissIndex?.docstoreEntries() ?? []) {
+            const src = (doc.metadata as Record<string, unknown> | undefined)?.source;
+            if (typeof src === 'string') indexedSources.add(src);
+          }
+        }
+        return indexedSources.has(source);
+      };
+      await mapBounded(
+        knowledgeBaseFiles.filter(({ knowledgeBaseName }) => !failedKbs.has(knowledgeBaseName)),
+        fsConcurrency,
+        async ({ knowledgeBasePath }) => {
+          try {
+            const removedSidecars = await removeOrphanSidecars(knowledgeBasePath, isIndexed);
+            if (removedSidecars.length > 0) {
+              logger.info(
+                `Removed ${removedSidecars.length} orphan sidecar(s) of deleted sources under ` +
+                  `${knowledgeBasePath}.`,
+              );
+            }
+          } catch (orphanError: unknown) {
+            logger.warn(
+              `Could not remove orphan sidecars under ${knowledgeBasePath}: ` +
+                `${toError(orphanError).message}`,
             );
           }
-        } catch (orphanError: unknown) {
-          logger.warn(
-            `Could not remove orphan sidecars under ${knowledgeBasePath}: ` +
-              `${toError(orphanError).message}`,
-          );
-        }
-      }
+        },
+      );
       if (
         (semanticBackfillKbs.size > 0 || !semanticFlagMatches) &&
         !semanticBackfillIncomplete &&
@@ -3130,6 +3168,7 @@ export class FaissIndexManager {
   private async purgeDeletedSourceVectors(
     scopedKnowledgeBase: string | undefined,
     markIndexMutated: () => void,
+    excludeKbs: ReadonlySet<string>,
   ): Promise<number> {
     const adapter = this.faissIndex;
     if (adapter === null) return 0;
@@ -3141,7 +3180,12 @@ export class FaissIndexManager {
       }
       if (typeof metadata?.source === 'string') sources.add(metadata.source);
     }
-    const missing = await findMissingSources(sources, resolveFsConcurrency());
+    const missing = await findMissingSources(
+      sources,
+      resolveFsConcurrency(),
+      KNOWLEDGE_BASES_ROOT_DIR,
+      excludeKbs,
+    );
     if (missing.size === 0) return 0;
     markIndexMutated();
     const removed = await adapter.removeDocuments((doc) => {

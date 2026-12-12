@@ -67,20 +67,44 @@ async function sourceIsGone(source: string): Promise<boolean> {
   }
 }
 
+/** A KB directory is healthy when it exists and is a directory (stat follows symlinks). */
+async function kbDirIsHealthy(kbDir: string): Promise<boolean> {
+  try {
+    return (await fsp.stat(kbDir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Return the subset of `sources` whose file no longer exists. Sources that
  * are not checkable (see `isCheckableSource`) are never reported missing.
+ *
+ * A vanished KB directory (renamed, unmounted, replaced by a file, dangling
+ * symlink) says nothing about its files, so sources of such a KB, and of any
+ * KB in `excludeKbs` (e.g. enumeration failed this run), are never reported:
+ * purging them would drop vectors that come back with the directory.
  */
 export async function findMissingSources(
   sources: Iterable<string>,
   concurrency: number,
   rootDir: string = KNOWLEDGE_BASES_ROOT_DIR,
+  excludeKbs: ReadonlySet<string> = new Set(),
 ): Promise<Set<string>> {
   const unique = [...new Set(sources)].filter((source) => isCheckableSource(source, rootDir));
+  const kbOf = (source: string): string => path.relative(rootDir, source).split(path.sep)[0];
+  const kbHealth = new Map<string, boolean>();
+  for (const kb of new Set(unique.map(kbOf))) {
+    kbHealth.set(kb, !excludeKbs.has(kb) && (await kbDirIsHealthy(path.join(rootDir, kb))));
+  }
   const missing = new Set<string>();
-  await mapBounded(unique, concurrency, async (source) => {
-    if (await sourceIsGone(source)) missing.add(source);
-  });
+  await mapBounded(
+    unique.filter((source) => kbHealth.get(kbOf(source)) === true),
+    concurrency,
+    async (source) => {
+      if (await sourceIsGone(source)) missing.add(source);
+    },
+  );
   return missing;
 }
 
@@ -129,13 +153,21 @@ async function exists(filePath: string): Promise<boolean> {
 
 /**
  * Remove per-file hash sidecars and chunk manifests under `<kbPath>/.index/`
- * whose source file no longer exists. Ledgers and other top-level state files
- * are never touched, and a hash sidecar is recognised by content (a bare
- * SHA-256) so an unknown file is left alone. Idempotent, so it doubles as the
- * recovery step when a previous refresh crashed after saving the index but
- * before removing sidecars. Returns the removed sidecar paths.
+ * whose source file no longer exists AND whose vectors are gone from the index
+ * (`isIndexed(absoluteSource)` is false). Keeping sidecars of sources that
+ * still have vectors means a purge that did not happen (source outside the
+ * root, chunks untagged for a scoped refresh) is never silenced.
+ * Ledgers and other top-level state files are never touched, and a hash
+ * sidecar is recognised by content (a bare SHA-256). Nothing is removed when
+ * the KB directory itself is not a healthy directory. Idempotent, so it also
+ * finishes the job after a crash between the index save and this cleanup.
+ * Returns the removed sidecar paths.
  */
-export async function removeOrphanSidecars(kbPath: string): Promise<string[]> {
+export async function removeOrphanSidecars(
+  kbPath: string,
+  isIndexed: (absoluteSource: string) => boolean = () => false,
+): Promise<string[]> {
+  if (!(await kbDirIsHealthy(kbPath))) return [];
   const indexDir = path.join(kbPath, '.index');
   const files: string[] = [];
   await walkFiles(indexDir, files);
@@ -152,15 +184,19 @@ export async function removeOrphanSidecars(kbPath: string): Promise<string[]> {
       const isManifest = base.endsWith(CHUNK_MANIFEST_SUFFIX);
       // `a.chunks.json` is the manifest of `a`, but could also be the hash
       // sidecar of a source literally named `a.chunks.json`. Keep it if either
-      // source exists.
-      if (await exists(path.join(kbPath, relative))) continue;
-      if (isManifest) {
-        if (await exists(path.join(kbPath, relative.slice(0, -CHUNK_MANIFEST_SUFFIX.length)))) {
-          continue;
+      // source exists or still has vectors.
+      const candidates = [relative];
+      if (isManifest) candidates.push(relative.slice(0, -CHUNK_MANIFEST_SUFFIX.length));
+      let keep = false;
+      for (const candidate of candidates) {
+        const source = path.join(kbPath, candidate);
+        if (isIndexed(source) || (await exists(source))) {
+          keep = true;
+          break;
         }
-      } else if (!(await looksLikeHashSidecar(filePath))) {
-        continue;
       }
+      if (keep) continue;
+      if (!isManifest && !(await looksLikeHashSidecar(filePath))) continue;
       try {
         await fsp.rm(filePath, { force: true });
         removed.push(filePath);
@@ -183,6 +219,25 @@ export interface DeadSourceGuardOptions {
 
 const DEFAULT_GUARD_TTL_MS = 1000;
 const DEFAULT_GUARD_MAX_ENTRIES = 4096;
+/** Concurrent stats per query; a hung mount can stall at most this many. */
+const GUARD_STAT_CONCURRENCY = 16;
+/** Only the best-ranked this-many distinct sources of a window are checked. */
+const GUARD_MAX_SOURCES_PER_CALL = 256;
+/** A stat slower than this is treated as "alive" (fail open). */
+const GUARD_STAT_TIMEOUT_MS = 2000;
+
+async function sourceIsGoneBounded(source: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), GUARD_STAT_TIMEOUT_MS);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([sourceIsGone(source), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Query-time filter that hides hits whose source file no longer exists.
@@ -209,8 +264,12 @@ export class DeadSourceGuard {
     const now = this.now();
     const dead = new Set<string>();
     const toCheck: string[] = [];
+    let considered = 0;
     for (const source of new Set(sources)) {
       if (!isCheckableSource(source, rootDir)) continue;
+      // Rows arrive in rank order: on a very wide window only the best-ranked
+      // distinct sources are verified, the tail is left unchecked (fail open).
+      if ((considered += 1) > GUARD_MAX_SOURCES_PER_CALL) break;
       const cached = this.verdicts.get(source);
       if (cached !== undefined && now - cached.at < this.ttlMs) {
         if (cached.gone) dead.add(source);
@@ -219,12 +278,18 @@ export class DeadSourceGuard {
       }
     }
     if (toCheck.length > 0) {
-      if (this.verdicts.size + toCheck.length > this.maxEntries) this.verdicts.clear();
-      const verdicts = await Promise.all(toCheck.map((source) => sourceIsGone(source)));
+      const verdicts = await mapBounded(toCheck, GUARD_STAT_CONCURRENCY, sourceIsGoneBounded);
       toCheck.forEach((source, i) => {
+        this.verdicts.delete(source);
         this.verdicts.set(source, { gone: verdicts[i], at: now });
         if (verdicts[i]) dead.add(source);
       });
+      // Hard bound: evict the oldest verdicts (Map keeps insertion order).
+      while (this.verdicts.size > this.maxEntries) {
+        const oldest = this.verdicts.keys().next();
+        if (oldest.done) break;
+        this.verdicts.delete(oldest.value);
+      }
     }
     return dead;
   }

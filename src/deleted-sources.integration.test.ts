@@ -88,6 +88,7 @@ describe('deleted source purge (#1401)', () => {
   beforeEach(async () => {
     await fsp.rm(path.join(kbRoot, KB), { recursive: true, force: true });
     await fsp.rm(path.join(kbRoot, 'other'), { recursive: true, force: true });
+    await fsp.rm(path.join(kbRoot, `${KB}.aside`), { recursive: true, force: true });
     await fsp.rm(process.env.FAISS_INDEX_PATH as string, { recursive: true, force: true });
     guard.clear();
   });
@@ -250,5 +251,114 @@ describe('deleted source purge (#1401)', () => {
     expect(manager.getStats().chunkCountsByKb).toEqual({ [KB]: 2 });
     await manager.updateIndex(KB);
     expect(manager.getStats().chunkCountsByKb).toEqual({ [KB]: 1 });
+  });
+
+  it('keeps vectors while a KB directory is temporarily missing and serves them once it returns', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    const kbDir = path.join(kbRoot, KB);
+    const aside = path.join(tmpRoot, 'aside');
+
+    // Renamed away (unmounted / moved).
+    await fsp.rename(kbDir, aside);
+    await manager.updateIndex();
+    await manager.updateIndex(KB).catch(() => undefined);
+    expect(manager.getStats().totalChunks).toBe(2);
+    // Replaced by a plain file.
+    await fsp.writeFile(kbDir, 'not a directory');
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(2);
+    await fsp.rm(kbDir);
+    // Dangling symlink to an unmounted drive.
+    await fsp.symlink(path.join(tmpRoot, 'unmounted'), kbDir);
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(2);
+    await fsp.rm(kbDir);
+
+    await fsp.rename(aside, kbDir);
+    guard.clear();
+    const embedSpy = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(embedSpy)).toEqual([]);
+    } finally {
+      embedSpy.mockRestore();
+    }
+    expect(manager.getStats().totalChunks).toBe(2);
+    expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md', 'beta.md']);
+    const reloaded = await newManager();
+    expect(await sourcesOf(reloaded, BETA)).toEqual(['alpha.md', 'beta.md']);
+  });
+
+  it('re-embeds an unchanged file whose sidecars survived but whose vectors are gone', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    const indexDir = path.join(kbRoot, KB, '.index');
+    const savedHash = await fsp.readFile(path.join(indexDir, 'beta.md'));
+    const savedManifest = await fsp.readFile(path.join(indexDir, 'beta.md.chunks.json'));
+
+    await fsp.rm(betaFile);
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(1);
+
+    // The file comes back with the old sidecars (race / crash between the
+    // purge stat and the sidecar removal).
+    await writeDoc('beta.md', BETA);
+    await fsp.writeFile(path.join(indexDir, 'beta.md'), savedHash);
+    await fsp.writeFile(path.join(indexDir, 'beta.md.chunks.json'), savedManifest);
+    guard.clear();
+    const embedSpy = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(embedSpy)).toHaveLength(1);
+    } finally {
+      embedSpy.mockRestore();
+    }
+    expect(manager.getStats().totalChunks).toBe(2);
+    expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md', 'beta.md']);
+    // Converged: a further refresh embeds nothing.
+    const again = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(again)).toEqual([]);
+    } finally {
+      again.mockRestore();
+    }
+  });
+
+  it('leaves sidecars alone for a source that still has vectors', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    const betaFile = await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    // Vectors untagged for a scoped refresh: purge by scope skips them.
+    const adapter = (manager as unknown as { faissIndex: { docstoreDocuments(): Array<{ metadata: Record<string, unknown> }> } }).faissIndex;
+    for (const doc of adapter.docstoreDocuments()) {
+      if (String(doc.metadata.source).endsWith('beta.md')) delete doc.metadata.knowledgeBase;
+    }
+    await fsp.rm(betaFile);
+    await manager.updateIndex(KB);
+    expect(manager.getStats().totalChunks).toBe(2);
+    const indexDir = path.join(kbRoot, KB, '.index');
+    expect(await fsp.readdir(indexDir)).toEqual(expect.arrayContaining(['beta.md', 'beta.md.chunks.json']));
+  });
+
+  it('lexical query terminates when a dead hit maps to no entry key', async () => {
+    const kbPath = path.join(kbRoot, KB);
+    await fsp.mkdir(kbPath, { recursive: true });
+    const lexical = await LexicalIndex.load(KB, kbPath);
+    const controlled = lexical as unknown as { entries: Map<string, unknown> };
+    controlled.entries.set('stored-under-another-key.md', {
+      sha256: 'sha',
+      chunks: [{
+        pageContent: 'phantom marker text',
+        metadata: { source: path.join(kbPath, 'ghost.md'), relativePath: `${KB}/ghost.md`, chunkIndex: 0 },
+      }],
+    });
+    expect(await lexical.query('phantom marker', 3)).toEqual([]);
   });
 });

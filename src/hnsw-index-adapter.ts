@@ -231,6 +231,13 @@ export class HnswIndexAdapter implements SearchIndexAdapter {
    * positions here. Rebuild the graph from the surviving vectors read back
    * with `getPoint` (no re-embedding). The new index is built fully before
    * the swap, so a failure leaves this adapter unchanged.
+   *
+   * Cost: O(remaining vectors) — every survivor is copied into a JS array and
+   * re-inserted, synchronously per vector, while the caller holds the refresh
+   * lock. hnswlib's `markDelete` would avoid that, but marked labels would still
+   * count in `getCurrentCount()` and in the persisted docstore, breaking the
+   * count/docstore parity checks and every docstore scan, so it is not used.
+   * HNSW is opt-in; the flat/SQ8 FAISS path deletes natively.
    */
   async removeDocuments(predicate: (doc: Document) => boolean): Promise<number> {
     const keptDocuments: Document[] = [];

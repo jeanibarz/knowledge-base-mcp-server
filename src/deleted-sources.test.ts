@@ -46,7 +46,32 @@ describe('findMissingSources', () => {
   });
 });
 
+describe('findMissingSources KB health', () => {
+  it('never reports sources of a missing, non-directory or excluded KB', async () => {
+    await fsp.mkdir(path.join(root, 'ok'), { recursive: true });
+    await fsp.writeFile(path.join(root, 'file-kb'), 'x');
+    await fsp.mkdir(path.join(root, 'failed'), { recursive: true });
+    const sources = [
+      path.join(root, 'ok', 'gone.md'),
+      path.join(root, 'absent-kb', 'a.md'),
+      path.join(root, 'file-kb', 'a.md'),
+      path.join(root, 'failed', 'a.md'),
+    ];
+    const missing = await findMissingSources(sources, 4, root, new Set(['failed']));
+    expect([...missing]).toEqual([sources[0]]);
+  });
+});
+
 describe('DeadSourceGuard', () => {
+  it('keeps its verdict cache hard-bounded, evicting the oldest first', async () => {
+    const guard = new DeadSourceGuard({ maxEntries: 3, rootDir: root });
+    await fsp.mkdir(path.join(root, 'kb'), { recursive: true });
+    const files = ['a', 'b', 'c', 'd', 'e'].map((n) => path.join(root, 'kb', `${n}.md`));
+    await guard.deadSources(files);
+    expect((guard as unknown as { verdicts: Map<string, unknown> }).verdicts.size).toBe(3);
+    expect([...(guard as unknown as { verdicts: Map<string, unknown> }).verdicts.keys()]).toEqual(files.slice(2));
+  });
+
   it('caches verdicts for the TTL and re-stats afterwards', async () => {
     let clock = 1000;
     const guard = new DeadSourceGuard({ ttlMs: 500, now: () => clock, rootDir: root });
@@ -91,6 +116,8 @@ describe('removeOrphanSidecars', () => {
     // Unknown file with non-hash content: never touched.
     await fsp.writeFile(path.join(idx, 'sub', 'notes.txt'), 'not a hash');
 
+    // A source that still has vectors keeps its sidecars.
+    expect(await removeOrphanSidecars(kb, () => true)).toEqual([]);
     const removed = await removeOrphanSidecars(kb);
     expect(removed.map((p) => path.relative(idx, p)).sort()).toEqual([
       path.join('sub', 'gone.md'),
