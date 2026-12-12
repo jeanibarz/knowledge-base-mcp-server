@@ -732,6 +732,10 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     const quotedCases = [
       `user's note: password: token: "correct horse battery staple" (that's leaked)`,
       `say "password: token: 'correct horse battery staple'" please`,
+      `user's note: password: token: 'correct horse battery staple' (that's leaked)`,
+      `don't log password: token: 'correct horse battery staple'`,
+      `12" pipe: password: token: "correct horse battery staple"`,
+      `say "oops password: token: "correct horse battery staple""`,
     ];
     for (const input of quotedCases) {
       const { text } = redactSecrets(input);
@@ -741,5 +745,10 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     const alreadyRedacted = redactSecrets('password: token: "[REDACTED]"');
     expect(alreadyRedacted.text).toBe('password: [REDACTED] "[REDACTED]"');
     expect(alreadyRedacted.summary.total).toBe(1);
+
+    const prefixedSecret = redactSecrets('password: token: "[REDACTED]myrealpass123"');
+    expect(prefixedSecret.text).toBe('password: [REDACTED] "[REDACTED]"');
+    expect(prefixedSecret.text).not.toContain('myrealpass123');
+    expect(prefixedSecret.summary.by_type.key_value_secret).toBeGreaterThanOrEqual(2);
   });
 });

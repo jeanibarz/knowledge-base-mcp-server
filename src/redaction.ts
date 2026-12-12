@@ -78,9 +78,9 @@ function collectChainValues(input: string): CollectedChainValues {
     CHAIN_QUOTED_VALUE.lastIndex = end;
     const quoted = CHAIN_QUOTED_VALUE.exec(input);
     if (quoted) {
-      // Quoted values qualify on their inner text alone; skip already-redacted placeholders.
+      // Quoted values qualify on their inner text alone; skip the bare placeholder.
       const inner = quoted[0].slice(1, -1);
-      if (inner.length >= MIN_CHAIN_VALUE_LENGTH && !inner.startsWith(REDACTION_PLACEHOLDER)) {
+      if (inner.length >= MIN_CHAIN_VALUE_LENGTH && inner !== REDACTION_PLACEHOLDER) {
         if (quoted[1] === '"') values.doubleQuoted.add(quoted[0]);
         else values.singleQuoted.add(quoted[0]);
       }
@@ -89,7 +89,7 @@ function collectChainValues(input: string): CollectedChainValues {
     }
     CHAIN_BARE_VALUE.lastIndex = end;
     const bare = CHAIN_BARE_VALUE.exec(input)?.[0];
-    if (bare === undefined || bare.startsWith(REDACTION_PLACEHOLDER)) continue;
+    if (bare === undefined || bare === REDACTION_PLACEHOLDER) continue;
     if (!hasCredentialShape(bare)) continue;
     values.bare.add(bare);
     pos = end + bare.length;
@@ -97,9 +97,40 @@ function collectChainValues(input: string): CollectedChainValues {
   return values;
 }
 
-const DOUBLE_QUOTED_TOKEN = /"[^"\r\n]+"/g;
-const SINGLE_QUOTED_TOKEN = /'[^'\r\n]+'/g;
 const BARE_VALUE_TOKEN = /[^\s'",}]+/g;
+
+function replaceQuotedChainValues(
+  input: string,
+  quote: '"' | "'",
+  values: ReadonlySet<string>,
+): { text: string; count: number } {
+  if (values.size === 0) return { text: input, count: 0 };
+  let out = '';
+  let count = 0;
+  let lastCopied = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    const open = input.indexOf(quote, pos);
+    if (open === -1) break;
+    const close = input.indexOf(quote, open + 1);
+    if (close === -1) break;
+    const candidate = input.slice(open, close + 1);
+    if (!candidate.includes('\n') && !candidate.includes('\r') && values.has(candidate)) {
+      out += input.slice(lastCopied, open);
+      out += `${quote}${REDACTION_PLACEHOLDER}${quote}`;
+      count++;
+      lastCopied = close + 1;
+      pos = close + 1;
+    } else {
+      // Retry `close` as the next opening delimiter so an unpaired same-delimiter
+      // quote or apostrophe (`user's ... 'secret'`, `12" ... "secret"`) cannot
+      // swallow a quoted secret. Every delimiter is visited at most twice -> O(N).
+      pos = close;
+    }
+  }
+  if (count === 0) return { text: input, count: 0 };
+  return { text: out + input.slice(lastCopied), count };
+}
 
 function redactCollectedValues(
   output: string,
@@ -108,22 +139,14 @@ function redactCollectedValues(
   let text = output;
   let count = 0;
   // Separate passes by delimiter so a surrounding quoted string (JSON value,
-  // prose in quotes, or text between two apostrophes) cannot swallow and hide
-  // an inner bare or oppositely-quoted chain secret.
-  if (values.doubleQuoted.size > 0) {
-    text = text.replace(DOUBLE_QUOTED_TOKEN, (token: string) => {
-      if (!values.doubleQuoted.has(token)) return token;
-      count++;
-      return `"${REDACTION_PLACEHOLDER}"`;
-    });
-  }
-  if (values.singleQuoted.size > 0) {
-    text = text.replace(SINGLE_QUOTED_TOKEN, (token: string) => {
-      if (!values.singleQuoted.has(token)) return token;
-      count++;
-      return `'${REDACTION_PLACEHOLDER}'`;
-    });
-  }
+  // prose in quotes, or unpaired same/opposite-delimiter quotes/apostrophes)
+  // cannot swallow and hide an inner chain secret.
+  const dq = replaceQuotedChainValues(text, '"', values.doubleQuoted);
+  text = dq.text;
+  count += dq.count;
+  const sq = replaceQuotedChainValues(text, "'", values.singleQuoted);
+  text = sq.text;
+  count += sq.count;
   if (values.bare.size > 0) {
     text = text.replace(BARE_VALUE_TOKEN, (token: string) => {
       if (!values.bare.has(token)) return token;

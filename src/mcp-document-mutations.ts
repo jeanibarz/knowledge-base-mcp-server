@@ -628,10 +628,10 @@ export async function handleDeleteDocument(
           }
           throw rmError;
         }
+        deadSourceGuard.invalidate(documentPath);
         if (sidecarPath !== '') {
           await fsp.rm(sidecarPath, { force: true });
         }
-        deadSourceGuard.invalidate(documentPath);
         writePerformed = true;
       };
 

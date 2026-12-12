@@ -2266,17 +2266,6 @@ export class FaissIndexManager {
       // above already re-embedded only files that exist, so `faissIndex` is
       // fresh (or null) there and there is nothing to remove.
       let purgedDeletedChunks = 0;
-      if (!forceReindex) {
-        const diskGeneration = await this.readPersistedGenerationToken();
-        if (diskGeneration !== this.loadedPersistedGeneration) {
-          logger.info(
-            `Persisted index generation changed on disk for model ${this.modelId}; ` +
-              `reloading committed store before incremental update.`,
-          );
-          await this.reloadPersistedIndex();
-        }
-      }
-
       if (!forceReindex && this.faissIndex !== null) {
         purgedDeletedChunks = await this.purgeDeletedSourceVectors(
           scopedKnowledgeBase,
@@ -2823,6 +2812,7 @@ export class FaissIndexManager {
       // on (adapter, ntotal): a delete + add of equal chunk count keeps both unchanged.
       this.hasViewDocumentsCache = null;
       this.neighborIdentityCache = null;
+      this.metadataSidecarCache = null;
     }
     return removed;
   }

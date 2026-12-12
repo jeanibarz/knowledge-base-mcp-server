@@ -843,6 +843,7 @@ describe('mcp-document-mutations', () => {
         expect(guard.verdicts.has(target)).toBe(false);
       } finally {
         await release();
+        await fsp.rm(tempDir, { recursive: true, force: true });
       }
     });
   });
