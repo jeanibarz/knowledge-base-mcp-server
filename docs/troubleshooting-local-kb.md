@@ -233,7 +233,7 @@ When the call came from the MCP tools `add_document`, `delete_document` or `rein
 }}}
 ```
 
-`owner` comes from `.kb-write.lock.owner.json` and shows only the program name, never its arguments. `pid_alive` is `null` when the owner ran on another host. `reindex` appears only while a live `.reindex.run.json` exists (it records start time and KBs, not per-file counters). Either key may be absent, and the whole object is omitted when nothing readable is found; the error `code` is unchanged. A dead `pid_alive: false` owner means the lock is stale and clears on its own after the 10 s stale window.
+`owner` comes from `.kb-write.lock.owner.json` and shows only the program name, never its arguments. `pid_alive` is `null` when the owner ran on another host. `reindex` appears only while a live `.reindex.run.json` exists (it records start time and KBs, not per-file counters). Unlike `owner`, it is global to the index root, not per model, so it can describe a reindex running against a different model than the one that is locked. Older owner files written before this field existed show `command: null`. Either key may be absent, and the whole object is omitted when nothing readable is found; the error `code` is unchanged. A dead `pid_alive: false` owner means the lock is stale and clears on its own after the 10 s stale window.
 
 If read-only results are acceptable, keep working from the existing index and retry `--refresh` later. If the writer appears stuck, identify the shell, MCP client, or service that started a refresh before removing any lock file manually.
 

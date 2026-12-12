@@ -163,6 +163,7 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
       schema_version: 'kb.write-lock-owner.v1',
       pid: 2_147_483_000,
       command: `/usr/bin/node /opt/kb/build/cli.js reindex --api-key ${secret} OPENAI_API_KEY=${secret}`,
+      program: 'cli.js',
       cwd: '/home/someone/private',
       hostname: 'some-other-host',
       started_at: '2026-01-01T00:00:00.000Z',
@@ -185,12 +186,107 @@ describe('write-lock holder reporting (RFC 022 M0)', () => {
     expect(text).not.toContain('some-other-host');
   });
 
-  it('reduces argv to a program name', async () => {
-    const { programNameFromArgv } = await import('./write-lock-holder.js');
-    expect(programNameFromArgv('node /x/build/index.js --foo bar')).toBe('index.js');
-    expect(programNameFromArgv('/usr/local/bin/kb reindex')).toBe('kb');
-    expect(programNameFromArgv('node --inspect /x/a.js')).toBe('node');
-    expect(programNameFromArgv('')).toBeNull();
-    expect(programNameFromArgv(undefined)).toBeNull();
+  it('surfaces only the recorded program field, never parsing argv (space-in-path and secret fragments)', async () => {
+    const { WriteLockContentionError, writeLockOwnerPathFor } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    const { mcpErrorContent } = await import('./mcp-error-content.js');
+    await fsp.mkdir(modelDir, { recursive: true });
+    const secret = 'sk-live-SECRET123'; // pragma: allowlist secret gitleaks:allow
+    const ownerPath = writeLockOwnerPathFor(modelDir);
+    const make = () => new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    });
+    // New-style file: `program` is trusted, `command` is ignored.
+    await fsp.writeFile(ownerPath, JSON.stringify({
+      pid: process.pid,
+      command: `/usr/bin/node /Users/jane doe/${secret} dir/build/index.js --token ${secret}`,
+      program: 'index.js',
+      started_at: new Date().toISOString(),
+    }));
+    let text = mcpErrorContent(await attachWriteLockHolder(make())).text;
+    expect(JSON.parse(text).error.lock_holder.owner.command).toBe('index.js');
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain('jane');
+    // Old-style file (no `program`): command is null, nothing leaks.
+    await fsp.writeFile(ownerPath, JSON.stringify({
+      pid: process.pid,
+      command: `node ${secret}`,
+      started_at: new Date().toISOString(),
+    }));
+    text = mcpErrorContent(await attachWriteLockHolder(make())).text;
+    expect(JSON.parse(text).error.lock_holder.owner.command).toBeNull();
+    expect(text).not.toContain(secret);
+  });
+
+  it('the lock writer records a program field that is a bare name', async () => {
+    const { withWriteLock, writeLockOwnerPathFor } = await import('./write-lock.js');
+    await withWriteLock(modelDir, async () => {
+      const owner = JSON.parse(await fsp.readFile(writeLockOwnerPathFor(modelDir), 'utf-8'));
+      expect(owner.program).toBe(path.basename(process.argv[1] ?? process.argv0));
+      expect(owner.program).not.toContain('/');
+    });
+  });
+
+  it('does not follow symlinks, block on FIFOs, or read oversized owner files', async () => {
+    const { WriteLockContentionError, writeLockOwnerPathFor } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    await fsp.mkdir(modelDir, { recursive: true });
+    const ownerPath = writeLockOwnerPathFor(modelDir);
+    const make = () => new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    });
+    const valid = JSON.stringify({ pid: process.pid, program: 'x', started_at: new Date().toISOString() });
+
+    const target = path.join(tempDir, 'target.json');
+    await fsp.writeFile(target, valid);
+    await fsp.symlink(target, ownerPath);
+    expect((await attachWriteLockHolder(make())).holder).toBeUndefined();
+    await fsp.rm(ownerPath);
+
+    await fsp.writeFile(ownerPath, valid + ' '.repeat(70 * 1024));
+    expect((await attachWriteLockHolder(make())).holder).toBeUndefined();
+    await fsp.rm(ownerPath);
+
+    const { execFileSync } = await import('child_process');
+    execFileSync('mkfifo', [ownerPath]);
+    const t0 = Date.now();
+    expect((await attachWriteLockHolder(make())).holder).toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+
+  it('normalizes timestamps and bounds echoed run-state fields, without deleting the run-state file', async () => {
+    const { WriteLockContentionError } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    const started = new Date(Date.now() - 3_000);
+    await writeRunState(started.toString(), {
+      kbs_in_scope: Array.from({ length: 40 }, () => 'k'.repeat(1000)),
+    });
+    const err = await attachWriteLockHolder(new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    }));
+    expect(err.holder?.reindex?.started_at).toBe(new Date(Date.parse(started.toString())).toISOString());
+    expect(err.holder?.reindex?.kbs_in_scope).toHaveLength(32);
+    expect(err.holder?.reindex?.kbs_in_scope[0]).toHaveLength(128);
+
+    // A stale run-state is ignored but left on disk (the error path has no side effects).
+    const runFile = path.join(process.env.FAISS_INDEX_PATH!, '.reindex.run.json');
+    await writeRunState(new Date(Date.now() - 48 * 3_600_000).toISOString());
+    expect((await attachWriteLockHolder(new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    }))).holder).toBeUndefined();
+    await expect(fsp.stat(runFile)).resolves.toBeTruthy();
+
+    // Garbage timestamps are dropped, not echoed.
+    const { readWriteLockHolder } = await import('./write-lock-holder.js');
+    await writeRunState('not-a-date <script>');
+    expect(await readWriteLockHolder(modelDir)).toBeUndefined();
   });
 });

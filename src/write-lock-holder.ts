@@ -3,71 +3,108 @@
 //
 // Everything here is best-effort and additive: any missing, stale, corrupt or
 // unreadable input is skipped, and `attachWriteLockHolder` never throws, so
-// the original REFRESH_LOCK_BUSY error is never masked.
+// the original REFRESH_LOCK_BUSY error is never masked. The files are written
+// by other processes, so they are treated as untrusted: read only as bounded
+// regular files, and every echoed field is validated and length-capped.
 import * as fsp from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import * as os from 'os';
-import * as path from 'path';
 import { WriteLockContentionError, type WriteLockHolderInfo } from './errors.js';
 import { logger } from './logger.js';
 import { isPidAlive } from './process-liveness.js';
-import { checkReindexRunState } from './reindex-runner.js';
+import {
+  isRunStateActiveSync,
+  REINDEX_RUN_SCHEMA_VERSION,
+  runStateFilePath,
+  type RunStateFile,
+} from './reindex-run-state.js';
 import { writeLockOwnerPathFor } from './write-lock.js';
 
-const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'deno', 'tsx', 'ts-node']);
+const MAX_FILE_BYTES = 64 * 1024;
+const MAX_STRING_CHARS = 128;
+const MAX_KBS = 32;
 
 /**
- * The owner file records `process.argv.join(' ')`, which can contain API keys
- * or other secrets passed as flags. Reduce it to the program name only.
+ * Read and parse a small JSON file without following symlinks and without
+ * blocking on special files (FIFO, device). Returns undefined on any problem.
  */
-export function programNameFromArgv(command: unknown): string | null {
-  if (typeof command !== 'string') return null;
-  const tokens = command.split(/\s+/).filter((t) => t !== '');
-  if (tokens.length === 0) return null;
-  const nameOf = (token: string): string => path.basename(token);
-  const first = nameOf(tokens[0]);
-  const name = INTERPRETERS.has(first.replace(/\.exe$/i, '')) && tokens.length > 1 && !tokens[1].startsWith('-')
-    ? nameOf(tokens[1])
-    : first;
-  // A token containing '=' is an env-style assignment or flag value, not a program.
-  return name === '' || name.includes('=') ? null : name;
+async function readBoundedJson(file: string): Promise<Record<string, unknown> | undefined> {
+  let handle: fsp.FileHandle | undefined;
+  try {
+    // O_NONBLOCK keeps open() from hanging on a FIFO; O_NOFOLLOW rejects symlinks.
+    handle = await fsp.open(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOFOLLOW);
+    const st = await handle.stat();
+    if (!st.isFile() || st.size > MAX_FILE_BYTES) return undefined;
+    const buf = Buffer.alloc(st.size);
+    const { bytesRead } = await handle.read(buf, 0, st.size, 0);
+    const value: unknown = JSON.parse(buf.subarray(0, bytesRead).toString('utf-8'));
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
-function secondsSince(iso: unknown, now: number): number | null {
-  if (typeof iso !== 'string') return null;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? Math.max(0, Math.round((now - ms) / 1000)) : null;
+/** Parse an ISO-ish timestamp and re-serialize it; null when unparseable. */
+function normalizeTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > MAX_STRING_CHARS) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function secondsSince(iso: string | null, now: number): number | null {
+  return iso === null ? null : Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+}
+
+function boundedString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value.slice(0, MAX_STRING_CHARS) : null;
 }
 
 async function readOwner(resource: string, now: number): Promise<WriteLockHolderInfo['owner']> {
-  let parsed: Record<string, unknown>;
-  try {
-    const raw = await fsp.readFile(writeLockOwnerPathFor(resource), 'utf-8');
-    const value: unknown = JSON.parse(raw);
-    if (value === null || typeof value !== 'object') return undefined;
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
+  const parsed = await readBoundedJson(writeLockOwnerPathFor(resource));
+  if (parsed === undefined) return undefined;
   const pid = parsed.pid;
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
   const sameHost = typeof parsed.hostname !== 'string' || parsed.hostname === os.hostname();
+  const startedAt = normalizeTimestamp(parsed.started_at);
   return {
     pid,
-    command: programNameFromArgv(parsed.command),
-    started_at: typeof parsed.started_at === 'string' ? parsed.started_at : null,
-    held_for_seconds: secondsSince(parsed.started_at, now),
+    // Only the dedicated `program` field is trusted; `command` holds the full
+    // argv (possibly with secrets) and is never parsed or surfaced.
+    command: boundedString(parsed.program),
+    started_at: startedAt,
+    held_for_seconds: secondsSince(startedAt, now),
     pid_alive: sameHost ? isPidAlive(pid) : null,
   };
 }
 
+// Side-effect-free: unlike `checkReindexRunState`, never deletes the run-state
+// file or logs a zombie cleanup from the error path.
 async function readReindex(now: number): Promise<WriteLockHolderInfo['reindex']> {
-  const { alive, state } = await checkReindexRunState();
-  if (!alive || state === null) return undefined;
+  const parsed = await readBoundedJson(runStateFilePath());
+  if (parsed === undefined || parsed.schema_version !== REINDEX_RUN_SCHEMA_VERSION) return undefined;
+  const pid = parsed.pid;
+  const startedAt = normalizeTimestamp(parsed.started_at);
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || startedAt === null) return undefined;
+  if (!Array.isArray(parsed.kbs_in_scope)) return undefined;
+  if (parsed.hostname !== undefined && typeof parsed.hostname !== 'string') return undefined;
+  const state: Pick<RunStateFile, 'pid' | 'started_at' | 'hostname'> = {
+    pid,
+    started_at: startedAt,
+    hostname: parsed.hostname as string | undefined,
+  };
+  if (!isRunStateActiveSync(state, new Date(now), os.hostname())) return undefined;
   return {
-    pid: state.pid,
-    started_at: state.started_at,
-    elapsed_seconds: secondsSince(state.started_at, now),
-    kbs_in_scope: state.kbs_in_scope.filter((kb): kb is string => typeof kb === 'string'),
+    pid,
+    started_at: startedAt,
+    elapsed_seconds: secondsSince(startedAt, now),
+    kbs_in_scope: parsed.kbs_in_scope
+      .filter((kb): kb is string => typeof kb === 'string')
+      .slice(0, MAX_KBS)
+      .map((kb) => kb.slice(0, MAX_STRING_CHARS)),
   };
 }
 

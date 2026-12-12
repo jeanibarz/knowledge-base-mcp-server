@@ -108,7 +108,7 @@ export class ActiveModelResolutionError extends Error {
 export interface WriteLockHolderInfo {
   owner?: {
     pid: number;
-    /** Program name only (basename of the executable or script); never arguments. */
+    /** Program name only (basename of the script), as recorded by the lock writer; never arguments. Null for files written before this field existed. */
     command: string | null;
     started_at: string | null;
     held_for_seconds: number | null;
