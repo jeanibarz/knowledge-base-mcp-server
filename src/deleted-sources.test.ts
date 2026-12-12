@@ -62,6 +62,21 @@ describe('findMissingSources KB health', () => {
   });
 });
 
+describe('DeadSourceGuard stat budget', () => {
+  it('fails closed past the per-call budget and converges as verdicts are cached', async () => {
+    const guard = new DeadSourceGuard({ rootDir: root, ttlMs: 60_000 });
+    await fsp.mkdir(path.join(root, 'kb'), { recursive: true });
+    const files = Array.from({ length: 700 }, (_, i) => path.join(root, 'kb', `g${i}.md`));
+    const first = await guard.check(files);
+    expect(first.dead.size).toBe(512);
+    expect(first.unverified.size).toBe(188);
+    expect((await guard.deadSources(files)).size).toBe(700); // unverified are dropped too
+    const second = await guard.check(files);
+    expect(second.dead.size).toBe(700);
+    expect(second.unverified.size).toBe(0);
+  });
+});
+
 describe('DeadSourceGuard', () => {
   it('keeps its verdict cache hard-bounded, evicting the oldest first', async () => {
     const guard = new DeadSourceGuard({ maxEntries: 3, rootDir: root });

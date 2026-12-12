@@ -108,7 +108,12 @@ import { queryEmbeddingCache, type QueryCacheLookupStatus, type QueryCacheTeleme
 import { withSidecarLock, withWriteLock } from './write-lock.js';
 import { FaissStoreAdapter, type EmbeddedDocumentsBatch } from './faiss-store-adapter.js';
 import { HnswIndexAdapter } from './hnsw-index-adapter.js';
-import { deadSourceGuard, findMissingSources, removeOrphanSidecars } from './deleted-sources.js';
+import {
+  deadSourceGuard,
+  findMissingSources,
+  isCheckableSource,
+  removeOrphanSidecars,
+} from './deleted-sources.js';
 import type { SearchIndexAdapter } from './search-index-adapter.js';
 import {
   IngestQuarantineSnapshot,
@@ -1841,6 +1846,16 @@ export class FaissIndexManager {
       const failedKbs = new Set(
         enumerations.filter((entry) => entry.diagnostics.failure_count > 0).map((entry) => entry.kbName),
       );
+      // A KB directory with no files and no `.index/` looks like an empty
+      // mountpoint (or a freshly recreated directory), not a KB whose files were
+      // all deleted (that one still holds the sidecars of those files). Its
+      // vectors are kept; the retrieval guard still hides them while it is empty.
+      const purgeExcludedKbs = new Set(failedKbs);
+      for (const entry of enumerations) {
+        if (entry.filePaths.length === 0 && !(await pathExists(path.join(entry.kbPath, '.index')))) {
+          purgeExcludedKbs.add(entry.kbName);
+        }
+      }
       const knowledgeBaseFiles = enumerations.map((entry) => ({
         knowledgeBaseName: entry.kbName,
         knowledgeBasePath: entry.kbPath,
@@ -2129,6 +2144,24 @@ export class FaissIndexManager {
           )
         );
       };
+      // Issue #1401 — true when at least one stored source lives under the
+      // current KB root. A legacy index (no relativePath/knowledgeBase) whose
+      // root was relocated has none, and every file would look vectorless;
+      // healing then would duplicate the whole corpus, so it is skipped.
+      let indexReferencesCurrentRoot: boolean | null = null;
+      const indexIsUnderCurrentRoot = (): boolean => {
+        if (indexReferencesCurrentRoot === null) {
+          indexReferencesCurrentRoot = false;
+          for (const [, document] of this.faissIndex?.docstoreEntries() ?? []) {
+            const source = (document.metadata as Record<string, unknown> | undefined)?.source;
+            if (typeof source === 'string' && isCheckableSource(source)) {
+              indexReferencesCurrentRoot = true;
+              break;
+            }
+          }
+        }
+        return indexReferencesCurrentRoot;
+      };
       // Issue #1401 — files whose bytes match their sidecar but whose vectors are
       // missing from the index (restored after a purge, or sidecars that outlived
       // the vectors) are re-embedded instead of skipped forever.
@@ -2206,7 +2239,9 @@ export class FaissIndexManager {
           extractionJobs.push(scan);
         } else if (
           this.faissIndex !== null &&
+          scan.storedHash !== null &&
           !fileHasCommittedVectors(scan) &&
+          indexIsUnderCurrentRoot() &&
           ((await readChunkManifest(scan.chunkManifestPath))?.chunks.length ?? 0) > 0
         ) {
           healPaths.add(scan.filePath);
@@ -2413,6 +2448,19 @@ export class FaissIndexManager {
             }
           }
         } else {
+          if (healPaths.has(scan.filePath)) {
+            // Healed file that now yields no chunks: record the empty manifest
+            // so the next refresh does not re-chunk it again.
+            metadataOnlyFileUpdates.push({
+              knowledgeBasePath: scan.knowledgeBasePath,
+              relativePath: scan.relativePath,
+              filePath: scan.filePath,
+              indexFilePath: scan.indexFilePath,
+              chunkManifestPath: scan.chunkManifestPath,
+              fileHash: scan.fileHash,
+              manifest: buildChunkManifest([], scan.fileHash, result.semanticHash),
+            });
+          }
           if (!rebuildFromEmptyIndex && !forceReindex && !healPaths.has(scan.filePath)) {
             const previousManifest = await readChunkManifest(scan.chunkManifestPath);
             const hadCommittedVectors =
@@ -2638,7 +2686,7 @@ export class FaissIndexManager {
         purgedDeletedChunks = await this.purgeDeletedSourceVectors(
           scopedKnowledgeBase,
           markIndexMutated,
-          failedKbs,
+          purgeExcludedKbs,
         );
       }
       const documentsToAdd = changedFileDocuments.flatMap((entry) => entry.documents);

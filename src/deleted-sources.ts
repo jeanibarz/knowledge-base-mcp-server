@@ -221,8 +221,8 @@ const DEFAULT_GUARD_TTL_MS = 1000;
 const DEFAULT_GUARD_MAX_ENTRIES = 4096;
 /** Concurrent stats per query; a hung mount can stall at most this many. */
 const GUARD_STAT_CONCURRENCY = 16;
-/** Only the best-ranked this-many distinct sources of a window are checked. */
-const GUARD_MAX_SOURCES_PER_CALL = 256;
+/** At most this many uncached stats per call; cached verdicts are free. */
+const GUARD_MAX_STATS_PER_CALL = 512;
 /** A stat slower than this is treated as "alive" (fail open). */
 const GUARD_STAT_TIMEOUT_MS = 2000;
 
@@ -258,23 +258,29 @@ export class DeadSourceGuard {
     this.rootDir = options.rootDir;
   }
 
-  /** Sources (from `sources`) whose file is gone. */
-  async deadSources(sources: Iterable<unknown>): Promise<Set<string>> {
+  /**
+   * Classify `sources`. `dead` are verified gone. `unverified` are checkable
+   * sources past the per-call stat budget: they fail CLOSED, so callers drop
+   * them (and keep widening the window) rather than return a result that was
+   * never checked. Rows arrive in rank order, so the budget goes to the
+   * best-ranked sources first, and verdicts cached by earlier calls (each
+   * widening rung re-checks the same prefix) cost nothing.
+   */
+  async check(sources: Iterable<unknown>): Promise<{ dead: Set<string>; unverified: Set<string> }> {
     const rootDir = this.rootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
     const now = this.now();
     const dead = new Set<string>();
+    const unverified = new Set<string>();
     const toCheck: string[] = [];
-    let considered = 0;
     for (const source of new Set(sources)) {
       if (!isCheckableSource(source, rootDir)) continue;
-      // Rows arrive in rank order: on a very wide window only the best-ranked
-      // distinct sources are verified, the tail is left unchecked (fail open).
-      if ((considered += 1) > GUARD_MAX_SOURCES_PER_CALL) break;
       const cached = this.verdicts.get(source);
       if (cached !== undefined && now - cached.at < this.ttlMs) {
         if (cached.gone) dead.add(source);
-      } else {
+      } else if (toCheck.length < GUARD_MAX_STATS_PER_CALL) {
         toCheck.push(source);
+      } else {
+        unverified.add(source);
       }
     }
     if (toCheck.length > 0) {
@@ -291,7 +297,13 @@ export class DeadSourceGuard {
         this.verdicts.delete(oldest.value);
       }
     }
-    return dead;
+    return { dead, unverified };
+  }
+
+  /** Sources that must not be returned: verified gone, or not verifiable in budget. */
+  async deadSources(sources: Iterable<unknown>): Promise<Set<string>> {
+    const { dead, unverified } = await this.check(sources);
+    return new Set([...dead, ...unverified]);
   }
 
   /** Drop rows whose `metadata.source` file is gone. */

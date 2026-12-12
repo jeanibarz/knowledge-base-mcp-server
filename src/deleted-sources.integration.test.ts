@@ -361,4 +361,79 @@ describe('deleted source purge (#1401)', () => {
     });
     expect(await lexical.query('phantom marker', 3)).toEqual([]);
   });
+
+  it('keeps vectors of a KB that is an empty directory (mountpoint) and serves them when it is restored', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    const kbDir = path.join(kbRoot, KB);
+    const aside = path.join(tmpRoot, 'aside-mount');
+    await fsp.rename(kbDir, aside);
+    await fsp.mkdir(kbDir);
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(2);
+    await fsp.rm(kbDir, { recursive: true });
+    await fsp.rename(aside, kbDir);
+    guard.clear();
+    const embedSpy = spyOnEmbeddings(manager);
+    try {
+      await manager.updateIndex();
+      expect(chunkEmbedCalls(embedSpy)).toEqual([]);
+    } finally {
+      embedSpy.mockRestore();
+    }
+    expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md', 'beta.md']);
+  });
+
+  it('still purges a KB whose files were all deleted (its .index remains)', async () => {
+    const only = await writeDoc('alpha.md', ALPHA);
+    await writeDoc('keep.md', BETA);
+    const other = path.join(kbRoot, 'other', 'gamma.md');
+    await fsp.mkdir(path.dirname(other), { recursive: true });
+    await fsp.writeFile(other, `# gamma\n\n${GAMMA}\n`);
+    const manager = await newManager();
+    await manager.updateIndex();
+    await fsp.rm(other);
+    await fsp.rm(only);
+    await fsp.rm(path.join(kbRoot, KB, 'keep.md'));
+    await manager.updateIndex();
+    expect(manager.hasLoadedIndex).toBe(false);
+  });
+
+  it('does not duplicate the corpus when a legacy index points at a relocated root', async () => {
+    await writeDoc('alpha.md', ALPHA);
+    await writeDoc('beta.md', BETA);
+    const manager = await newManager();
+    await manager.updateIndex();
+    // Simulate a legacy docstore from another root: no relativePath/knowledgeBase.
+    const adapter = (manager as unknown as { faissIndex: { docstoreDocuments(): Array<{ metadata: Record<string, unknown> }> } }).faissIndex;
+    for (const doc of adapter.docstoreDocuments()) {
+      doc.metadata.source = String(doc.metadata.source).replace(kbRoot, '/old/root');
+      delete doc.metadata.relativePath;
+      delete doc.metadata.knowledgeBase;
+    }
+    await manager.updateIndex();
+    expect(manager.getStats().totalChunks).toBe(2);
+  });
+
+  it('never returns a deleted document after a bulk delete (fails closed past the stat budget)', async () => {
+    const total = 700;
+    for (let i = 0; i < total; i += 1) {
+      await writeDoc(`d${i}.md`, `unique note ${i} token${(i * 7919) % 10007}`);
+    }
+    const manager = await newManager();
+    await manager.updateIndex();
+    for (let i = 0; i < total; i += 1) {
+      if (i % 350 !== 0) await fsp.rm(path.join(kbRoot, KB, `d${i}.md`));
+    }
+    guard.clear();
+    for (const scope of [undefined, KB]) {
+      const hits = await manager.similaritySearch('unique note 5 token', 5, 100, scope);
+      for (const hit of hits) {
+        const n = Number(path.basename(String(hit.metadata.source)).slice(1, -3));
+        expect(n % 350).toBe(0);
+      }
+    }
+  });
 });

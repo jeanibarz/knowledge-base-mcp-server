@@ -376,14 +376,15 @@ export class LexicalIndex {
     // Issue #1401 — a file deleted since the last `refresh()` must not be
     // returned. Dead files found in the hits are evicted from the in-memory
     // entries and the query is re-ranked, so the remaining top-k is still
-    // full. Each pass evicts at least one file, so the loop terminates.
+    // full. A pass that evicts nothing returns, and every eviction shrinks the
+    // entries, so the loop terminates.
     for (;;) {
       if (k <= 0 || this.entries.size === 0) return [];
       const hits = unit === 'source'
         ? this.querySources(query, k, options)
         : this.queryChunks(query, k, options);
-      const dead = await deadSourceGuard.deadSources(hits.map((hit) => hit.metadata?.source));
-      if (dead.size === 0) return hits;
+      const { dead, unverified } = await deadSourceGuard.check(hits.map((hit) => hit.metadata?.source));
+      if (dead.size === 0 && unverified.size === 0) return hits;
       let evicted = 0;
       for (const source of dead) {
         const relPath = path.relative(this.kbPath, source).split(path.sep).join('/');
@@ -393,9 +394,13 @@ export class LexicalIndex {
         }
       }
       if (evicted === 0) {
-        // A dead hit whose source maps to no entry key cannot be evicted;
-        // re-ranking would return it again forever. Drop it from this result.
-        return hits.filter((hit) => !dead.has(hit.metadata?.source as string));
+        // Nothing could be evicted (a dead hit maps to no entry key, or only
+        // unverified hits remain): re-ranking would return the same hits
+        // forever. Return the hits that are neither dead nor unverified.
+        return hits.filter((hit) => {
+          const source = hit.metadata?.source as string;
+          return !dead.has(source) && !unverified.has(source);
+        });
       }
       this.chunkRankerCache.clear();
       this.sourceRankerCache.clear();
