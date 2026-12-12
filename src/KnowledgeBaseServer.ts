@@ -144,6 +144,7 @@ import {
   readKbWritePolicySummary,
   resolveEffectiveMutationPolicy,
 } from './kb-write-policy.js';
+import { attachWriteLockHolder } from './write-lock-holder.js';
 import { withWriteLock } from './write-lock.js';
 import { logger, closeLogFile } from './logger.js';
 import { toError } from './error-utils.js';
@@ -1467,7 +1468,7 @@ export class KnowledgeBaseServer {
         if (err.stack) {
           logger.error(err.stack);
         }
-        return { content: [mcpErrorContent(err)], isError: true };
+        return { content: [mcpErrorContent(await attachWriteLockHolder(err))], isError: true };
       }
     });
   }
