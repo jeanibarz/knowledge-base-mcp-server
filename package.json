@@ -148,7 +148,7 @@
     "@babel/core": "^8.1.5",
     "@babel/plugin-transform-dynamic-import": "^8.0.1",
     "@babel/plugin-transform-modules-commonjs": "^8.1.4",
-    "@commitlint/cli": "^21.2.3",
+    "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.3",
     "@huggingface/transformers": "^4.3.2",
     "@stryker-mutator/core": "^10.1.1",
