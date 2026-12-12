@@ -603,7 +603,7 @@ describe('KnowledgeBaseServer handlers', () => {
       // a premature resolution would have surfaced before we assert.
       await waitFor(() => updateIndexMock.mock.calls.length > 0);
       expect(updateIndexMock).toHaveBeenCalledTimes(1);
-      await new Promise((r) => setImmediate(r));
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
@@ -707,7 +707,7 @@ describe('KnowledgeBaseServer handlers', () => {
       // a premature resolution would have surfaced before we assert.
       await waitFor(() => updateIndexMock.mock.calls.length > 0);
       expect(updateIndexMock).toHaveBeenCalledTimes(1);
-      await new Promise((r) => setImmediate(r));
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
       expect(done).toBe(false);
       expect(similaritySearchMock).not.toHaveBeenCalled();
       gate.resolve();
