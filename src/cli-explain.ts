@@ -12,6 +12,8 @@
 import { readFileSync, realpathSync } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { FRONTMATTER_EXTRAS_WIRE_VISIBLE } from './config/retrieval.js';
+import { sanitizeMetadataForWire } from './formatter.js';
 import { FaissIndexManager, type SimilaritySearchTiming } from './FaissIndexManager.js';
 import { resolveActiveModel } from './model-resolution.js';
 import { resolveFaissIndexBinaryPath } from './model-storage-layout.js';
@@ -665,7 +667,10 @@ function formatMode(mode: number): string {
 }
 
 function extractFrontmatter(metadata: Record<string, unknown>): unknown {
-  const fm = metadata.frontmatter;
+  // RFC 011 §7.1 R1 / RFC 023: `extras` is stored but must not leave the
+  // process (bundles are shared, and `kb diagnose` copies this field on)
+  // unless the operator opted in.
+  const fm = sanitizeMetadataForWire(metadata, FRONTMATTER_EXTRAS_WIRE_VISIBLE).frontmatter;
   if (fm === undefined || fm === null) return null;
   return fm;
 }

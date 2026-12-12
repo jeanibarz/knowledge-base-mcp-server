@@ -678,6 +678,37 @@ describe('computeSemanticSourceHash (RFC 023)', () => {
     expect(hash(note(['title: T', 'tags: [a]']))).not.toBe(base);
   });
 
+  it('changes when a sibling PDF appears (pdf_path is stored chunk metadata)', async () => {
+    const { KNOWLEDGE_BASES_ROOT_DIR } = await import('./config.js');
+    const kbDir = path.join(KNOWLEDGE_BASES_ROOT_DIR, kbName);
+    await fsp.mkdir(kbDir, { recursive: true });
+    const mdPath = path.join(kbDir, 'paper-semhash.md');
+    const pdfPath = path.join(kbDir, 'paper-semhash.pdf');
+    const content = note(['title: T']);
+    try {
+      const without = computeSemanticSourceHash(mdPath, content, kbName);
+      await fsp.writeFile(pdfPath, '%PDF-1.4');
+      const withPdf = computeSemanticSourceHash(mdPath, content, kbName);
+      expect(withPdf).toBeDefined();
+      expect(withPdf).not.toBe(without);
+    } finally {
+      await fsp.rm(pdfPath, { force: true });
+    }
+  });
+
+  it('changes when the retrieval-view configuration changes', () => {
+    const before = process.env.KB_RETRIEVAL_VIEWS;
+    try {
+      delete process.env.KB_RETRIEVAL_VIEWS;
+      const base = hash(note(['title: T']));
+      process.env.KB_RETRIEVAL_VIEWS = 'section';
+      expect(hash(note(['title: T']))).not.toBe(base);
+    } finally {
+      if (before === undefined) delete process.env.KB_RETRIEVAL_VIEWS;
+      else process.env.KB_RETRIEVAL_VIEWS = before;
+    }
+  });
+
   it('changes when the chunking configuration changes', () => {
     const before = process.env.KB_CHUNK_SIZE;
     try {

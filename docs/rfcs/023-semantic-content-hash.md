@@ -126,8 +126,18 @@ no embedding at all. Upgrading therefore costs zero re-embeds:
 | has `semantic_sha256` | same | unchanged (fast path, no parse) |
 | has `semantic_sha256` | different, semantic hash equal | no chunk/embed; advance byte hash + manifest |
 | has `semantic_sha256` | different, semantic hash differs | re-embed (normal path) |
-| no `semantic_sha256` | same | unchanged; **backfill** `semantic_sha256` (manifest rewrite only) |
+| no `semantic_sha256` | same | unchanged; **backfill** `semantic_sha256` only if re-chunking today reproduces the stored chunks (manifest rewrite only), else leave it absent |
 | no `semantic_sha256` | different | re-embed (normal path); new manifest carries a semantic hash |
+
+The backfill must not vouch for chunks it did not build. The stored chunks
+reflect the file and settings of indexing time (for example a different
+`KB_CHUNK_SIZE`), while the semantic hash is computed from today's file and
+settings. So the backfill re-chunks the file (no embedding, no LLM, no secret
+scan) and records `semantic_sha256` only when every stored chunk's
+`chunkIndex`/`textHash`/`metadataHash` matches. With contextual retrieval on,
+`metadataHash` also contains the stored preface, which cannot be reproduced
+without the LLM cache, so only the chunk layout and text are compared. A
+mismatch leaves the field absent and the next real change re-embeds, as today.
 
 The backfill runs once per KB per model: after a clean pass the KB name
 is recorded in `<model dir>/semantic-backfill.json`, so later refreshes
@@ -222,12 +232,19 @@ The hash therefore includes `extras` only when
 hash input. Consequences, stated plainly:
 
 - With the flag off (default), stored `extras` of a semantically
-  unchanged file can lag behind the file. Nothing can observe them.
-- Turning the flag on changes every file's semantic hash. A file whose
-  bytes are unchanged is not re-hashed (the byte-hash fast path), so
-  the first real edit of each file after the flip re-embeds it, which
-  also refreshes its `extras`. Operators who flip the flag and want
-  `extras` current immediately should run `kb reindex` (or the `reindex_knowledge_base` tool), which forces a rebuild.
+  unchanged file can lag behind the file. Responses strip them, and the
+  `kb explain --repro-bundle` / `kb diagnose` bundles apply the same
+  stripping (they previously wrote raw metadata, `extras` included).
+- The flag value used for the stored hashes is recorded in
+  `<model dir>/semantic-backfill.json` (`extras_wire_visible`). When the
+  current process's value differs from the record (or there is no record),
+  stored semantic equality is ignored for that refresh, so changed files
+  take the normal re-embed path (which re-stores `extras`) and the record is
+  then updated. Processes with different values therefore degrade to the
+  byte-hash behaviour instead of serving stale `extras`. A file whose bytes
+  are unchanged is never re-read (the byte-hash fast path), so its stored
+  `extras` refresh at its next real edit. Operators who flip the flag and
+  want `extras` current immediately should run `kb reindex` (or the `reindex_knowledge_base` tool), which forces a rebuild.
 - Stamps that are non-string (a nested `kbm:` map) never enter `extras`
   at all and were already embedding-free; they now also skip chunking.
 
@@ -258,3 +275,17 @@ paths). (4) The one-time backfill described above.
 markdown file per KB per model (no embedding, no FAISS save), plus a
 manifest rewrite for each file; steady state adds one manifest read and
 one parse per *byte-changed* markdown file.
+
+**Not triggered by stamps.** A frontmatter stamp does not, and is not meant
+to, pick up changes to settings that affect stored chunks only at index time:
+`KB_CONTEXTUAL_RETRIEVAL`, `KB_EMBEDDING_TASK_PREFIXES`, and retries of
+chunks whose preface generation failed (null prefaces). Those apply on the
+next real edit of a file; use `kb reindex --with-context` to apply them to
+the whole corpus.
+
+**One source for chunks and hash.** `buildChunkDocumentsWithSemanticHash`
+computes the hash from the same prepared source the chunks are built from,
+before the (slow) preface wait, so sibling-PDF detection cannot differ
+between the two. The pre-check compares via `computeSemanticSourceHash` on
+the freshly loaded content; the hash stored for a re-embedded file always
+comes from the build itself.

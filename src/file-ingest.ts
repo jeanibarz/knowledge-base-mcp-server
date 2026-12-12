@@ -339,15 +339,22 @@ export function computeSemanticSourceHash(
   knowledgeBaseName: string,
   options: { extrasWireVisible?: boolean } = {},
 ): string | undefined {
-  const extrasWireVisible = options.extrasWireVisible ?? FRONTMATTER_EXTRAS_WIRE_VISIBLE;
-  let prepared: PreparedIndexSource;
   try {
     if (!isMarkdownSource(filePath)) return undefined;
-    prepared = prepareIndexSource(filePath, content, knowledgeBaseName);
+    return semanticHashOfPreparedSource(
+      prepareIndexSource(filePath, content, knowledgeBaseName),
+      options.extrasWireVisible ?? FRONTMATTER_EXTRAS_WIRE_VISIBLE,
+    );
   } catch {
     return undefined;
   }
-  if (!prepared.frontmatterSafeForLlm) return undefined;
+}
+
+function semanticHashOfPreparedSource(
+  prepared: PreparedIndexSource,
+  extrasWireVisible: boolean,
+): string | undefined {
+  if (!prepared.isMarkdown || !prepared.frontmatterSafeForLlm) return undefined;
 
   // `source` is an absolute path (a KB root move purges sidecars separately);
   // `relativePath` already identifies the file.
@@ -378,17 +385,36 @@ export function computeSemanticSourceHash(
   );
 }
 
+export interface ChunkDocumentsWithSemanticHash {
+  documents: Document[];
+  /** Semantic hash of the SAME prepared source the documents were built from. */
+  semanticHash: string | undefined;
+}
+
 export async function buildChunkDocuments(
   filePath: string,
   content: string,
   knowledgeBaseName: string,
   options: BuildChunkDocumentsOptions = {},
 ): Promise<Document[]> {
+  return (await buildChunkDocumentsWithSemanticHash(filePath, content, knowledgeBaseName, options))
+    .documents;
+}
+
+export async function buildChunkDocumentsWithSemanticHash(
+  filePath: string,
+  content: string,
+  knowledgeBaseName: string,
+  options: BuildChunkDocumentsOptions = {},
+): Promise<ChunkDocumentsWithSemanticHash> {
   const generateContextualPrefaces = options.generateContextualPrefaces ?? true;
   const enforceSecretScan = options.enforceSecretScan ?? true;
   const { chunkSize, chunkOverlap } = resolveChunkSize();
-  const { isMarkdown, body, liftedFrontmatter, relativePath, sharedMetadata } =
-    prepareIndexSource(filePath, content, knowledgeBaseName);
+  const prepared = prepareIndexSource(filePath, content, knowledgeBaseName);
+  const { isMarkdown, body, liftedFrontmatter, relativePath, sharedMetadata } = prepared;
+  // Hashed before the (slow) preface wait, from the very source the chunks
+  // are built from, so sibling-PDF detection cannot differ between the two.
+  const semanticHash = semanticHashOfPreparedSource(prepared, FRONTMATTER_EXTRAS_WIRE_VISIBLE);
   const splitter = isMarkdown
     ? new MarkdownTextSplitter({
         chunkSize,
@@ -475,7 +501,10 @@ export async function buildChunkDocuments(
       ...(typeof preface === 'string' && preface.length > 0 ? { contextual_preface: preface } : {}),
     };
   }
-  return buildRetrievalViewDocuments(documents, resolveRetrievalViews());
+  return {
+    documents: buildRetrievalViewDocuments(documents, resolveRetrievalViews()),
+    semanticHash,
+  };
 }
 
 /**

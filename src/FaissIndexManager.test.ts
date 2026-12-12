@@ -6426,6 +6426,8 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     EMBEDDING_PROVIDER: process.env.EMBEDDING_PROVIDER,
     HUGGINGFACE_API_KEY: process.env.HUGGINGFACE_API_KEY,
     KB_REFRESH_QUIESCE_MS: process.env.KB_REFRESH_QUIESCE_MS,
+    KB_CHUNK_SIZE: process.env.KB_CHUNK_SIZE,
+    KB_CHUNK_OVERLAP: process.env.KB_CHUNK_OVERLAP,
   };
 
   beforeEach(() => {
@@ -6591,11 +6593,58 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
   it('migration: a legacy manifest whose bytes changed has no semantic hash to compare, so it re-embeds once and gains one', async () => {
     const t = await setup(note(['title: T']));
     await fsp.writeFile(t.manifestPath, JSON.stringify({ ...JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')), semantic_sha256: undefined }));
-    await fsp.writeFile(path.join(t.modelDir, 'semantic-backfill.json'), JSON.stringify({ schema_version: 'kb.semantic-backfill.v1', kbs: ['default'] }));
+    await fsp.writeFile(path.join(t.modelDir, 'semantic-backfill.json'), JSON.stringify({ schema_version: 'kb.semantic-backfill.v1', kbs: ['default'], extras_wire_visible: false }));
     t.clearCalls();
     await fsp.writeFile(t.docPath, note(['title: T', 'document_id: new']));
     await t.manager.updateIndex('default');
     expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
     expect((await t.readManifest()).semantic_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('backfill does not claim a semantic hash for chunks built under different settings (KB_CHUNK_SIZE changed across the upgrade)', async () => {
+    process.env.KB_CHUNK_SIZE = '80';
+    process.env.KB_CHUNK_OVERLAP = '0';
+    const paragraph = (label: string) => `${label} ${'stable words '.repeat(12)}`;
+    const body = [paragraph('alpha'), paragraph('beta'), paragraph('gamma')].join('\n\n');
+    const t = await setup(note(['title: T'], body));
+    const stored = JSON.parse(await fsp.readFile(t.manifestPath, 'utf-8')) as { chunks: unknown[] };
+    expect(stored.chunks.length).toBeGreaterThan(1);
+
+    // Simulate the pre-upgrade state, then upgrade with a different chunk size.
+    await fsp.writeFile(t.manifestPath, JSON.stringify({ ...stored, source_sha256: (await t.readManifest()).source_sha256, semantic_sha256: undefined }));
+    await fsp.rm(path.join(t.modelDir, 'semantic-backfill.json'), { force: true });
+    process.env.KB_CHUNK_SIZE = '2000';
+    t.clearCalls();
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect((await t.readManifest()).semantic_sha256).toBeUndefined();
+
+    // The stamp must now re-chunk (stale 80-char chunks would be wrong).
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: new'], body));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect((await t.readManifest()).semantic_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('ignores stored semantic equality when the recorded FRONTMATTER_EXTRAS_WIRE_VISIBLE differs, then updates the record', async () => {
+    const t = await setup(note(['title: T']));
+    const recordPath = path.join(t.modelDir, 'semantic-backfill.json');
+    const record = JSON.parse(await fsp.readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+    expect(record.extras_wire_visible).toBe(false);
+    await fsp.writeFile(recordPath, JSON.stringify({ ...record, extras_wire_visible: true }));
+    t.clearCalls();
+
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped']));
+    await t.manager.updateIndex('default');
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+    const updated = JSON.parse(await fsp.readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+    expect(updated.extras_wire_visible).toBe(false);
+
+    // Back in sync: the next stamp is free again.
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped-again']));
+    await t.manager.updateIndex('default');
+    expect(t.embeddedTexts()).toHaveLength(0);
   });
 });
