@@ -995,7 +995,7 @@ const PREFACE_REJECTION_CODES: Record<PrefaceRejectionReason, ContextualErrorCod
 
 // Transient (so the shared client retries it) failure that carries the sidecar
 // error code chosen by the validator; `classifyLlmError` honours it verbatim.
-class PrefaceRejectionError extends LlmClientError {
+export class PrefaceRejectionError extends LlmClientError {
   readonly errorCode: ContextualErrorCode;
 
   constructor(message: string, errorCode: ContextualErrorCode) {
@@ -1030,7 +1030,7 @@ const REFUSAL_PREFIXES = [
   'i apologize',
 ];
 
-function classifyLlmError(err: unknown): ContextualErrorCode {
+export function classifyLlmError(err: unknown): ContextualErrorCode {
   if (!(err instanceof Error)) return 'llm_unreachable';
   if (err instanceof PrefaceRejectionError) return err.errorCode;
   const message = err.message.toLowerCase();

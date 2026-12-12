@@ -658,14 +658,16 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
 
-    const cases: Array<[string, () => Response, string]> = [
-      ['empty', () => llmResponse('   '), 'llm_malformed'],
-      ['oversize', () => llmResponse('a'.repeat(601)), 'llm_malformed'],
-      ['refusal', () => llmResponse('I cannot help with that request'), 'llm_refusal'],
-      ['truncated (finish_reason=length)', () => lengthResponse('A cut off pref', 'length'), 'llm_truncated'],
+    const cases: Array<[string, string, () => Response]> = [
+      // Whitespace-only replies are rejected by llm-client before the preface
+      // validator runs; the validator's own empty branch is covered below.
+      ['whitespace-only', 'llm_malformed', () => llmResponse('   ')],
+      ['oversize', 'llm_malformed', () => llmResponse('a'.repeat(601))],
+      ['refusal', 'llm_refusal', () => llmResponse('I cannot help with that request')],
+      ['truncated (finish_reason=length)', 'llm_truncated', () => lengthResponse('A cut off pref', 'length')],
     ];
 
-    it.each(cases)('%s is recorded as %s', async (_label, respond, expectedCode) => {
+    it.each(cases)('%s is recorded as %s', async (_label, expectedCode, respond) => {
       FETCH_MOCK.mockImplementation(async () => respond());
       const { resolveContextualPrefaces, sidecarPathFor } = await loadModule();
       const source = path.join(tempDir, 'note.md');
@@ -681,6 +683,18 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
       expect(result).toEqual([null]);
       const parsed = JSON.parse(await fsp.readFile(sidecarPathFor(source, 'alpha'), 'utf-8'));
       expect(parsed.chunks[0]).toMatchObject({ preface: null, error_code: expectedCode });
+    });
+
+    it('classifyLlmError honours the explicit code over misleading message text', async () => {
+      const { classifyLlmError, PrefaceRejectionError } = await loadModule();
+      expect(
+        classifyLlmError(
+          new PrefaceRejectionError('failed sanity checks (refusal / oversize)', 'llm_malformed'),
+        ),
+      ).toBe('llm_malformed');
+      expect(
+        classifyLlmError(new PrefaceRejectionError('totally unrelated text', 'llm_refusal')),
+      ).toBe('llm_refusal');
     });
   });
 
