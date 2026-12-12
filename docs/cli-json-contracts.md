@@ -601,8 +601,8 @@ Stdout/stderr and exit codes:
   `path:line:column:preview` lines to stdout, writes parser/runtime diagnostics
   to stderr, and uses the same search exit-code classes.
 
-Source and test anchors: `src/cli-search.ts:262-320`,
-`src/cli-search.ts:762-785`, `src/cli-search.ts:985-999`,
+Source and test anchors: `src/cli-search-format.ts::buildDenseSearchJsonPayload`,
+`src/cli-search-output.ts::reportFailure`, `src/cli-search-lexical.ts::runLexicalSearch`,
 `src/formatter.ts:136-213`, `src/search-errors-core.ts::formatKbSearchFailureJson`,
 `src/formatter.test.ts:161-213`, `src/search-errors-core.test.ts:12-60`.
 
@@ -676,11 +676,11 @@ the first bad row: a rejected or input/configuration failure contributes `2`,
 other classified failures contribute `1`, and the process exits with the
 maximum contribution observed across all rows (`0` when all rows succeed).
 
-Source anchors: `src/cli-search.ts:2090` (schema version),
-`src/cli-search.ts:2115-2322` (row loop, dense-only rejection, envelopes),
-`src/cli-search.ts:2423-2530` (input record parser),
-`src/cli-search.ts:2547-2570` (failure envelope writer),
-`src/cli-search.ts:2631-2637` (neighbor-context bounds).
+Source anchors: `src/cli-search-batch.ts:76` (schema version),
+`src/cli-search-batch.ts:101-315` (row loop, dense-only rejection, envelopes),
+`src/cli-search-batch.ts:410-518` (input record parser),
+`src/cli-search-batch.ts:534-557` (failure envelope writer),
+`src/cli-search-batch.ts:620-625` (neighbor-context bounds).
 
 ## `kb ask`
 
