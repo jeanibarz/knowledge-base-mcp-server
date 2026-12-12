@@ -436,4 +436,26 @@ describe('deleted source purge (#1401)', () => {
       }
     }
   });
+
+  it('a scoped search in a multi-KB index returns k results when nothing was deleted', async () => {
+    for (let i = 0; i < 1200; i += 1) {
+      await writeDoc(`b${i}.md`, `big note ${i} alpha${i % 97}`);
+    }
+    for (let i = 0; i < 20; i += 1) {
+      const file = path.join(kbRoot, 'other', `s${i}.md`);
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(file, `# s${i}\n\nsmall memo ${i} zeta${i}\n`);
+    }
+    const manager = await newManager();
+    await manager.updateIndex();
+    guard.clear();
+    // The query matches the big KB, so out-of-scope rows dominate the raw window;
+    // they must not consume the guard's stat budget.
+    for (const query of ['big note 5 alpha5', 'big note 77 alpha77', 'unrelated words']) {
+      guard.clear();
+      const hits = await manager.similaritySearch(query, 10, 1e9, 'other');
+      expect(hits).toHaveLength(10);
+      for (const hit of hits) expect(String(hit.metadata.source)).toContain(`${path.sep}other${path.sep}`);
+    }
+  });
 });

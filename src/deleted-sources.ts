@@ -221,9 +221,19 @@ const DEFAULT_GUARD_TTL_MS = 1000;
 const DEFAULT_GUARD_MAX_ENTRIES = 4096;
 /** Concurrent stats per query; a hung mount can stall at most this many. */
 const GUARD_STAT_CONCURRENCY = 16;
+/** Rows verified per round in `filterLiveRows`. */
+const GUARD_CHUNK = 32;
 /** At most this many uncached stats per call; cached verdicts are free. */
 const GUARD_MAX_STATS_PER_CALL = 512;
-/** A stat slower than this is treated as "alive" (fail open). */
+/**
+ * A stat slower than this is treated as "alive" (fail open): the one deliberate
+ * exception to the guard failing closed, so a hung mount cannot stall retrieval.
+ * Caveat: the timeout abandons the promise, not the syscall. `fs.stat` runs on
+ * the libuv threadpool (4 threads by default), so up to GUARD_STAT_CONCURRENCY
+ * stats hung on a dead NFS/FUSE mount can occupy every thread until the kernel
+ * gives up, delaying other file I/O in the process. Verdicts are cached, which
+ * limits repeats, but the exposure is real.
+ */
 const GUARD_STAT_TIMEOUT_MS = 2000;
 
 async function sourceIsGoneBounded(source: string): Promise<boolean> {
@@ -266,7 +276,10 @@ export class DeadSourceGuard {
    * best-ranked sources first, and verdicts cached by earlier calls (each
    * widening rung re-checks the same prefix) cost nothing.
    */
-  async check(sources: Iterable<unknown>): Promise<{ dead: Set<string>; unverified: Set<string> }> {
+  async check(
+    sources: Iterable<unknown>,
+    statBudget: number = GUARD_MAX_STATS_PER_CALL,
+  ): Promise<{ dead: Set<string>; unverified: Set<string>; used: number }> {
     const rootDir = this.rootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
     const now = this.now();
     const dead = new Set<string>();
@@ -277,7 +290,7 @@ export class DeadSourceGuard {
       const cached = this.verdicts.get(source);
       if (cached !== undefined && now - cached.at < this.ttlMs) {
         if (cached.gone) dead.add(source);
-      } else if (toCheck.length < GUARD_MAX_STATS_PER_CALL) {
+      } else if (toCheck.length < statBudget) {
         toCheck.push(source);
       } else {
         unverified.add(source);
@@ -297,7 +310,39 @@ export class DeadSourceGuard {
         this.verdicts.delete(oldest.value);
       }
     }
-    return { dead, unverified };
+    return { dead, unverified, used: toCheck.length };
+  }
+
+  /**
+   * Keep the rows whose source is verified live, in rank order, stopping once
+   * `want` live rows are found. Rows are verified in chunks so a query that
+   * needs few rows stats few files. The per-call budget covers all chunks; once
+   * it is spent, uncached rows are dropped (`dropped` is set), never returned
+   * unverified. `dropped` is also set for rows whose file is gone, so callers
+   * know to widen their window.
+   *
+   * The 2 s per-stat timeout is the one deliberate exception to fail-closed: a
+   * hung mount must not stall retrieval, so a timed-out stat counts as live.
+   */
+  async filterLiveRows<T>(
+    rows: readonly T[],
+    want: number,
+    sourceOf: (row: T) => unknown,
+  ): Promise<{ rows: T[]; dropped: boolean }> {
+    const out: T[] = [];
+    let dropped = false;
+    let budget = GUARD_MAX_STATS_PER_CALL;
+    for (let i = 0; i < rows.length && out.length < want; i += GUARD_CHUNK) {
+      const chunk = rows.slice(i, i + GUARD_CHUNK);
+      const { dead, unverified, used } = await this.check(chunk.map(sourceOf), budget);
+      budget -= used;
+      for (const row of chunk) {
+        const source = sourceOf(row) as string;
+        if (dead.has(source) || unverified.has(source)) dropped = true;
+        else out.push(row);
+      }
+    }
+    return { rows: out, dropped };
   }
 
   /** Sources that must not be returned: verified gone, or not verifiable in budget. */

@@ -3319,10 +3319,9 @@ export class FaissIndexManager {
       return queryEmbeddingLookup;
     };
 
-    // Issue #1401 — rows of a source file deleted since the last refresh are
-    // dropped here, before any exhaustion check. `rawRowCount` keeps the
-    // pre-filter length so "FAISS returned fewer rows than asked" still means
-    // the index is exhausted, not that dead rows were filtered out.
+    // Issue #1401 — `rawRowCount` keeps the pre-filter row count so "FAISS
+    // returned fewer rows than asked" still means the index is exhausted, not
+    // that filtering removed rows.
     let rawRowCount = 0;
     let droppedDeadRows = false;
     const runFaissSearch = async (
@@ -3335,10 +3334,7 @@ export class FaissIndexManager {
         getQueryEmbedding,
       });
       rawRowCount = rows.length;
-      const dead = await deadSourceGuard.deadSources(rows.map(([doc]) => doc.metadata?.source));
-      if (dead.size === 0) return rows;
-      droppedDeadRows = true;
-      return rows.filter(([doc]) => !dead.has(doc.metadata?.source as string));
+      return rows;
     };
     const ntotal = this.faissIndex.totalVectors();
     const hasViewDocuments = this.hasRetrievalViewDocuments();
@@ -3346,6 +3342,26 @@ export class FaissIndexManager {
       ? Math.max(4, opts.retrievalViews.length + 1)
       : (hasViewDocuments ? 4 : 1);
     const searchK = Math.min(ntotal, Math.max(k, k * viewFetchMultiplier));
+    // Score/scope/metadata post-filter first, THEN the deleted-source guard: it
+    // only stats rows that would otherwise be returned, in rank order, until
+    // `searchK` verified-live rows are found or its stat budget runs out. Running
+    // it on raw rows would let out-of-scope rows burn the budget and starve a
+    // scoped search that has no deletions at all.
+    // Rows kept by the score/scope/metadata filters, before the guard (telemetry).
+    let candidateCount = 0;
+    const applyFilters = async (
+      rows: Array<[Document, number]>,
+    ): Promise<ScoredDocument[]> => {
+      const candidates = postFilter.apply(rows);
+      candidateCount = candidates.length;
+      const guarded = await deadSourceGuard.filterLiveRows(
+        candidates,
+        searchK,
+        (row) => row[0].metadata?.source,
+      );
+      if (guarded.dropped) droppedDeadRows = true;
+      return guarded.rows;
+    };
     const shapeResults = (rows: ScoredDocument[]): SearchResultDocument[] => {
       const viewFiltered = rows
         .filter(([doc]) => shouldKeepForRetrievalViews(doc, opts.retrievalViews))
@@ -3370,7 +3386,7 @@ export class FaissIndexManager {
         lastFetchK = fetchK;
         const resultsWithScore = await runFaissSearch(fetchK);
         const postFilterStartedAt = Date.now();
-        filtered = postFilter.apply(resultsWithScore);
+        filtered = await applyFilters(resultsWithScore);
         cumulativePostFilterMs += Date.now() - postFilterStartedAt;
         shaped = shapeResults(filtered);
         if (shaped.length >= k) break;
@@ -3384,7 +3400,7 @@ export class FaissIndexManager {
       if (timing) {
         timing.fetch_k = lastFetchK;
         timing.post_filter_ms = cumulativePostFilterMs;
-        timing.post_filter_kept = filtered.length;
+        timing.post_filter_kept = candidateCount;
         timing.total_ms = Date.now() - totalStartedAt;
       }
       return shaped;
@@ -3435,7 +3451,7 @@ export class FaissIndexManager {
       if (fastFetchK !== null) {
         const resultsWithScore = await runFaissSearch(fastFetchK);
         const postFilterStartedAt = Date.now();
-        filtered = postFilter.apply(resultsWithScore);
+        filtered = await applyFilters(resultsWithScore);
         cumulativePostFilterMs += Date.now() - postFilterStartedAt;
         const shaped = shapeResults(filtered);
         const fastPathSatisfied =
@@ -3445,7 +3461,7 @@ export class FaissIndexManager {
           if (timing) {
             timing.fetch_k = fastFetchK;
             timing.post_filter_ms = cumulativePostFilterMs;
-            timing.post_filter_kept = filtered.length;
+            timing.post_filter_kept = candidateCount;
             timing.sidecar_fast_path = 'hit';
             timing.total_ms = Date.now() - totalStartedAt;
           }
@@ -3471,7 +3487,7 @@ export class FaissIndexManager {
       lastFetchK = fetchK;
       const resultsWithScore = await runFaissSearch(fetchK);
       const postFilterStartedAt = Date.now();
-      filtered = postFilter.apply(resultsWithScore);
+      filtered = await applyFilters(resultsWithScore);
       cumulativePostFilterMs += Date.now() - postFilterStartedAt;
       shaped = shapeResults(filtered);
       if (hasViewFiltering ? shaped.length >= k : filtered.length >= searchK) break;
@@ -3480,7 +3496,7 @@ export class FaissIndexManager {
     if (timing) {
       timing.fetch_k = lastFetchK;
       timing.post_filter_ms = cumulativePostFilterMs;
-      timing.post_filter_kept = filtered.length;
+      timing.post_filter_kept = candidateCount;
       timing.total_ms = Date.now() - totalStartedAt;
     }
 

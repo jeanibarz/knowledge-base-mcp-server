@@ -77,6 +77,28 @@ describe('DeadSourceGuard stat budget', () => {
   });
 });
 
+describe('DeadSourceGuard.filterLiveRows', () => {
+  it('stops statting once enough live rows are found and fails closed past the budget', async () => {
+    const guard = new DeadSourceGuard({ rootDir: root, ttlMs: 60_000 });
+    await fsp.mkdir(path.join(root, 'kb'), { recursive: true });
+    const live = Array.from({ length: 100 }, (_, i) => path.join(root, 'kb', `l${i}.md`));
+    await Promise.all(live.map((file) => fsp.writeFile(file, 'x')));
+    const rows = live.map((source) => ({ metadata: { source } }));
+    const got = await guard.filterLiveRows(rows, 5, (row) => row.metadata.source);
+    expect(got.dropped).toBe(false);
+    expect(got.rows.length).toBeGreaterThanOrEqual(5);
+    // Only the first chunk was verified, not all 100 rows.
+    expect((guard as unknown as { verdicts: Map<string, unknown> }).verdicts.size).toBeLessThan(100);
+
+    const dead = Array.from({ length: 600 }, (_, i) => ({ metadata: { source: path.join(root, 'kb', `x${i}.md`) } }));
+    const tail = await guard.filterLiveRows([...dead, ...rows], 5, (row) => row.metadata.source);
+    expect(tail.dropped).toBe(true);
+    // The live rows sit past the 512-stat budget, but they were cached above:
+    // nothing unverified is ever returned.
+    expect(tail.rows.every((row) => live.includes(row.metadata.source))).toBe(true);
+  });
+});
+
 describe('DeadSourceGuard', () => {
   it('keeps its verdict cache hard-bounded, evicting the oldest first', async () => {
     const guard = new DeadSourceGuard({ maxEntries: 3, rootDir: root });
