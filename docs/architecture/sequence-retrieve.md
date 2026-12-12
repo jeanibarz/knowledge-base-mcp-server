@@ -64,8 +64,10 @@ index first. It then runs:
 The server resolves lexical indexes through a bounded `LexicalIndexCache`
 (`src/lexical-index-cache.ts:28-38`, `src/lexical-index-cache.ts:121-129`)
 shared by `retrieve_knowledge` and `ask_knowledge`
-(`src/KnowledgeBaseServer.ts:329-332`, `src/KnowledgeBaseServer.ts:1259-1261`,
-`src/KnowledgeBaseServer.ts:1377-1379`). Reads reuse a parsed snapshot while its
+(`src/KnowledgeBaseServer.ts::KnowledgeBaseServer.retrieveDeps`,
+`src/mcp-retrieve-hybrid.ts::handleRetrieveKnowledgeHybrid`,
+`src/mcp-retrieve-hybrid.ts::handleRetrieveKnowledgeLexical`,
+`src/mcp-ask-knowledge.ts::handleAskKnowledge`). Reads reuse a parsed snapshot while its
 persisted modification time and size remain unchanged
 (`src/lexical-index-cache.ts:41-72`, `src/lexical-index-cache.ts:132-151`).
 Refreshes mutate a separate uncached snapshot and invalidate the cached reader
