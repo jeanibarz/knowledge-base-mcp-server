@@ -4533,7 +4533,10 @@ describe('FaissIndexManager ingest — PDF + HTML loaders (issue #46)', () => {
     });
   });
 
-  it('rebuilds with source paths under the new root when KNOWLEDGE_BASES_ROOT_DIR is relocated (#1381)', async () => {
+  it.each([
+    ['a global refresh', undefined],
+    ['a scoped single-KB refresh (upgraded to a global rebuild)', 'docs'],
+  ])('rebuilds with source paths under the new root when KNOWLEDGE_BASES_ROOT_DIR is relocated: %s (#1381)', async (_label, scope) => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ingest-root-moved-'));
     const oldRoot = path.join(tempDir, 'kb-old');
     const newRoot = path.join(tempDir, 'kb-new');
@@ -4590,12 +4593,25 @@ describe('FaissIndexManager ingest — PDF + HTML loaders (issue #46)', () => {
     const { FaissIndexManager } = await import('./FaissIndexManager.js');
     const second = new FaissIndexManager();
     await second.initialize();
-    await second.updateIndex();
+    await second.updateIndex(scope);
 
     expect(fromTextsMock).toHaveBeenCalledTimes(1);
     const sources = collectIngestedDocs().metadatas.map((m) => String(m.source));
     expect(sources).toEqual([path.join(newRoot, 'docs', 'note.md')]);
     expect(sources.some((src) => src.startsWith(oldRoot))).toBe(false);
+
+    // The rewritten manifest pins the new root, and a further refresh is a
+    // no-op instead of another full re-embed.
+    const { freshnessManifestPath } = await import('./freshness-manifest.js');
+    const rewritten = JSON.parse(
+      await fsp.readFile(freshnessManifestPath(modelDir), 'utf-8'),
+    ) as { kb_root: string };
+    expect(rewritten.kb_root).toBe(newRoot);
+    fromTextsMock.mockClear();
+    addDocumentsMock.mockClear();
+    await second.updateIndex(scope);
+    expect(fromTextsMock).not.toHaveBeenCalled();
+    expect(addDocumentsMock).not.toHaveBeenCalled();
   });
 
   it('ingests a `.html` file via the HTML loader (tags stripped before embedding)', async () => {

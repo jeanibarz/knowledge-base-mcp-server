@@ -160,6 +160,19 @@ export interface FreshnessManifestCheck {
   manifest: FreshnessManifest | null;
 }
 
+/**
+ * Canonical form of a KB root for comparison: symlinks resolved when the path
+ * exists, otherwise just absolute and without a trailing slash. Keeps
+ * `/kb/`, `/kb` and a symlink to it from reading as different roots.
+ */
+async function canonicalKbRoot(dir: string): Promise<string> {
+  try {
+    return await fsp.realpath(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
 export async function checkFreshnessManifest(
   input: ReadFreshnessManifestInput,
 ): Promise<FreshnessManifestCheck> {
@@ -181,7 +194,10 @@ export async function checkFreshnessManifest(
   }
 
   const kbRootDir = input.kbRootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
-  if (parsed.model_id !== input.modelId || parsed.kb_root !== kbRootDir) {
+  if (
+    parsed.model_id !== input.modelId ||
+    (await canonicalKbRoot(parsed.kb_root)) !== (await canonicalKbRoot(kbRootDir))
+  ) {
     return { status: 'root_mismatch', manifest: parsed };
   }
   const expectedFilterHash = computeFreshnessManifestFilterHash(
