@@ -49,6 +49,7 @@ import {
   MAX_DAEMON_DRAIN_TIMEOUT_MS,
   MAX_DAEMON_QUEUE_MAX,
 } from '../daemon-admission.js';
+import { resolveLlmOutboundRedactionDefaultFromEnv } from '../outbound-redaction.js';
 import { closestSuggestion, levenshteinDistance } from '../suggestion-core.js';
 
 export type ConfigFindingStatus = 'ok' | 'warn' | 'error';
@@ -224,7 +225,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
 
   { name: 'KB_CONTEXTUAL_RETRIEVAL', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Enables LLM contextual prefaces during ingest.' },
   { name: 'KB_RETRIEVAL_VIEWS', kind: 'csv', default: '', description: 'Extra per-chunk representations (section, metadata, summary) built and indexed alongside the passage view for multi-view retrieval.' },
-  { name: 'KB_CONTEXTUAL_MAX_TOKENS', kind: 'integer', default: '500', min: 20, max: 1000, description: 'Maximum tokens generated for each LLM contextual preface during ingest; reasoning models consume part of this budget for thinking tokens.' },
+  { name: 'KB_CONTEXTUAL_MAX_TOKENS', kind: 'integer', default: '500', min: 20, max: 1000, description: 'Maximum tokens generated for each LLM contextual preface during ingest; reasoning models consume part of this budget for thinking tokens. Does not affect the fixed 600-character ceiling on an accepted preface.' },
   { name: 'KB_CONTEXTUAL_CONCURRENCY', kind: 'integer', default: '3', min: 1, max: 64, description: "Number of contextual-preface LLM calls issued in parallel during ingest; keep at or below the provider's concurrent-request quota (Ollama Cloud Pay-as-you-go/Pro allow 3; Max/Team allow 10)." },
   { name: 'KB_LLM_ENDPOINT', kind: 'url', protocols: ['http:', 'https:', 'mock:'], description: 'OpenAI-compatible LLM endpoint used by kb ask and contextual retrieval.' },
   { name: 'KB_LLM_MODEL', kind: 'string', description: 'Model name sent to the configured LLM endpoint for kb ask and contextual retrieval.' },
@@ -335,7 +336,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_SEARCH_SNIPPET', kind: 'string', description: 'Default kb search snippet mode; accepts off aliases, on aliases, or a positive line count.' },
 
   { name: 'KB_MCP_PROMPTS', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Advertises the MCP prompts capability with read-only KB prompt templates.' },
-  { name: 'KB_ASK_REDACT_OUTBOUND', kind: 'boolean', docDefault: 'on when the LLM endpoint is remote (KB_LLM_PROVIDER=openrouter or a non-loopback KB_*_LLM_ENDPOINT/--endpoint URL); off for local', defaultValue: (env) => (((env.KB_LLM_PROVIDER ?? '').trim().toLowerCase() === 'openrouter') ? 'on' : 'off'), booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scrub secrets (via redactSecrets) from outbound LLM prompts (kb ask, relevance judge, contextual prefaces, query decomposition) before they are sent to a remote LLM. Defaults on for remote endpoints; set explicitly to scrub (or skip) on the local path.' },
+  { name: 'KB_ASK_REDACT_OUTBOUND', kind: 'boolean', docDefault: 'on when the LLM endpoint is remote (KB_LLM_PROVIDER=openrouter or a non-loopback KB_*_LLM_ENDPOINT/--endpoint URL); off for local', defaultValue: (env) => (resolveLlmOutboundRedactionDefaultFromEnv(env) ? 'on' : 'off'), booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scrub secrets (via redactSecrets) from outbound LLM prompts (kb ask, relevance judge, contextual prefaces, query decomposition) before they are sent to a remote LLM. Defaults on for remote endpoints; set explicitly to scrub (or skip) on the local path.' },
   { name: 'KB_ASK_CACHE', kind: 'boolean', default: 'off', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: ['on', 'true', '1', 'yes', 'enabled'], description: 'Enables the opt-in kb ask / ask_knowledge answer cache keyed by query + retrieved-context fingerprint + embedding model + LLM profile. Invalidates implicitly when the retrieved context changes.' },
   { name: 'KB_ASK_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, description: 'Disk-size cap (MiB) for the answer cache; oldest entries are evicted first on write.' },
   // max 2^31-1: above Node's 32-bit setTimeout ceiling the delay overflows to 1ms (#889); resolveAskLlmTimeoutMs clamps to the same bound.
