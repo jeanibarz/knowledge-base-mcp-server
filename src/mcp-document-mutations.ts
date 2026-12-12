@@ -96,7 +96,15 @@ async function tryWithWriteLock<T>(
   try {
     const value = await withWriteLock(resource, async () => {
       entered = true;
-      return fn();
+      const key = path.resolve(resource);
+      lockedMutationsInFlight.set(key, (lockedMutationsInFlight.get(key) ?? 0) + 1);
+      try {
+        return await fn();
+      } finally {
+        const left = (lockedMutationsInFlight.get(key) ?? 1) - 1;
+        if (left <= 0) lockedMutationsInFlight.delete(key);
+        else lockedMutationsInFlight.set(key, left);
+      }
     }, { retries });
     return { acquired: true, value };
   } catch (error: unknown) {
@@ -112,7 +120,16 @@ async function holderOf(error: WriteLockContentionError): Promise<WriteLockHolde
 }
 
 /**
- * Budget used when the lock is held by THIS process (for example other
+ * Locked add/delete operations of this process currently holding each model's
+ * write lock. Distinguishes "another parallel mutation holds it" (short, worth
+ * queueing for) from any other in-process holder (trigger watcher, background
+ * refresh, reindex tool), which can hold the lock for hours and must degrade
+ * quickly.
+ */
+const lockedMutationsInFlight = new Map<string, number>();
+
+/**
+ * Budget used when the lock is held by another mutation of THIS process (for example other
  * in-flight mutations, each holding it for an embed of a few hundred ms):
  * about 5 s, enough for a handful of parallel writes to queue instead of
  * degrading to accepted-pending.
@@ -121,10 +138,11 @@ const SELF_HELD_LOCK_RETRIES = { retries: 20, factor: 1, minTimeout: 250, maxTim
 
 /**
  * Runs `fn` under the model write lock for an RFC 022 mutation. First a short
- * try-lock. If that is contended and the holder is this very process with no
- * live reindex run, wait longer for it (ordinary self-contention between
- * parallel writes). A foreign holder or a live reindex, or a self-held lock
- * that outlasts that wait, yields `{ acquired: false }` so the caller takes the
+ * try-lock. If that is contended because another add/delete of this very
+ * process holds the lock (ordinary self-contention between parallel writes,
+ * no live reindex run), wait longer for it. Any other holder (foreign process,
+ * live reindex, or an in-process watcher/background refresh), or a lock that
+ * outlasts that wait, yields `{ acquired: false }` so the caller takes the
  * accepted-pending path.
  */
 async function runUnderMutationLock<T>(
@@ -134,7 +152,11 @@ async function runUnderMutationLock<T>(
   const first = await tryWithWriteLock(resource, fn);
   if (first.acquired) return first;
   let holder = await holderOf(first.error);
-  if (holder?.owner?.pid === process.pid && holder.reindex === undefined) {
+  if (
+    (lockedMutationsInFlight.get(path.resolve(resource)) ?? 0) > 0 &&
+    holder?.owner?.pid === process.pid &&
+    holder.reindex === undefined
+  ) {
     const second = await tryWithWriteLock(resource, fn, SELF_HELD_LOCK_RETRIES);
     if (second.acquired) return second;
     holder = (await holderOf(second.error)) ?? holder;

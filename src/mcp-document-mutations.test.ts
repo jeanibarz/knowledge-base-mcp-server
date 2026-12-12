@@ -762,6 +762,28 @@ describe('mcp-document-mutations', () => {
       expect(updateIndex).toHaveBeenCalledTimes(6);
     }, 60_000);
 
+    it('an in-process non-mutation holder (e.g. a watcher refresh) degrades an add quickly, without the self-held wait', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-watcher-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const { manager, updateIndex } = createManager(tempDir);
+      const schedule = jest.fn(() => 'queued' as const);
+      const { context } = createContext(tempDir, manager, schedule);
+      const release = await holdLock(manager.modelDir); // holder is this pid, but not an add/delete
+      try {
+        const started = Date.now();
+        const payload = parseTextPayload(await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'w.md', content: 'w' },
+          context,
+        ));
+        expect(Date.now() - started).toBeLessThan(2_500);
+        expect(payload.indexed).toBe(false);
+        expect(schedule).toHaveBeenCalledTimes(1);
+        expect(updateIndex).not.toHaveBeenCalled();
+      } finally {
+        await release();
+      }
+    });
+
     it('lock-free add writes through an in-KB symlink like the locked path', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-symlink-'));
       await fsp.mkdir(path.join(tempDir, 'alpha'));
