@@ -310,6 +310,12 @@ describe('RecursiveKbWatcher (RFC 007 §6.6 / issue #212)', () => {
       await fsp.writeFile(path.join(tempDir, KB, 'topic/nested/note.md'), 'hello');
       await watcher.handlePossibleNewDirectory(KB, 'topic');
 
+      // A real fs.watch event from the mkdir can start the same discovery
+      // first; the hook then returns early on the duplicate-attach guard
+      // while that scan is still registering `nested`. Poll, bounded.
+      for (let i = 0; i < 200 && watcher.watchedDirectoryCount(KB) < watchedAtStart + 2; i += 1) {
+        await drain(10);
+      }
       expect(watcher.watchedDirectoryCount(KB)).toBe(watchedAtStart + 2);
       await drain(80);
       await watcher.stop();
