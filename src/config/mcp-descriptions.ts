@@ -49,13 +49,13 @@ export const KB_STATS_DESCRIPTION =
 
 // Issue #51 - MCP ingest tools.
 export const ADD_DOCUMENT_DESCRIPTION =
-  'Adds or overwrites a UTF-8 document in a knowledge base, creating parent directories as needed, then updates the active model index so the new content is queryable immediately.';
+  'Adds or overwrites a UTF-8 document in a knowledge base, creating parent directories as needed, then updates the active model index so the new content is queryable immediately. If another writer holds the per-model write lock, the call fails with REFRESH_LOCK_BUSY; the error includes `lock_holder` (the owner pid, program name and start time, plus any live reindex run) when it can be read.';
 
 export const DELETE_DOCUMENT_DESCRIPTION =
-  'DESTRUCTIVE: Deletes a document from a knowledge base and removes its hash sidecar. FAISS does not support vector deletion in this server, so orphan vectors for the removed file persist until a full rebuild; run reindex_knowledge_base after deletes if vector hygiene matters.';
+  'DESTRUCTIVE: Deletes a document from a knowledge base and removes its hash sidecar. FAISS does not support vector deletion in this server, so orphan vectors for the removed file persist until a full rebuild; run reindex_knowledge_base after deletes if vector hygiene matters. If another writer holds the per-model write lock, the call fails with REFRESH_LOCK_BUSY; the error includes `lock_holder` (the owner pid, program name and start time, plus any live reindex run) when it can be read.';
 
 export const REINDEX_KNOWLEDGE_BASE_DESCRIPTION =
-  'Forces the active model to fully rebuild its FAISS index from on-disk files, replacing the in-memory store and clearing orphan vectors left behind by prior delete_document calls. The rebuild always covers every KB because FAISS lacks per-vector deletion; passing knowledge_base_name is accepted (and recorded in the response) but does not narrow the rebuild scope.';
+  'Forces the active model to fully rebuild its FAISS index from on-disk files, replacing the in-memory store and clearing orphan vectors left behind by prior delete_document calls. The rebuild always covers every KB because FAISS lacks per-vector deletion; passing knowledge_base_name is accepted (and recorded in the response) but does not narrow the rebuild scope. If another writer holds the per-model write lock, the call fails with REFRESH_LOCK_BUSY; the error includes `lock_holder` (the owner pid, program name and start time, plus any live reindex run) when it can be read.';
 
 export const DIFF_INDEX_DESCRIPTION =
   'Compares retrieval-result churn across two persisted FAISS index versions for a list of plaintext queries. Returns rank deltas, top-K membership changes, and stability/churn scores; useful before promoting a new index version.';

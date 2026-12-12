@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import type { FaissIndexManager } from './FaissIndexManager.js';
+import type { DocumentMutationHandlerContext } from './mcp-document-mutations.js';
+
+// FAISS_INDEX_PATH is read at module load, so every test resets modules and
+// imports the SUT after pointing the env at a temp dir.
+const originalEnv = {
+  FAISS_INDEX_PATH: process.env.FAISS_INDEX_PATH,
+  KB_LOG_FORMAT: process.env.KB_LOG_FORMAT,
+};
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(originalEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+describe('write-lock holder reporting (RFC 022 M0)', () => {
+  let tempDir: string;
+  let modelDir: string;
+  let kbRoot: string;
+
+  beforeEach(async () => {
+    tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-lock-holder-'));
+    modelDir = path.join(tempDir, 'faiss', 'models', 'fake__test');
+    kbRoot = path.join(tempDir, 'kbs');
+    await fsp.mkdir(path.join(kbRoot, 'notes'), { recursive: true });
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, 'faiss');
+    process.env.KB_LOG_FORMAT = 'text';
+    jest.resetModules();
+  });
+
+  afterEach(async () => {
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  });
+
+  function context(manager: FaissIndexManager): DocumentMutationHandlerContext {
+    return {
+      knowledgeBasesRootDir: kbRoot,
+      getActiveManagerForMutation: async () => manager,
+      withCanonicalTool: async <T extends CallToolResult>(
+        _base: unknown,
+        operation: () => Promise<T>,
+      ): Promise<T> => operation(),
+    };
+  }
+
+  function errorOf(result: CallToolResult): any {
+    expect(result.isError).toBe(true);
+    const content = result.content[0];
+    if (content.type !== 'text') throw new Error('expected text content');
+    return JSON.parse(content.text).error;
+  }
+
+  async function writeRunState(startedAt: string, extra: Record<string, unknown> = {}): Promise<void> {
+    await fsp.mkdir(process.env.FAISS_INDEX_PATH!, { recursive: true });
+    await fsp.writeFile(
+      path.join(process.env.FAISS_INDEX_PATH!, '.reindex.run.json'),
+      JSON.stringify({
+        schema_version: 'reindex-run.v1',
+        pid: process.pid,
+        started_at: startedAt,
+        kbs_in_scope: ['notes'],
+        hostname: os.hostname(),
+        ...extra,
+      }),
+    );
+  }
+
+  it('add_document and delete_document report the live lock owner and reindex run while the lock is held', async () => {
+    const { withWriteLock } = await import('./write-lock.js');
+    const { handleAddDocument, handleDeleteDocument } = await import('./mcp-document-mutations.js');
+    const updateIndex = jest.fn(async () => undefined);
+    const manager = { modelDir, updateIndex } as unknown as FaissIndexManager;
+    await writeRunState(new Date(Date.now() - 5_000).toISOString());
+
+    let releaseHolder!: () => void;
+    const held = new Promise<void>((resolve) => { releaseHolder = resolve; });
+    let lockAcquired!: () => void;
+    const acquired = new Promise<void>((resolve) => { lockAcquired = resolve; });
+    const holder = withWriteLock(modelDir, async () => {
+      lockAcquired();
+      await held;
+    });
+    await acquired;
+
+    try {
+      const add = errorOf(await handleAddDocument(
+        { knowledge_base_name: 'notes', path: 'a.md', content: 'hello' },
+        context(manager),
+      ));
+      const del = errorOf(await handleDeleteDocument(
+        { knowledge_base_name: 'notes', path: 'a.md' },
+        context(manager),
+      ));
+      for (const error of [add, del]) {
+        expect(error.code).toBe('REFRESH_LOCK_BUSY');
+        expect(error.lock_holder.owner).toMatchObject({
+          pid: process.pid,
+          pid_alive: true,
+        });
+        expect(typeof error.lock_holder.owner.command).toBe('string');
+        expect(error.lock_holder.owner.held_for_seconds).toBeGreaterThanOrEqual(0);
+        expect(error.lock_holder.reindex).toMatchObject({
+          pid: process.pid,
+          kbs_in_scope: ['notes'],
+        });
+        expect(error.lock_holder.reindex.elapsed_seconds).toBeGreaterThanOrEqual(5);
+      }
+      expect(updateIndex).not.toHaveBeenCalled();
+      await expect(fsp.stat(path.join(kbRoot, 'notes', 'a.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      releaseHolder();
+      await holder;
+    }
+  }, 30_000);
+
+  it('keeps the original error shape when there is no owner file and no run-state', async () => {
+    const { WriteLockContentionError } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    const { mcpErrorContent } = await import('./mcp-error-content.js');
+    const err = await attachWriteLockHolder(new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    }));
+    const payload = JSON.parse(mcpErrorContent(err).text);
+    expect(payload.error.code).toBe('REFRESH_LOCK_BUSY');
+    expect(payload.error).not.toHaveProperty('lock_holder');
+  });
+
+  it('never masks the error when the owner file or run-state is corrupt, and ignores a stale run-state', async () => {
+    const { WriteLockContentionError, writeLockOwnerPathFor } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    await fsp.mkdir(modelDir, { recursive: true });
+    await fsp.writeFile(writeLockOwnerPathFor(modelDir), '{not json');
+    await writeRunState(new Date(Date.now() - 48 * 3_600_000).toISOString());
+    const err = await attachWriteLockHolder(new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    }));
+    expect(err.code).toBe('REFRESH_LOCK_BUSY');
+    expect(err.holder).toBeUndefined();
+
+    await fsp.writeFile(writeLockOwnerPathFor(modelDir), JSON.stringify({ pid: 'nope' }));
+    await attachWriteLockHolder(err);
+    expect(err.holder).toBeUndefined();
+  });
+
+  it('surfaces an owner file whose pid is dead or from another host, without arguments or secrets', async () => {
+    const { WriteLockContentionError, writeLockOwnerPathFor } = await import('./write-lock.js');
+    const { attachWriteLockHolder } = await import('./write-lock-holder.js');
+    const { mcpErrorContent } = await import('./mcp-error-content.js');
+    await fsp.mkdir(modelDir, { recursive: true });
+    const secret = 'sk-live-0123456789'; // pragma: allowlist secret gitleaks:allow
+    await fsp.writeFile(writeLockOwnerPathFor(modelDir), JSON.stringify({
+      schema_version: 'kb.write-lock-owner.v1',
+      pid: 2_147_483_000,
+      command: `/usr/bin/node /opt/kb/build/cli.js reindex --api-key ${secret} OPENAI_API_KEY=${secret}`,
+      cwd: '/home/someone/private',
+      hostname: 'some-other-host',
+      started_at: '2026-01-01T00:00:00.000Z',
+    }));
+    const err = await attachWriteLockHolder(new WriteLockContentionError({
+      resource: modelDir,
+      lockPath: path.join(modelDir, '.kb-write.lock'),
+      causeMessage: 'held',
+    }));
+    const text = mcpErrorContent(err).text;
+    const owner = JSON.parse(text).error.lock_holder.owner;
+    expect(owner).toMatchObject({
+      pid: 2_147_483_000,
+      command: 'cli.js',
+      started_at: '2026-01-01T00:00:00.000Z',
+      pid_alive: null,
+    });
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain('/home/someone');
+    expect(text).not.toContain('some-other-host');
+  });
+
+  it('reduces argv to a program name', async () => {
+    const { programNameFromArgv } = await import('./write-lock-holder.js');
+    expect(programNameFromArgv('node /x/build/index.js --foo bar')).toBe('index.js');
+    expect(programNameFromArgv('/usr/local/bin/kb reindex')).toBe('kb');
+    expect(programNameFromArgv('node --inspect /x/a.js')).toBe('node');
+    expect(programNameFromArgv('')).toBeNull();
+    expect(programNameFromArgv(undefined)).toBeNull();
+  });
+});
