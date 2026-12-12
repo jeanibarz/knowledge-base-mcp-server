@@ -43,6 +43,7 @@ import {
   EXPORT_CITATIONS_DESCRIPTION,
   FIND_RELATED_DESCRIPTION,
   KB_STATS_DESCRIPTION,
+  REINDEX_STATUS_DESCRIPTION,
   LIST_FACETS_DESCRIPTION,
   LIST_KNOWLEDGE_BASES_DESCRIPTION,
   LIST_MODELS_DESCRIPTION,
@@ -62,6 +63,7 @@ import {
   KB_STATS_INPUT,
   RECOMMEND_KNOWLEDGE_BASE_INPUT,
   REINDEX_KNOWLEDGE_BASE_INPUT,
+  REINDEX_STATUS_INPUT,
   RETRIEVE_KNOWLEDGE_INPUT,
   toolAnnotations,
 } from './mcp-tool-specs.js';
@@ -153,6 +155,8 @@ import * as path from 'path';
 import { StreamableHttpHost } from './transport/http.js';
 import { SseHost } from './transport/sse.js';
 import { ReindexTriggerWatcher } from './triggerWatcher.js';
+import { computeReindexStatus } from './reindex-status-core.js';
+import { modelDir as modelDirFor } from './model-storage-layout.js';
 import { BackgroundRefreshCoordinator, type RetrieveIndexStatus } from './retrieve-refresh.js';
 import { RecursiveKbWatcher } from './recursive-fs-watch.js';
 import { KBError, type KBErrorCode } from './errors.js';
@@ -615,6 +619,17 @@ export class KnowledgeBaseServer {
       this.handleKbStats.bind(this)
     );
 
+    // RFC 022 M3 (#1315) — reindex_status: read-only lock holder, live reindex
+    // run and background mutation-refresh state. Never takes the write lock.
+    this.registerShapedTool(
+      mcp,
+      'reindex_status',
+      REINDEX_STATUS_DESCRIPTION,
+      REINDEX_STATUS_INPUT,
+      toolAnnotations('reindex_status'),
+      this.handleReindexStatus.bind(this)
+    );
+
     this.registerShapedTool(
       mcp,
       'diff_index',
@@ -876,6 +891,50 @@ export class KnowledgeBaseServer {
         logger.error(err.stack);
       }
       return { content: [mcpErrorContent(err)], isError: true };
+      }
+    });
+  }
+
+  /**
+   * RFC 022 M3 — reindex_status MCP handler. Resolves the model, then delegates
+   * to `computeReindexStatus` (shared, read-only). Uses the cached manager only
+   * to surface its last in-process update summary; it never constructs one, so
+   * the call stays cheap and safe while another writer holds the lock.
+   */
+  private async handleReindexStatus(args: {
+    model_name?: string;
+    knowledge_base_name?: string;
+  }): Promise<CallToolResult> {
+    return this.withCanonicalTool({
+      tool: 'reindex_status',
+      kb_scope: args.knowledge_base_name ?? null,
+    }, async () => {
+      try {
+        let modelId: string;
+        try {
+          modelId = await resolveActiveModel({ explicitOverride: args.model_name });
+        } catch (err) {
+          if (err instanceof ActiveModelResolutionError) {
+            return activeModelResolutionErrorResult(err);
+          }
+          throw err;
+        }
+        const dir = modelDirFor(modelId);
+        const payload = await computeReindexStatus({
+          modelId,
+          modelDir: dir,
+          mutationRefresh: {
+            refreshing: this.mutationRefresh.isRefreshing(dir),
+            pending: this.mutationRefresh.hasPending(dir),
+          },
+          lastIndexUpdate: this.managers.peek(modelId)?.getLastIndexUpdateSummary?.() ?? null,
+          knowledgeBaseName: args.knowledge_base_name,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+      } catch (error: unknown) {
+        const err = toError(error);
+        logger.error('Error computing reindex_status:', err);
+        return { content: [mcpErrorContent(err)], isError: true };
       }
     });
   }

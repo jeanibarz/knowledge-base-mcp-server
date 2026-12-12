@@ -181,6 +181,7 @@ function runKbCliSearch(
       'list_models',
       'recommend_knowledge_base',
       'reindex_knowledge_base',
+      'reindex_status',
       'retrieve_knowledge',
     ]);
 
