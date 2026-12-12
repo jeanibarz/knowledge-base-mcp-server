@@ -1244,7 +1244,7 @@ Report envelope:
     }
   },
   "cli": {
-    "version": "0.3.0",
+    "version": "0.4.0",
     "package_root": "/path/to/package",
     "invoked_path": "/path/to/kb",
     "symlinked_checkout_path": "/path/to/checkout"
