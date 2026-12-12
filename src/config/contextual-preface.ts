@@ -66,6 +66,7 @@ export const CONTEXTUAL_CONSECUTIVE_TIMEOUT_LIMIT = 5;
 export const CONTEXTUAL_RETRY_AFTER_MS = {
   llm_unreachable: 24 * 60 * 60 * 1_000,  // 24h
   llm_malformed: 60 * 60 * 1_000,         // 1h
+  llm_truncated: 60 * 60 * 1_000,         // 1h — completion hit max_tokens; retry after the operator raises the budget
   llm_refusal: 72 * 60 * 60 * 1_000,      // 72h
   llm_throttled: 15 * 60 * 1_000,         // 15min — provider quota frees as in-flight calls drain
   truncated_doc: Number.POSITIVE_INFINITY, // never until file changes
