@@ -303,18 +303,33 @@ describe('RecursiveKbWatcher (RFC 007 §6.6 / issue #212)', () => {
     it('indexes a file already present in a nested subdirectory of a newly observed dir', async () => {
       const onChange = jest.fn().mockResolvedValue(undefined);
       const watcher = makeWatcher({ onChange, debounceMs: 25 });
-      await watcher.start();
-      const watchedAtStart = watcher.watchedDirectoryCount(KB);
+      const originalWatch = fs.watch;
+      // Suppress kernel callbacks: a real fs.watch event from the mkdir could
+      // start the same discovery first, making the awaited hook return early
+      // on the duplicate-attach guard while that scan is still registering
+      // `nested`. With only the hook driving discovery, the count is exact.
+      const watchSpy = jest.spyOn(fs, 'watch').mockImplementation((dir) => originalWatch(dir, () => undefined));
+      try {
+        await watcher.start();
+        const watchedAtStart = watcher.watchedDirectoryCount(KB);
 
-      await fsp.mkdir(path.join(tempDir, KB, 'topic/nested'), { recursive: true });
-      await fsp.writeFile(path.join(tempDir, KB, 'topic/nested/note.md'), 'hello');
-      await watcher.handlePossibleNewDirectory(KB, 'topic');
+        await fsp.mkdir(path.join(tempDir, KB, 'topic/nested'), { recursive: true });
+        await fsp.writeFile(path.join(tempDir, KB, 'topic/nested/note.md'), 'hello');
+        await watcher.handlePossibleNewDirectory(KB, 'topic');
 
-      expect(watcher.watchedDirectoryCount(KB)).toBe(watchedAtStart + 2);
-      await drain(80);
-      await watcher.stop();
-      expect(onChange).toHaveBeenCalledTimes(1);
-      expect(onChange).toHaveBeenCalledWith(KB);
+        expect(watcher.watchedDirectoryCount(KB)).toBe(watchedAtStart + 2);
+        // Bounded poll for the debounced onChange rather than a fixed sleep.
+        for (let i = 0; i < 200 && onChange.mock.calls.length === 0; i += 1) {
+          await drain(10);
+        }
+        // Extra window so a spurious second run would surface.
+        await drain(80);
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect(onChange).toHaveBeenCalledWith(KB);
+      } finally {
+        await watcher.stop();
+        watchSpy.mockRestore();
+      }
     });
 
     it('does not attach a second watcher to a directory that already has one', async () => {

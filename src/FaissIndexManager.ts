@@ -882,13 +882,13 @@ export class FaissIndexManager {
    * by default.
    */
   private async purgeStaleSidecars(
-    reason: 'store_missing' | 'ingest_filter_changed' | 'pending_sidecar_commit',
+    reason: 'store_missing' | 'ingest_filter_changed' | 'kb_root_changed' | 'pending_sidecar_commit',
   ): Promise<void> {
     await withSidecarLock(() => this.purgeStaleSidecarsLocked(reason));
   }
 
   private async purgeStaleSidecarsLocked(
-    reason: 'store_missing' | 'ingest_filter_changed' | 'pending_sidecar_commit',
+    reason: 'store_missing' | 'ingest_filter_changed' | 'kb_root_changed' | 'pending_sidecar_commit',
   ): Promise<void> {
     let kbs: string[];
     try {
@@ -954,6 +954,13 @@ export class FaissIndexManager {
           `sidecars for ${purged.length} knowledge base(s) [${purged.join(', ')}] ` +
           `because the previous process crashed before the FAISS save outcome was confirmed.`,
       );
+    } else if (purged.length > 0 && reason === 'kb_root_changed') {
+      logger.warn(
+        `Knowledge base root for model ${this.modelId} changed since the last successful ` +
+          `index save. Purged stale sidecars for ${purged.length} knowledge base(s) ` +
+          `[${purged.join(', ')}] so the next updateIndex re-embeds with source paths ` +
+          `under ${KNOWLEDGE_BASES_ROOT_DIR}.`,
+      );
     } else if (purged.length > 0) {
       logger.warn(
         `Ingest filter for model ${this.modelId} changed since the last successful index ` +
@@ -978,7 +985,7 @@ export class FaissIndexManager {
   }
 
   private async purgePersistedIndexStore(
-    reason: 'force_reindex' | 'ingest_filter_changed' | 'pending_sidecar_commit',
+    reason: 'force_reindex' | 'ingest_filter_changed' | 'kb_root_changed' | 'pending_sidecar_commit',
   ): Promise<void> {
     const removed: string[] = [];
     let entries: Array<{ name: string }>;
@@ -1595,6 +1602,7 @@ export class FaissIndexManager {
       // upgrade and rebuild globally.
       let scopedKnowledgeBase = specificKnowledgeBase;
       let shouldPurgePersistedIndexIfEmpty = false;
+      let rebuildReason: 'ingest_filter_changed' | 'kb_root_changed' = 'ingest_filter_changed';
       if (forceReindex) {
         hadActiveIndexBeforeForce = (await this.resolveActiveIndexFilePath()) !== null;
         markIndexMutated();
@@ -1623,23 +1631,33 @@ export class FaissIndexManager {
             modelDir: this.modelDir,
             indexMtimeMs: indexStat.mtimeMs,
           });
-          if (freshnessCheck.status === 'filter_mismatch') {
+          if (
+            freshnessCheck.status === 'filter_mismatch' ||
+            freshnessCheck.status === 'root_mismatch'
+          ) {
+            const rootChanged = freshnessCheck.status === 'root_mismatch';
+            rebuildReason = rootChanged ? 'kb_root_changed' : 'ingest_filter_changed';
             markIndexMutated();
             this.faissIndex = null;
             shouldPurgePersistedIndexIfEmpty = true;
             if (scopedKnowledgeBase !== undefined) {
               logger.info(
-                `Ingest filter changed for "${scopedKnowledgeBase}"; upgrading scoped ` +
+                `${rootChanged ? 'Knowledge base root' : 'Ingest filter'} changed for ` +
+                  `"${scopedKnowledgeBase}"; upgrading scoped ` +
                   `refresh to a global rebuild because FAISS vector deletion is unsupported.`,
               );
               scopedKnowledgeBase = undefined;
             }
             logger.info(
-              `Ingest filter changed for model ${this.modelId}; ` +
-                `rebuilding the full FAISS index to avoid stale vectors from files that ` +
-                `are no longer ingestable.`,
+              rootChanged
+                ? `Knowledge base root or model changed for model ${this.modelId}; ` +
+                    `rebuilding the full FAISS index so stored source paths point at ` +
+                    `${KNOWLEDGE_BASES_ROOT_DIR}.`
+                : `Ingest filter changed for model ${this.modelId}; ` +
+                    `rebuilding the full FAISS index to avoid stale vectors from files that ` +
+                    `are no longer ingestable.`,
             );
-            await this.purgeStaleSidecars('ingest_filter_changed');
+            await this.purgeStaleSidecars(rebuildReason);
           } else if (freshnessCheck.status === 'unavailable') {
             logger.warn(
               `Freshness manifest for model ${this.modelId} is missing, unreadable, or ` +
@@ -2736,7 +2754,7 @@ export class FaissIndexManager {
         const activeIndexFilePath = await this.resolveActiveIndexFilePath();
         if (this.faissIndex === null && shouldPurgePersistedIndexIfEmpty) {
           await this.purgePersistedIndexStore(
-            forceReindex ? 'force_reindex' : 'ingest_filter_changed',
+            forceReindex ? 'force_reindex' : rebuildReason,
           );
         } else if (activeIndexFilePath !== null) {
           // Issue #1345 — write the freshness record even when the run had

@@ -126,9 +126,16 @@ REPO="$(echo "$RESOLVED" | sed -n 's/^REPO="\(.*\)"$/\1/p')"
 INDEX="$(echo "$RESOLVED" | sed -n 's/^INDEX="\(.*\)"$/\1/p')"
 KBROOT="$(echo "$RESOLVED" | sed -n 's/^KBROOT="\(.*\)"$/\1/p')"
 NODE="$(echo "$RESOLVED" | sed -n 's/^NODE="\(.*\)"$/\1/p')"
+# `.git` is a directory in a normal clone but a FILE in a git worktree, so test
+# with -e. When the plist/config gave no usable checkout, fall back to the
+# repo this installer is being run from (plugins/swiftbar/../..).
+REPO_FROM_SCRIPT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ -z $REPO || ! -e "$REPO/.git" ]]; then
+  [[ -e "$REPO_FROM_SCRIPT/.git" ]] && REPO="$REPO_FROM_SCRIPT"
+fi
 REPO="${REPO:-$HOME/workspace/knowledge-base-mcp-server}"
 
-[[ -d "$REPO/.git" ]] || die "could not resolve repo checkout (got '$REPO') — run install.sh from inside the repo or fix ProgramArguments in $PLIST"
+[[ -e "$REPO/.git" ]] || die "could not resolve repo checkout (got '$REPO') — run install.sh from inside the repo or fix ProgramArguments in $PLIST"
 
 # --- preflight 2: service loaded + running ---------------------------------
 launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 \

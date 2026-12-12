@@ -560,6 +560,22 @@ out=$(plug)
 check "files_pending=0 -> no pending suffix" "echo \"\$out\" | grep -q 'Context backfill | bash=' && ! echo \"\$out\" | grep 'Context backfill' | grep -q 'pending'"
 rm -f "$FAKE_INDEX/.reindex.progress.json"
 
+echo "== menu actions with spaces in paths =="
+# SwiftBar splits a menu line on whitespace: a path with a space must be a
+# quoted bash="..." / paramN="..." value or the action runs a truncated path.
+SPREPO="$TMP/fake repo"; mkdir -p "$SPREPO/plugins/swiftbar" "$TMP/home sp"
+cp "$HERE/kb-mcp.10s.sh" "$HERE/kb-mcp-backfill.sh" "$SPREPO/plugins/swiftbar/"
+touch "$SPREPO/plugins/swiftbar/kb-mcp-reindex-status.sh"
+SPENV="$TMP/spenv"
+printf '%s\n' "KB_MCP_REPO=$(printf '%q' "$SPREPO")" "KB_MCP_PLIST=$(printf '%q' "$TMP/home sp/x.plist")" \
+  "KB_MCP_LABEL=$LABEL_OK" > "$SPENV"
+out=$(env -i HOME="$TMP/home sp" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$SPENV" "$SPREPO/plugins/swiftbar/kb-mcp.10s.sh" 2>/dev/null)
+check "space in repo -> rebuild bash= quoted" "echo \"\$out\" | grep -qF 'Rebuild + restart | bash=\"$SPREPO/plugins/swiftbar/kb-mcp-rebuild.sh\" terminal'"
+check "space in repo -> status helper bash= quoted" "echo \"\$out\" | grep -qF 'bash=\"$SPREPO/plugins/swiftbar/kb-mcp-reindex-status.sh\"'"
+check "space in repo -> backfill bash= quoted" "echo \"\$out\" | grep -qF 'bash=\"$SPREPO/plugins/swiftbar/kb-mcp-backfill.sh\"'"
+check "space in plist path -> Start param3 quoted" "echo \"\$out\" | grep '^Start' | grep -qF 'param3=\"$TMP/home sp/x.plist\" terminal'"
+check "space in HOME -> log param3 quoted" "echo \"\$out\" | grep '^Open error log' | grep -qF 'param3=\"$TMP/home sp/Library/Logs/knowledge-base-mcp.err.log\"'"
+
 echo "== update.sh: fetched file with bad syntax aborts =="
 cat > "$TMP/bin/curl" <<STUB
 #!/bin/sh
@@ -658,11 +674,36 @@ cat > "$HOME3/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<'PLIST'
 <?xml version="1.0"?>
 <plist version="1.0"><dict><key>ProgramArguments</key><array><string>/usr/bin/true</string></array></dict></plist>
 PLIST
+# install.sh copied outside any checkout: the SCRIPT_DIR fallback finds no .git either.
+NOREPO="$TMP/norepo"; mkdir -p "$NOREPO/plugins/swiftbar"; cp "$HERE/install.sh" "$NOREPO/plugins/swiftbar/"
 out=$(env -i HOME="$HOME3" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
   KB_PLUGIN_DST="$TMP/dst3" KB_MENUBAR_ENV="$TMP/env4" KB_SWIFTBAR_APP="$FAKE_APP" \
-  "$HERE/install.sh" 2>&1)
+  "$NOREPO/plugins/swiftbar/install.sh" 2>&1)
 check "unresolvable repo -> dies with hint" "[[ \$? -ne 0 ]] && echo \"\$out\" | grep -q 'could not resolve repo'"
 check "unresolvable repo -> no menubar.env" "[[ ! -f \"$TMP/env4\" ]]"
+
+# Git worktree: `.git` is a FILE there, not a directory. The plist points at
+# the worktree's build/index.js, so install must accept it.
+WT="$TMP/wt"; mkdir -p "$WT/build"; : > "$WT/build/index.js"; echo "gitdir: /elsewhere/.git/worktrees/wt" > "$WT/.git"
+HOME5="$TMP/home5"; mkdir -p "$HOME5/Library/LaunchAgents"
+cat > "$HOME5/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<PLIST
+<?xml version="1.0"?>
+<plist version="1.0"><dict><key>ProgramArguments</key><array>
+<string>/usr/bin/true</string><string>$WT/build/index.js</string></array></dict></plist>
+PLIST
+env -i HOME="$HOME5" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
+  KB_PLUGIN_DST="$TMP/dst5" KB_MENUBAR_ENV="$TMP/env5" KB_SWIFTBAR_APP="$FAKE_APP" \
+  "$HERE/install.sh" >/dev/null 2>&1
+check "git worktree (.git is a file) -> install accepted" "grep -q \"^KB_MCP_REPO=$WT\" \"$TMP/env5\""
+
+# Nothing resolvable from plist/config -> fall back to the checkout the
+# installer itself lives in (a worktree here, so .git is a file again).
+LOOSE="$TMP/loose wt"; mkdir -p "$LOOSE/plugins/swiftbar"; echo "gitdir: /elsewhere" > "$LOOSE/.git"
+cp "$HERE/install.sh" "$LOOSE/plugins/swiftbar/"
+env -i HOME="$HOME3" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
+  KB_PLUGIN_DST="$TMP/dst6" KB_MENUBAR_ENV="$TMP/env9" KB_SWIFTBAR_APP="$FAKE_APP" \
+  "$LOOSE/plugins/swiftbar/install.sh" >/dev/null 2>&1
+check "no repo in plist -> falls back to SCRIPT_DIR/../.." "( source \"$TMP/env9\" && [[ \"\$KB_MCP_REPO\" == \"$LOOSE\" ]] )"
 
 # --install-swiftbar: brew present -> cask install then normal flow continues.
 cat > "$TMP/bin/brew" <<'STUB'
@@ -815,6 +856,43 @@ env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf
   KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null >/dev/null 2>&1
 check "backfill exports plist env into the CLI run" "grep -q 'CTX=on' \"$TMP/bf.log\" && grep -q 'OLLAMA_MODEL=mxbai-test' \"$TMP/bf.log\""
 check "backfill -> 'reindex --with-context --force' argv" "grep -q \"node $TMP/fakerepo/build/cli.js reindex --with-context --force\" \"$TMP/bf.log\""
+
+# Credentials + model: the launchd service gets API keys and the active model
+# from the plist, so the Terminal run must see them too (and nothing may be
+# echoed). Server plumbing (MCP_*) must NOT leak in.
+cat > "$TMP/bin/node" <<'STUB'
+#!/bin/sh
+{
+  echo "node $*"
+  echo "OR=${KB_OPENROUTER_API_KEY:-unset}"
+  echo "OR2=${OPENROUTER_API_KEY:-unset}"
+  echo "OAI=${OPENAI_API_KEY:-unset}"
+  echo "HF=${HUGGINGFACE_API_KEY:-unset}"
+  echo "MODEL=${KB_ACTIVE_MODEL:-unset}"
+  echo "PORT=${MCP_PORT:-unset}"
+} >> "${KB_STUB_LOG:-/dev/null}"
+STUB
+chmod +x "$TMP/bin/node"
+cat > "$TMP/test2.plist" <<'PLISTEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>EnvironmentVariables</key><dict>
+<key>KB_CONTEXTUAL_RETRIEVAL</key><string>on</string>
+<key>KB_OPENROUTER_API_KEY</key><string>fixture-or-123</string>
+<key>OPENROUTER_API_KEY</key><string>fixture-or-456</string>
+<key>OPENAI_API_KEY</key><string>fixture-oai-789</string>
+<key>HUGGINGFACE_API_KEY</key><string>fixture-hf-abc</string>
+<key>KB_ACTIVE_MODEL</key><string>openrouter__test-model</string>
+<key>MCP_PORT</key><string>9999</string>
+</dict></dict></plist>
+PLISTEOF
+rm -f "$TMP/bf.log"
+out=$(env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$TMP/envbf" KB_MCP_PLIST="$TMP/test2.plist" \
+  KB_STUB_LOG="$TMP/bf.log" "$HERE/kb-mcp-backfill.sh" </dev/null 2>&1)
+check "backfill exports API keys from the plist" "grep -q 'OR=fixture-or-123' \"$TMP/bf.log\" && grep -q 'OR2=fixture-or-456' \"$TMP/bf.log\" && grep -q 'OAI=fixture-oai-789' \"$TMP/bf.log\" && grep -q 'HF=fixture-hf-abc' \"$TMP/bf.log\""
+check "backfill exports KB_ACTIVE_MODEL from the plist" "grep -q 'MODEL=openrouter__test-model' \"$TMP/bf.log\""
+check "backfill does not export server plumbing (MCP_PORT)" "grep -q 'PORT=unset' \"$TMP/bf.log\""
+check "backfill never echoes secret values" "! echo \"\$out\" | grep -q 'fixture'"
 
 # Restore stubs the live round-trip still needs (defaults stays: install.sh
 # must never write the real SwiftBar pref during tests); drop everything that
