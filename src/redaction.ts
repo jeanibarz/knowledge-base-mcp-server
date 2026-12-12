@@ -13,6 +13,17 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
   return redactSecrets(text);
 }
 
+// Issue #1383 — a bare value that is itself another secret-keyword key
+// (`token: pwd: abc12345xyz`, `password: token: s3cr3t…`) must not be consumed
+// as the outer key's value: the outer match would swallow the inner key, the
+// value gate (or the generic rule) would then waste it, and the real secret
+// behind the inner key would never be scanned. This lookahead makes the outer
+// key fail to match there, so the scan resumes at the inner key and redacts
+// ITS value. It is bounded ({0,63}) and anchored at the value start, so the
+// scan stays linear (#1348).
+const NOT_A_KEY =
+  String.raw`(?![A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=])`;
+
 export function redactSecrets(input: string): { text: string; summary: RedactionSummary } {
   let text = input;
   const byType: Record<string, number> = {};
@@ -92,7 +103,10 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // `password="correct horse battery staple"` redacts the whole phrase, not
     // just the first word; group 2 is the quote so the inner class can use
     // the backreference to stop at the matching delimiter.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    new RegExp(
+      String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])${NOT_A_KEY}([^\s'",}]+))`,
+      'gi',
+    ),
     (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
   );
   apply(
@@ -104,7 +118,10 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // `input tokens: 1200` and `pwd: /home/x` stay unredacted while real
     // credential-shaped values are still caught. Quoted values keep the
     // permissive span (a quoted assignment is an intentional secret shape).
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    new RegExp(
+      String.raw`\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])${NOT_A_KEY}([^\s'",}]+))`,
+      'gi',
+    ),
     (match, prefix, quote, _quotedValue, bare) => {
       if (
         bare !== undefined &&

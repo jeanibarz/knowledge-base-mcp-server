@@ -397,6 +397,10 @@ describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', ()
     ['repeated token= non-credentials', 'token='.repeat(40_000)],
     ['repeated pwd: non-credentials', 'pwd:'.repeat(40_000)],
     ['repeated prefixed token non-credentials', '-token=a'.repeat(40_000)],
+    ['chained secret keys (#1383)', 'token: pwd: '.repeat(20_000)],
+    ['chained secret keys with =', 'token=pwd='.repeat(20_000)],
+    ['chained mixed generic/bare keys', 'password: token: '.repeat(20_000)],
+    ['long keyword-ish identifier runs', 'tokenpwd'.repeat(20_000) + '='],
   ])('completes within budget on %s', (_label, input) => {
     const startedAt = Date.now();
     redactSecrets(input);
@@ -530,5 +534,33 @@ describe('redactSecrets — bare token/pwd and quoted passphrases (issue #1348)'
     expect(text).toContain('PWD=/home/x');
     expect(text).toContain('GITHUB_TOKEN=[REDACTED]');
     expect(text).toContain('TOKEN=[REDACTED]');
+  });
+});
+
+describe('redactSecrets — chained secret keys (issue #1383)', () => {
+  it('redacts the real value behind `token: pwd:`', () => {
+    const { text } = redactSecrets('token: pwd: abc12345xyz'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('abc12345xyz');
+    expect(text).toBe('token: pwd: [REDACTED]');
+  });
+
+  it('redacts a quoted value behind `token=pwd=`', () => {
+    const { text } = redactSecrets('token=pwd="correct horse battery"'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('correct horse battery');
+    expect(text).toBe('token=pwd="[REDACTED]"');
+  });
+
+  it('redacts the real value behind `password: token:`', () => {
+    const { text } = redactSecrets('password: token: s3cr3tPassw0rd'); // pragma: allowlist secret gitleaks:allow
+    expect(text).not.toContain('s3cr3tPassw0rd');
+    expect(text).toBe('password: token: [REDACTED]');
+  });
+
+  it('keeps redacting ordinary values that contain : or =', () => {
+    expect(redactSecrets('token=https://host.example/p?a=b&c=d1234').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('token: dGVzdFRva2VuMTIzNDU2Nzg5MA==').text).toBe('token: [REDACTED]'); // pragma: allowlist secret gitleaks:allow
+    expect(redactSecrets('password=a:b').text).toBe('password=[REDACTED]');
+    expect(redactSecrets('secret=key=a:b').text).toBe('secret=[REDACTED]');
+    expect(redactSecrets('token=ab:cd12345678').text).toBe('token=[REDACTED]'); // pragma: allowlist secret gitleaks:allow
   });
 });

@@ -64,6 +64,16 @@ For local configuration, copy [`.env.example`](./.env.example) to `.env`. The te
 
 When `check:fast` reports reference-doc drift (configuration, `.env.example`, CLI, MCP tools, loaders, error codes, embedding models, metrics, or benchmark results), run `npm run docs:generate` — it builds once, rewrites every generated reference doc, and leaves nothing to regenerate by hand — then commit the result.
 
+## Secret-shaped test fixtures
+
+Redaction and security tests need realistic-looking secrets, and the `Secret scan` workflow ([`.github/workflows/secret-scan.yml`](./.github/workflows/secret-scan.yml)) runs gitleaks over them. Three rules:
+
+- **Use `gitleaks:allow`, not just `pragma: allowlist secret`.** `pragma: allowlist secret` is the detect-secrets syntax; gitleaks ignores it. gitleaks honours only an inline `gitleaks:allow` comment, a `.gitleaksignore` fingerprint, or a `.gitleaks.toml` allowlist. Put both on the line: `// pragma: allowlist secret gitleaks:allow` (see `src/cli-inspect.test.ts` and `src/file-ingest.test.ts` for examples).
+- **Add the comment in the commit that introduces the line.** The workflow checks out with `fetch-depth: 0`, so gitleaks scans every commit in the PR range, and findings are fingerprinted per commit. A later fixup commit that adds `gitleaks:allow` cannot suppress a finding from an earlier commit; squash the branch (and force-push) instead.
+- **Prefer low-entropy fakes** when the test does not need a realistic secret (for example `token=fake-key-0000-test`): redaction patterns key on the keyword and the value shape, not on entropy, so such fixtures usually never trip the scanner.
+
+We deliberately do not allowlist test paths in `.gitleaks.toml`: that would weaken a security control for every future fixture.
+
 ## Local Git Hooks
 
 `npm run dev:setup` points git at the tracked [`.githooks/`](./.githooks/) directory (`git config core.hooksPath .githooks`). Two lifecycle hooks then run automatically:
