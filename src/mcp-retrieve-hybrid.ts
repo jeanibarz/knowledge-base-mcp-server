@@ -392,6 +392,11 @@ export async function handleRetrieveKnowledgeLexical(deps: McpRetrieveDeps, inpu
       },
     }));
     lexicalSearchMs = Date.now() - lexicalStartedAt;
+    if (kbs.length > 0 && lexicalLegResult.failed >= kbs.length) {
+      const failedNames = lexicalLegResult.failedKbs?.join(', ');
+      const suffix = failedNames !== undefined && failedNames.length > 0 ? `: ${failedNames}` : '';
+      throw new Error(`lexical retrieval failed for every scoped knowledge base${suffix}`);
+    }
     let ranked = lexicalLegResult.hits.slice(0, topK);
     const lexicalHitIds = new Set(ranked.map((r) => chunkIdFromMetadata(r.metadata)));
 
