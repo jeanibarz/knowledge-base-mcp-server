@@ -6,6 +6,7 @@ import type { FaissIndexManager } from './FaissIndexManager.js';
 import { KB_WRITE_POLICY_FILENAME } from './kb-write-policy.js';
 import { withWriteLock, writeLockPathFor } from './write-lock.js';
 import {
+  __setDocumentMutationTestHooksForTests,
   handleAddDocument,
   handleDeleteDocument,
   type DocumentMutationHandlerContext,
@@ -17,13 +18,13 @@ describe('mcp-document-mutations', () => {
     process.env.KB_LOG_FORMAT = 'text';
   });
 
-  function createManager(tempDir: string) {
+  function createManager(tempDir: string, modelId = 'fake__test') {
     const updateIndex = jest.fn().mockResolvedValue(undefined);
     const reloadPersistedIndex = jest.fn().mockResolvedValue(undefined);
     const getLastIndexUpdateSummary = jest.fn(() => ({
       status: 'never_run',
       scope: null,
-      model_id: 'fake__test',
+      model_id: modelId,
       started_at: null,
       finished_at: null,
       duration_ms: null,
@@ -40,7 +41,7 @@ describe('mcp-document-mutations', () => {
       failures: [],
     }));
     const manager = {
-      modelDir: path.join(tempDir, '.faiss', 'models', 'fake__test'),
+      modelDir: path.join(tempDir, '.faiss', 'models', modelId),
       updateIndex,
       reloadPersistedIndex,
       getLastIndexUpdateSummary,
@@ -596,6 +597,112 @@ describe('mcp-document-mutations', () => {
       expect(schedule).not.toHaveBeenCalled();
       expect(await lockIsFree(manager.modelDir)).toBe(true);
     });
+
+    it('does not restore a rollback snapshot captured before an intervening accepted write (#1416)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-snapshot-race-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'note.md');
+      await fsp.writeFile(target, 'old');
+      const first = createManager(tempDir, 'fake__first');
+      const second = createManager(tempDir, 'fake__second');
+      const firstContext = createContext(tempDir, first.manager).context;
+      const secondContext = createContext(tempDir, second.manager).context;
+
+      let rejectIndex!: (error: Error) => void;
+      let indexStarted!: () => void;
+      const indexing = new Promise<void>((resolve) => { indexStarted = resolve; });
+      first.updateIndex.mockImplementationOnce(async () => {
+        indexStarted();
+        await new Promise<void>((_resolve, reject) => { rejectIndex = reject; });
+      });
+
+      let releaseSnapshot!: () => void;
+      const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+      let snapshotReadStarted!: () => void;
+      const snapshotRead = new Promise<void>((resolve) => { snapshotReadStarted = resolve; });
+      const restoreHooks = __setDocumentMutationTestHooksForTests({
+        afterAddDocumentSnapshot: async () => {
+          snapshotReadStarted();
+          await snapshotGate;
+        },
+      });
+
+      const releaseSecondModelLock = await holdLock(second.manager.modelDir);
+      try {
+        const firstPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'first' },
+          firstContext,
+        );
+        await snapshotRead;
+        const secondPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'second' },
+          secondContext,
+        );
+
+        // The contended-model try-lock budget is about 350 ms. Give the second
+        // mutation enough time to reach its lock-free write path, then let the
+        // first snapshot finish. Before the fix that write lands between the
+        // snapshot and first write; after it, the document critical section
+        // serializes it behind the first write.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        releaseSnapshot();
+        await indexing;
+        const secondResult = await secondPromise;
+        rejectIndex(new Error('embed boom'));
+
+        const firstResult = await firstPromise;
+        expect(secondResult.isError).toBeUndefined();
+        expect(parseTextPayload(secondResult).indexed).toBe(false);
+        expect(firstResult.isError).toBe(true);
+        await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('second');
+        expect(parseTextPayload(firstResult).error.rollback.message).toContain('left the document untouched');
+      } finally {
+        releaseSnapshot();
+        restoreHooks();
+        await releaseSecondModelLock();
+      }
+    }, 15000);
+
+    it('does not roll back a later accepted write with identical bytes (#1416)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-same-content-race-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'note.md');
+      await fsp.writeFile(target, 'old');
+      const first = createManager(tempDir, 'fake__first');
+      const second = createManager(tempDir, 'fake__second');
+      const firstContext = createContext(tempDir, first.manager).context;
+      const secondContext = createContext(tempDir, second.manager).context;
+      let rejectIndex!: (error: Error) => void;
+      let indexStarted!: () => void;
+      const indexing = new Promise<void>((resolve) => { indexStarted = resolve; });
+      first.updateIndex.mockImplementationOnce(async () => {
+        indexStarted();
+        await new Promise<void>((_resolve, reject) => { rejectIndex = reject; });
+      });
+
+      const releaseSecondModelLock = await holdLock(second.manager.modelDir);
+      try {
+        const firstPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'new' },
+          firstContext,
+        );
+        await indexing;
+        const secondResult = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'new' },
+          secondContext,
+        );
+        expect(secondResult.isError).toBeUndefined();
+        expect(parseTextPayload(secondResult).indexed).toBe(false);
+
+        rejectIndex(new Error('embed boom'));
+        const firstResult = await firstPromise;
+        expect(firstResult.isError).toBe(true);
+        await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('new');
+        expect(parseTextPayload(firstResult).error.rollback.message).toContain('left the document untouched');
+      } finally {
+        await releaseSecondModelLock();
+      }
+    }, 15000);
 
     it('a failing updateIndex under an acquired lock still rolls back, never goes pending, and frees the lock', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-'));
