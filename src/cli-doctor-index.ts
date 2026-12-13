@@ -108,11 +108,20 @@ export async function computeStaleCountsByKb(
   let kbs: string[];
   try {
     kbs = await listKnowledgeBases(KNOWLEDGE_BASES_ROOT_DIR);
-  } catch {
+  } catch (error: unknown) {
+    const err = error as NodeJS.ErrnoException;
     return {
       stale_counts_by_kb: {},
       filesystem: {
-        enumeration_failures: { failure_count: 0, failures: [] },
+        enumeration_failures: {
+          failure_count: 1,
+          failures: [{
+            kbName: '(root)',
+            path: KNOWLEDGE_BASES_ROOT_DIR,
+            code: typeof err.code === 'string' ? err.code : null,
+            message: err.message,
+          }],
+        },
       },
     };
   }

@@ -4505,6 +4505,25 @@ describe('KnowledgeBaseServer handlers', () => {
     });
   });
 
+  it('does not start background startup work when shutdown begins during startup (#1419)', async () => {
+    await setRetrieveEnv();
+    const server = await freshServer();
+    server['mcp'].connect = jest.fn().mockResolvedValue(undefined);
+    server['refreshResourceListFingerprint'] = jest.fn().mockImplementation(async () => {
+      server['signalShutdownStarted'] = true;
+    });
+    server['startActiveManagerWarmup'] = jest.fn();
+    server['startTriggerWatcher'] = jest.fn();
+    server['startFsWatcher'] = jest.fn().mockResolvedValue(undefined);
+
+    await server['runStdio']();
+
+    expect(server['refreshResourceListFingerprint']).toHaveBeenCalledTimes(1);
+    expect(server['startActiveManagerWarmup']).not.toHaveBeenCalled();
+    expect(server['startTriggerWatcher']).not.toHaveBeenCalled();
+    expect(server['startFsWatcher']).not.toHaveBeenCalled();
+  });
+
   it('startup warm-up rebuilds the active model when initialize finds no loaded index (#87)', async () => {
     await setRetrieveEnv();
     hasLoadedIndexMock.mockReturnValue(false);
