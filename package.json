@@ -111,7 +111,7 @@
   "author": "jean.ibarz",
   "license": "Unlicense",
   "dependencies": {
-    "@huggingface/inference": "^4.13.33",
+    "@huggingface/inference": "^4.14.2",
     "@langchain/community": "^1.1.29",
     "@langchain/core": "^1.5.2",
     "@langchain/textsplitters": "^1.0.2",
