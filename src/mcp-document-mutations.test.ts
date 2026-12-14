@@ -1,7 +1,9 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { FAISS_INDEX_PATH } from './config/paths.js';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import { KB_WRITE_POLICY_FILENAME } from './kb-write-policy.js';
 import { withWriteLock, writeLockPathFor } from './write-lock.js';
@@ -83,6 +85,11 @@ describe('mcp-document-mutations', () => {
       }
       throw error;
     }
+  }
+
+  function documentMutationLockPath(documentPath: string): string {
+    const digest = crypto.createHash('sha256').update(path.resolve(documentPath)).digest('hex');
+    return path.join(FAISS_INDEX_PATH, 'document-write-locks', `${digest}.lock`);
   }
 
   function parseTextPayload(result: CallToolResult): any {
@@ -701,6 +708,61 @@ describe('mcp-document-mutations', () => {
         expect(parseTextPayload(firstResult).error.rollback.message).toContain('left the document untouched');
       } finally {
         await releaseSecondModelLock();
+      }
+    }, 15000);
+
+    it('releases independent document locks for concurrent mutations (#1416)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-distinct-locks-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const first = createManager(tempDir, 'fake__first');
+      const second = createManager(tempDir, 'fake__second');
+      const firstPath = path.join(tempDir, 'alpha', 'first.md');
+      const secondPath = path.join(tempDir, 'alpha', 'second.md');
+      const firstLockPath = documentMutationLockPath(firstPath);
+      const secondLockPath = documentMutationLockPath(secondPath);
+      const firstContext = createContext(tempDir, first.manager).context;
+      const secondContext = createContext(tempDir, second.manager).context;
+
+      let releaseSnapshots!: () => void;
+      const snapshotGate = new Promise<void>((resolve) => { releaseSnapshots = resolve; });
+      let bothSnapshotsStarted!: () => void;
+      const bothSnapshots = new Promise<void>((resolve) => { bothSnapshotsStarted = resolve; });
+      let snapshotCount = 0;
+      const restoreHooks = __setDocumentMutationTestHooksForTests({
+        afterAddDocumentSnapshot: async () => {
+          snapshotCount += 1;
+          if (snapshotCount === 2) bothSnapshotsStarted();
+          await snapshotGate;
+        },
+      });
+      const mutations = [
+        handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'first.md', content: 'first' },
+          firstContext,
+        ),
+        handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'second.md', content: 'second' },
+          secondContext,
+        ),
+      ];
+
+      try {
+        await bothSnapshots;
+        expect(await exists(firstLockPath)).toBe(true);
+        expect(await exists(secondLockPath)).toBe(true);
+        releaseSnapshots();
+
+        const [firstResult, secondResult] = await Promise.all(mutations);
+        expect(firstResult.isError).toBeUndefined();
+        expect(secondResult.isError).toBeUndefined();
+        await expect(fsp.readFile(firstPath, 'utf-8')).resolves.toBe('first');
+        await expect(fsp.readFile(secondPath, 'utf-8')).resolves.toBe('second');
+        expect(await exists(firstLockPath)).toBe(false);
+        expect(await exists(secondLockPath)).toBe(false);
+      } finally {
+        releaseSnapshots();
+        restoreHooks();
+        await Promise.allSettled(mutations);
       }
     }, 15000);
 

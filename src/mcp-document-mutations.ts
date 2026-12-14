@@ -103,19 +103,30 @@ interface WrittenFileFingerprint {
   size: bigint;
 }
 
-function documentWriteLockfilePath(documentPath: string): string {
+function documentWriteLockPaths(documentPath: string): {
+  lockTargetPath: string;
+  lockfilePath: string;
+} {
   const digest = crypto.createHash('sha256').update(path.resolve(documentPath)).digest('hex');
-  return path.join(FAISS_INDEX_PATH, 'document-write-locks', `${digest}.lock`);
+  const lockRoot = path.join(FAISS_INDEX_PATH, 'document-write-locks');
+  const lockTargetPath = path.join(lockRoot, digest);
+  return {
+    lockTargetPath,
+    lockfilePath: `${lockTargetPath}.lock`,
+  };
 }
 
 async function withDocumentWriteLock<T>(documentPath: string, action: () => Promise<T>): Promise<T> {
-  const lockfilePath = documentWriteLockfilePath(documentPath);
-  const lockRoot = path.dirname(lockfilePath);
+  const { lockTargetPath, lockfilePath } = documentWriteLockPaths(documentPath);
+  const lockRoot = path.dirname(lockTargetPath);
   await fsp.mkdir(lockRoot, { recursive: true });
   let release: () => Promise<void>;
   try {
-    release = await properLockfile.lock(lockRoot, {
+    // proper-lockfile keys by the first argument; this synthetic per-document
+    // target may not exist yet, so skip realpath resolution.
+    release = await properLockfile.lock(lockTargetPath, {
       ...DOCUMENT_WRITE_LOCK_OPTS,
+      realpath: false,
       lockfilePath,
     });
   } catch (error: unknown) {
