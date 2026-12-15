@@ -337,13 +337,14 @@ export function computeSemanticSourceHash(
   filePath: string,
   content: string,
   knowledgeBaseName: string,
-  options: { extrasWireVisible?: boolean } = {},
+  options: { extrasWireVisible?: boolean; contextualRetrieval?: boolean } = {},
 ): string | undefined {
   try {
     if (!isMarkdownSource(filePath)) return undefined;
     return semanticHashOfPreparedSource(
       prepareIndexSource(filePath, content, knowledgeBaseName),
       options.extrasWireVisible ?? FRONTMATTER_EXTRAS_WIRE_VISIBLE,
+      options.contextualRetrieval ?? isContextualRetrievalEnabled(),
     );
   } catch {
     return undefined;
@@ -353,6 +354,7 @@ export function computeSemanticSourceHash(
 function semanticHashOfPreparedSource(
   prepared: PreparedIndexSource,
   extrasWireVisible: boolean,
+  contextualRetrieval: boolean,
 ): string | undefined {
   if (!prepared.isMarkdown || !prepared.frontmatterSafeForLlm) return undefined;
 
@@ -381,6 +383,9 @@ function semanticHashOfPreparedSource(
       chunking: { chunkSize, chunkOverlap, splitter: 'markdown' },
       views: resolveRetrievalViews(),
       extras_wire_visible: extrasWireVisible,
+      // Keep the pre-RFC-023-fix hash stable while the feature is off; the
+      // property appears only when contextual prefaces can alter embeddings.
+      ...(contextualRetrieval ? { contextual_retrieval: true } : {}),
     }),
   );
 }
@@ -414,7 +419,11 @@ export async function buildChunkDocumentsWithSemanticHash(
   const { isMarkdown, body, liftedFrontmatter, relativePath, sharedMetadata } = prepared;
   // Hashed before the (slow) preface wait, from the very source the chunks
   // are built from, so sibling-PDF detection cannot differ between the two.
-  const semanticHash = semanticHashOfPreparedSource(prepared, FRONTMATTER_EXTRAS_WIRE_VISIBLE);
+  const semanticHash = semanticHashOfPreparedSource(
+    prepared,
+    FRONTMATTER_EXTRAS_WIRE_VISIBLE,
+    generateContextualPrefaces && isContextualRetrievalEnabled(),
+  );
   const splitter = isMarkdown
     ? new MarkdownTextSplitter({
         chunkSize,
