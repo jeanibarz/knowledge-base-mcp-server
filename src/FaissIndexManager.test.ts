@@ -1,3 +1,4 @@
+import { writeFileSync } from 'fs';
 import * as fsp from 'fs/promises';
 import * as crypto from 'crypto';
 import * as os from 'os';
@@ -3937,6 +3938,7 @@ describe('FaissIndexManager ingest filter (RFC 011 M1)', () => {
     HUGGINGFACE_API_KEY: process.env.HUGGINGFACE_API_KEY,
     INGEST_EXTRA_EXTENSIONS: process.env.INGEST_EXTRA_EXTENSIONS,
     INGEST_EXCLUDE_PATHS: process.env.INGEST_EXCLUDE_PATHS,
+    KB_REFRESH_QUIESCE_MS: process.env.KB_REFRESH_QUIESCE_MS,
   };
 
   beforeEach(() => {
@@ -4612,6 +4614,111 @@ describe('FaissIndexManager ingest — PDF + HTML loaders (issue #46)', () => {
     await second.updateIndex(scope);
     expect(fromTextsMock).not.toHaveBeenCalled();
     expect(addDocumentsMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the committed index when a root-move rebuild defers a non-quiescent file (#1415)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-root-move-quiesce-'));
+    const oldRoot = path.join(tempDir, 'kb-old');
+    const newRoot = path.join(tempDir, 'kb-new');
+    await fsp.mkdir(path.join(oldRoot, 'docs'), { recursive: true });
+    await fsp.writeFile(path.join(oldRoot, 'docs', 'note.md'), '# Note\n\nRelocated body.\n');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = oldRoot;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    delete process.env.INGEST_EXTRA_EXTENSIONS;
+    delete process.env.INGEST_EXCLUDE_PATHS;
+    delete process.env.KB_REFRESH_QUIESCE_MS;
+
+    jest.resetModules();
+    {
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const first = new FaissIndexManager();
+      await first.initialize();
+      await first.updateIndex();
+    }
+
+    const modelDir = modelDirIn(process.env.FAISS_INDEX_PATH!);
+    const activeIndexPath = path.join(versionedIndexPathIn(process.env.FAISS_INDEX_PATH!), 'faiss.index');
+    const activeIndexStat = await fsp.stat(activeIndexPath);
+    const { writeFreshnessManifest } = await import('./freshness-manifest.js');
+    await writeFreshnessManifest({
+      modelId: DEFAULT_MODEL_ID,
+      modelDir,
+      kbRootDir: oldRoot,
+      indexMtimeMs: activeIndexStat.mtimeMs,
+    });
+    await fsp.rename(oldRoot, newRoot);
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = newRoot;
+    process.env.KB_REFRESH_QUIESCE_MS = '60000';
+
+    saveMock.mockReset();
+    addDocumentsMock.mockReset();
+    fromTextsMock.mockReset();
+    loadMock.mockReset();
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const second = new FaissIndexManager();
+    await second.initialize();
+    await second.updateIndex();
+
+    expect(second.getLastIndexUpdateSummary()).toMatchObject({
+      files_skipped: 1,
+      warnings: [expect.objectContaining({ code: 'KB_REFRESH_NOT_QUIESCENT' })],
+    });
+    expect(fromTextsMock).not.toHaveBeenCalled();
+    await expect(fsp.readlink(path.join(modelDir, 'index'))).resolves.toBe('index.v0');
+    expect(second.hasLoadedIndex).toBe(true);
+    const { freshnessManifestPath } = await import('./freshness-manifest.js');
+    const freshness = JSON.parse(
+      await fsp.readFile(freshnessManifestPath(modelDir), 'utf-8'),
+    ) as { kb_root: string };
+    expect(freshness.kb_root).toBe(oldRoot);
+  });
+
+  it('refuses an ordinary generation reload when the committed store is SQ8 but this manager is flat (#1415)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-generation-type-mismatch-'));
+    const kbRoot = path.join(tempDir, 'kb');
+    const docsKb = path.join(kbRoot, 'docs');
+    await fsp.mkdir(docsKb, { recursive: true });
+    await fsp.writeFile(path.join(docsKb, 'note.md'), '# Note\n\nCommitted body.\n');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    delete process.env.INGEST_EXTRA_EXTENSIONS;
+    delete process.env.INGEST_EXCLUDE_PATHS;
+    delete process.env.KB_REFRESH_QUIESCE_MS;
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    const modelDir = modelDirIn(process.env.FAISS_INDEX_PATH!);
+    const v0 = path.join(modelDir, 'index.v0');
+    const v1 = path.join(modelDir, 'index.v1');
+    await fsp.cp(v0, v1, { recursive: true });
+    const integrityPath = path.join(v1, 'integrity.json');
+    const integrity = JSON.parse(await fsp.readFile(integrityPath, 'utf-8')) as Record<string, unknown>;
+    integrity.index_type = 'sq8';
+    await fsp.writeFile(integrityPath, `${JSON.stringify(integrity, null, 2)}\n`);
+    await fsp.rm(path.join(modelDir, 'index'));
+    await fsp.symlink('index.v1', path.join(modelDir, 'index'));
+
+    saveMock.mockReset();
+    fromTextsMock.mockReset();
+    addDocumentsMock.mockReset();
+    await expect(manager.updateIndex('docs')).rejects.toMatchObject({
+      code: 'INDEX_CONFIG_MISMATCH',
+    });
+    expect(fromTextsMock).not.toHaveBeenCalled();
+    expect(addDocumentsMock).not.toHaveBeenCalled();
+    expect(saveMock).not.toHaveBeenCalled();
+    await expect(fsp.readlink(path.join(modelDir, 'index'))).resolves.toBe('index.v1');
   });
 
   it('ingests a `.html` file via the HTML loader (tags stripped before embedding)', async () => {
@@ -6463,7 +6570,7 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
   const note = (frontmatter: string[], body = BODY): string =>
     ['---', ...frontmatter, '---', body].join('\n');
 
-  async function setup(initial: string) {
+  async function setup(initial: string, beforeImport?: (docPath: string) => void) {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-semhash-'));
     const kbDir = path.join(tempDir, 'kb');
     const defaultKb = path.join(kbDir, 'default');
@@ -6476,6 +6583,7 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     process.env.HUGGINGFACE_API_KEY = 'test-key';
     process.env.KB_REFRESH_QUIESCE_MS = '0';
     jest.resetModules();
+    beforeImport?.(docPath);
     const { FaissIndexManager } = await import('./FaissIndexManager.js');
     const { EMBEDDING_CANARY_TEXT } = await import('./faiss-store-layout.js');
     const manager = new FaissIndexManager();
@@ -6655,6 +6763,60 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped-again']));
     await t.manager.updateIndex('default');
     expect(t.embeddedTexts()).toHaveLength(0);
+  });
+
+  it('toggling contextual retrieval on invalidates semantic equality and re-embeds once (#1415)', async () => {
+    const t = await setup(note(['title: T']));
+    t.clearCalls();
+
+    process.env.KB_CONTEXTUAL_RETRIEVAL = 'on';
+    process.env.KB_LLM_FAKE = 'on';
+    delete process.env.KB_LLM_ENDPOINT;
+    await fsp.writeFile(t.docPath, note(['title: T', 'document_id: stamped']));
+    await t.manager.updateIndex('default');
+
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+    expect(t.embeddedTexts().length).toBeGreaterThan(0);
+  });
+
+  it('revalidates scan stability before consuming semantic-precheck cached content (#1415)', async () => {
+    const firstBody = '# Runbook\n\nFirst replacement body with enough difference.\n';
+    const secondBody = '# Runbook\n\nSecond replacement body, longer so the size changes too.\n';
+    let mutatedAfterPrecheck = false;
+    const t = await setup(note(['title: T']), (docPath) => {
+      const actualFileIngest = jest.requireActual<typeof import('./file-ingest.js')>('./file-ingest.js');
+      jest.doMock('./file-ingest.js', () => ({
+        ...actualFileIngest,
+        computeSemanticSourceHash: jest.fn((filePath: string, content: string, knowledgeBaseName: string) => {
+          const hash = actualFileIngest.computeSemanticSourceHash(filePath, content, knowledgeBaseName);
+          if (filePath === docPath && content === firstBody && !mutatedAfterPrecheck) {
+            mutatedAfterPrecheck = true;
+            writeFileSync(filePath, secondBody);
+          }
+          return hash;
+        }),
+      }));
+    });
+    t.clearCalls();
+    await fsp.writeFile(t.docPath, firstBody);
+    process.env.KB_REFRESH_QUIESCE_MS = '60000';
+    const oldTimestamp = new Date(Date.now() - 120_000);
+    await fsp.utimes(t.docPath, oldTimestamp, oldTimestamp);
+
+    await t.manager.updateIndex('default');
+
+    expect(mutatedAfterPrecheck).toBe(true);
+    expect(t.embeddedTexts()).toHaveLength(0);
+    expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({
+      files_changed: 1,
+      files_skipped: 1,
+      warnings: [
+        expect.objectContaining({
+          relative_path: 'doc.md',
+          code: 'KB_REFRESH_FILE_CHANGED_DURING_SCAN',
+        }),
+      ],
+    });
   });
 
   it('with contextual retrieval on, backfill records no hash, so stale metadata (a sibling PDF that appeared later) is never certified', async () => {
