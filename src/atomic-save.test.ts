@@ -291,8 +291,31 @@ describe('RFC 014 atomic save — F1 invariant (reader-during-writer)', () => {
 
     const ITERATIONS = 1000;
     const READERS = 20;
+    const MIN_READS_PER_READER = ITERATIONS / READERS;
+    // The race is only exercised if the writer completes several saves while
+    // readers are still reading. How many saves fit into a fixed number of
+    // reader iterations is scheduling-dependent — coverage-instrumented CI
+    // runners starve the writer enough that it sometimes completed only
+    // exactly 5 saves within 1000 reads, flaking the progress assertion below
+    // even though the F1 invariant held. So the readers keep racing until the
+    // writer has proven progress instead of stopping after a fixed iteration
+    // count; writer progress is then guaranteed by construction rather than
+    // by timing luck. The wall-clock deadline is only a safety valve for a
+    // catastrophically stuck writer: the test cannot pass within its overall
+    // 30s timeout in that case anyway, so the valve merely converts an opaque
+    // timeout into an assertion failure with the counts visible.
+    const MIN_WRITER_SAVES = 6;
+    const RACE_WINDOW_DEADLINE_MS = 25_000;
+    const raceStart = Date.now();
     const readers = Array.from({ length: READERS }, async () => {
-      for (let i = 0; i < ITERATIONS / READERS; i += 1) {
+      for (let i = 0; ; i += 1) {
+        if (writerErrors.length > 0) break;
+        if (
+          i >= MIN_READS_PER_READER &&
+          (writerSaves >= MIN_WRITER_SAVES || Date.now() - raceStart >= RACE_WINDOW_DEADLINE_MS)
+        ) {
+          break;
+        }
         try {
           // We need a fresh manager-like loader because faissIndex is mutated
           // by the writer; instead just call the static load via the symlink.
@@ -315,7 +338,9 @@ describe('RFC 014 atomic save — F1 invariant (reader-during-writer)', () => {
     await writer;
 
     // The writer must have made progress (else the test isn't actually exercising the race).
-    expect(writerSaves).toBeGreaterThan(5);
+    // Guaranteed by the readers' exit condition above unless the writer errored
+    // or the safety-valve deadline tripped — both genuine failures.
+    expect(writerSaves).toBeGreaterThanOrEqual(MIN_WRITER_SAVES);
     expect(writerErrors).toEqual([]);
     expect(readerErrors).toEqual([]);
   }, 30_000);
