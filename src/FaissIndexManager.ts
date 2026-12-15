@@ -824,8 +824,10 @@ export class FaissIndexManager {
    * with a write mutation should already hold this manager's write lock.
    */
   async reloadPersistedIndex(): Promise<void> {
-    // allowRebuild: this process already loaded (or is rebuilding) this store.
-    this.faissIndex = await this.loadAtomic({ allowRebuild: true });
+    // An ordinary refresh is not `kb reindex`: if the committed generation is
+    // incompatible with this manager (for example SQ8 vs flat), surface the
+    // typed mismatch instead of silently rebuilding a scoped flat replacement.
+    this.faissIndex = await this.loadAtomic({ allowRebuild: false });
     this.metadataSidecarAllowedForLoadedStore = true;
     this.metadataSidecarCache = null;
     this.metadataSidecarMissingLogged = false;
@@ -1242,6 +1244,8 @@ export class FaissIndexManager {
       let shouldPurgePersistedIndexIfEmpty = false;
       let rebuildReason: 'ingest_filter_changed' | 'kb_root_changed' | 'deleted_sources' =
         'ingest_filter_changed';
+      let freshnessMismatchRebuild = false;
+      let skipFreshnessManifestWrite = false;
       if (forceReindex) {
         hadActiveIndexBeforeForce = (await this.resolveActiveIndexFilePath()) !== null;
         markIndexMutated();
@@ -1287,6 +1291,7 @@ export class FaissIndexManager {
           ) {
             const rootChanged = freshnessCheck.status === 'root_mismatch';
             rebuildReason = rootChanged ? 'kb_root_changed' : 'ingest_filter_changed';
+            freshnessMismatchRebuild = true;
             markIndexMutated();
             this.faissIndex = null;
             shouldPurgePersistedIndexIfEmpty = true;
@@ -1919,6 +1924,10 @@ export class FaissIndexManager {
           let content = '';
           if (prechecked !== undefined) {
             content = prechecked.content;
+            const loadWarning = await stillMatchesScan(scan);
+            if (loadWarning !== null) {
+              return { scan, success: false, phase: 'deferred', warning: loadWarning };
+            }
           } else {
             try {
               content = await loadFile(scan.filePath);
@@ -2125,6 +2134,25 @@ export class FaissIndexManager {
             semanticBackfillIncomplete = true;
           }
         });
+      }
+      if (
+        !forceReindex &&
+        freshnessMismatchRebuild &&
+        deferredNonQuiescentPaths.size > 0
+      ) {
+        await this.reloadPersistedIndex();
+        runSummary.index_mutated = false;
+        shouldPurgePersistedIndexIfEmpty = false;
+        skipFallbackBuild = true;
+        skipFreshnessManifestWrite = true;
+        requiresFullRebuild = false;
+        changedFileDocuments.length = 0;
+        metadataOnlyFileUpdates.length = 0;
+        runSummary.chunks_attempted = 0;
+        logger.warn(
+          'Deferring root/filter-triggered FAISS rebuild because at least one file is not quiescent; ' +
+            'the existing persisted index remains active and a later refresh will retry.',
+        );
       }
       if (
         forceReindex &&
@@ -2708,7 +2736,7 @@ export class FaissIndexManager {
           await this.purgePersistedIndexStore(
             forceReindex ? 'force_reindex' : rebuildReason,
           );
-        } else if (activeIndexFilePath !== null) {
+        } else if (activeIndexFilePath !== null && !skipFreshnessManifestWrite) {
           // Issue #1345 — write the freshness record even when the run had
           // file-level failures: skipping it makes the next refresh misread
           // "no manifest" as "ingest filter changed" and re-embed the whole
