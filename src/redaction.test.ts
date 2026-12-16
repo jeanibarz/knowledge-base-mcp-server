@@ -742,6 +742,12 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       expect(text).not.toContain('correct horse battery staple');
     }
 
+    const nestedKeyValue = 'x password: token: "alpha password=secret123 omega"'; // pragma: allowlist secret gitleaks:allow
+    const nestedResult = redactSecrets(nestedKeyValue);
+    expect(nestedResult.text).not.toContain('alpha');
+    expect(nestedResult.text).not.toContain('secret123');
+    expect(nestedResult.text).not.toContain('omega');
+
     const alreadyRedacted = redactSecrets('password: token: "[REDACTED]"');
     expect(alreadyRedacted.text).toBe('password: [REDACTED] "[REDACTED]"');
     expect(alreadyRedacted.summary.total).toBe(1);

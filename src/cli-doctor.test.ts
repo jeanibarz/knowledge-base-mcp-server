@@ -989,6 +989,48 @@ describe('kb doctor', () => {
     }
   });
 
+  it('warns when the KB root itself cannot be enumerated', async () => {
+    if (process.platform === 'win32') return;
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-root-enum-failure-'));
+    let rootDir = '';
+    try {
+      const seeded = await seedDoctorBase(tempDir);
+      rootDir = seeded.rootDir;
+      await fsp.writeFile(path.join(rootDir, 'alpha.md'), 'outside any KB');
+      await fsp.chmod(rootDir, 0o000);
+
+      const { buildDoctorReport } = await freshDoctor({
+        KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+        FAISS_INDEX_PATH: seeded.faissDir,
+        EMBEDDING_PROVIDER: 'huggingface',
+        HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        HUGGINGFACE_API_KEY: 'test-key',
+      });
+
+      const report = await buildDoctorReport({
+        backendHealthCheck: async () => ({ healthy: true, detail: 'backend ok' }),
+        packageRoot: tempDir,
+        packageVersion: '9.9.9',
+        llmEndpointProbe: healthyLlmProbe,
+        lastIndexUpdateSummary: persistedSuccessSummary(),
+      });
+
+      expect(report.filesystem.enumeration_failures.failure_count).toBe(1);
+      expect(report.filesystem.enumeration_failures.failures[0]).toMatchObject({
+        path: rootDir,
+        code: 'EACCES',
+      });
+      expect(report.checks.find((check) => check.name === 'staleness')).toMatchObject({
+        status: 'warn',
+        detail: expect.stringContaining('1 filesystem enumeration failure(s)'),
+      });
+    } finally {
+      if (rootDir !== '') await fsp.chmod(rootDir, 0o700).catch(() => undefined);
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('reports stale model write locks with owner metadata and recovery guidance', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-locks-'));
     try {
