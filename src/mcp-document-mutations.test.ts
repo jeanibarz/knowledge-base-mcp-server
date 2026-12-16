@@ -87,8 +87,19 @@ describe('mcp-document-mutations', () => {
     }
   }
 
-  function documentMutationLockPath(documentPath: string): string {
-    const digest = crypto.createHash('sha256').update(path.resolve(documentPath)).digest('hex');
+  async function documentMutationLockPath(documentPath: string): Promise<string> {
+    let canonicalPath: string;
+    try {
+      canonicalPath = await fsp.realpath(documentPath);
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+      canonicalPath = path.join(
+        await fsp.realpath(path.dirname(documentPath)),
+        path.basename(documentPath),
+      );
+    }
+    const digest = crypto.createHash('sha256').update(canonicalPath).digest('hex');
     return path.join(FAISS_INDEX_PATH, 'document-write-locks', `${digest}.lock`);
   }
 
@@ -670,6 +681,73 @@ describe('mcp-document-mutations', () => {
       }
     }, 15000);
 
+    it('does not restore over a target write accepted during a symlink-path snapshot (#1416)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-symlink-race-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'));
+      const target = path.join(tempDir, 'alpha', 'note.md');
+      const link = path.join(tempDir, 'alpha', 'link.md');
+      await fsp.writeFile(target, 'old');
+      await fsp.symlink(target, link);
+      const first = createManager(tempDir, 'fake__first');
+      const second = createManager(tempDir, 'fake__second');
+      const firstContext = createContext(tempDir, first.manager).context;
+      const secondContext = createContext(tempDir, second.manager).context;
+
+      let rejectIndex!: (error: Error) => void;
+      let indexStarted!: () => void;
+      const indexing = new Promise<void>((resolve) => { indexStarted = resolve; });
+      first.updateIndex.mockImplementationOnce(async () => {
+        indexStarted();
+        await new Promise<void>((_resolve, reject) => { rejectIndex = reject; });
+      });
+
+      let releaseSnapshot!: () => void;
+      const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+      let snapshotReadStarted!: () => void;
+      const snapshotRead = new Promise<void>((resolve) => { snapshotReadStarted = resolve; });
+      const restoreHooks = __setDocumentMutationTestHooksForTests({
+        afterAddDocumentSnapshot: async () => {
+          snapshotReadStarted();
+          await snapshotGate;
+        },
+      });
+
+      const releaseSecondModelLock = await holdLock(second.manager.modelDir);
+      try {
+        const firstPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'link.md', content: 'first' },
+          firstContext,
+        );
+        await snapshotRead;
+        const secondPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'second' },
+          secondContext,
+        );
+
+        // The contended-model try-lock budget is about 350 ms. Give the second
+        // mutation enough time to reach its lock-free write path, then let the
+        // first snapshot finish. Without a shared alias lock that write lands
+        // between the snapshot and first write; with it, the target-path write
+        // serializes behind the symlink-path critical section.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        releaseSnapshot();
+        await indexing;
+        const secondResult = await secondPromise;
+        rejectIndex(new Error('embed boom'));
+
+        const firstResult = await firstPromise;
+        expect(secondResult.isError).toBeUndefined();
+        expect(parseTextPayload(secondResult).indexed).toBe(false);
+        expect(firstResult.isError).toBe(true);
+        await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('second');
+        expect(parseTextPayload(firstResult).error.rollback.message).toContain('left the document untouched');
+      } finally {
+        releaseSnapshot();
+        restoreHooks();
+        await releaseSecondModelLock();
+      }
+    }, 15000);
+
     it('does not roll back a later accepted write with identical bytes (#1416)', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-same-content-race-'));
       await fsp.mkdir(path.join(tempDir, 'alpha'));
@@ -718,8 +796,8 @@ describe('mcp-document-mutations', () => {
       const second = createManager(tempDir, 'fake__second');
       const firstPath = path.join(tempDir, 'alpha', 'first.md');
       const secondPath = path.join(tempDir, 'alpha', 'second.md');
-      const firstLockPath = documentMutationLockPath(firstPath);
-      const secondLockPath = documentMutationLockPath(secondPath);
+      const firstLockPath = await documentMutationLockPath(firstPath);
+      const secondLockPath = await documentMutationLockPath(secondPath);
       const firstContext = createContext(tempDir, first.manager).context;
       const secondContext = createContext(tempDir, second.manager).context;
 
