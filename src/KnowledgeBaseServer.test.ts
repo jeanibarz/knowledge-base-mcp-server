@@ -4184,6 +4184,55 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(similaritySearchMock).not.toHaveBeenCalled();
   });
 
+  it('handleRetrieveKnowledge returns isError when every scoped lexical index fails (#1418)', async () => {
+    const tempDir = await setRetrieveEnv();
+    const alphaDir = path.join(tempDir, 'alpha');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'LEXICAL_FAILURE_QUERY appears here.\n');
+    const lexicalDir = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha');
+    await fsp.mkdir(lexicalDir, { recursive: true });
+    await fsp.writeFile(path.join(lexicalDir, 'index.json'), '{not-json', 'utf-8');
+
+    const server = await freshServer();
+    const result = await server['handleRetrieveKnowledge']({
+      query: 'LEXICAL_FAILURE_QUERY',
+      knowledge_base_name: 'alpha',
+      search_mode: 'lexical',
+    });
+
+    expect(result.isError).toBe(true);
+    const text = (result.content[0] as { text: string }).text;
+    expect(JSON.parse(text)).toMatchObject({
+      error: {
+        code: expect.any(String),
+        message: expect.stringContaining('every scoped knowledge base'),
+      },
+    });
+  });
+
+  it('handleRetrieveKnowledge keeps partial lexical results successful when only some KBs fail (#1418)', async () => {
+    const tempDir = await setRetrieveEnv();
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'broken index lives here.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'LEXICAL_PARTIAL_QUERY appears in the surviving index.\n');
+    const lexicalDir = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha');
+    await fsp.mkdir(lexicalDir, { recursive: true });
+    await fsp.writeFile(path.join(lexicalDir, 'index.json'), '{not-json', 'utf-8');
+
+    const server = await freshServer();
+    const result = await server['handleRetrieveKnowledge']({
+      query: 'LEXICAL_PARTIAL_QUERY',
+      search_mode: 'lexical',
+    });
+
+    expect(result.isError).toBeUndefined();
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('LEXICAL_PARTIAL_QUERY');
+  });
+
   it('handleRetrieveKnowledge resolves search_mode "auto" to hybrid for a code-token query (#973)', async () => {
     const tempDir = await setRetrieveEnv();
     const alphaDir = path.join(tempDir, 'alpha');
