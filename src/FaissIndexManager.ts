@@ -2945,6 +2945,7 @@ export class FaissIndexManager {
     // scoped search that has no deletions at all.
     // Rows kept by the score/scope/metadata filters, before the guard (telemetry).
     let candidateCount = 0;
+    const deadSourceOperation = deadSourceGuard.beginOperation();
     const applyFilters = async (
       rows: Array<[Document, number]>,
     ): Promise<ScoredDocument[]> => {
@@ -2954,6 +2955,7 @@ export class FaissIndexManager {
         candidates,
         searchK,
         (row) => row[0].metadata?.source,
+        deadSourceOperation,
       );
       if (guarded.dropped) droppedDeadRows = true;
       return guarded.rows;

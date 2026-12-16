@@ -62,10 +62,11 @@ export function isCheckableSource(
   );
 }
 
-async function sourceIsGone(source: string): Promise<boolean> {
+type GuardStatFile = (source: string) => Promise<{ isFile(): boolean }>;
+
+async function sourceIsGone(source: string, statFile: GuardStatFile = fsp.stat): Promise<boolean> {
   try {
-    await fsp.stat(source);
-    return false;
+    return !(await statFile(source)).isFile();
   } catch (error: unknown) {
     // Permission errors, EIO, etc. say nothing about deletion: fail open.
     return isGoneError(error);
@@ -79,6 +80,64 @@ async function kbDirIsHealthy(kbDir: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function kbDirectoryIdentity(kbDir: string): Promise<string | null> {
+  try {
+    const stat = await fsp.stat(kbDir);
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+
+interface KbDirectoryPin {
+  readonly identity: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Pin a KB directory with an open handle for the duration of a scan. While
+ * the handle stays open the directory's inode cannot be freed, so a
+ * replacement directory created at the same path can never reuse it — which
+ * is what makes the dev:ino identity comparison sound on filesystems that
+ * aggressively recycle inode numbers (ext4/overlayfs recycle a just-freed
+ * inode immediately, so an unpinned `rm`+`mkdir` replacement can compare
+ * equal). The identity is taken from the handle itself, so it always
+ * describes the pinned object rather than whatever the path resolves to.
+ */
+async function pinKbDirectory(kbDir: string): Promise<KbDirectoryPin | null> {
+  try {
+    const handle = await fsp.open(kbDir, 'r');
+    try {
+      const stat = await handle.stat();
+      if (!stat.isDirectory()) {
+        await handle.close().catch(() => {});
+        return null;
+      }
+      return {
+        identity: `${stat.dev}:${stat.ino}`,
+        close: async () => {
+          await handle.close().catch(() => {});
+        },
+      };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  } catch (error: unknown) {
+    if (isGoneError(error)) return null;
+    // Platforms that cannot open directories, or mounts that forbid it,
+    // fall back to an unpinned stat identity: replacement detection degrades
+    // to best effort rather than disabling missing-source detection there.
+    return kbDirectoryIdentity(kbDir).then((identity) =>
+      identity === null ? null : { identity, close: async () => {} },
+    );
+  }
+}
+
+export interface FindMissingSourcesScanHooks {
+  afterSourceScan?: () => void | Promise<void>;
 }
 
 /**
@@ -95,22 +154,42 @@ export async function findMissingSources(
   concurrency: number,
   rootDir: string = KNOWLEDGE_BASES_ROOT_DIR,
   excludeKbs: ReadonlySet<string> = new Set(),
+  hooks: FindMissingSourcesScanHooks = {},
 ): Promise<Set<string>> {
   const unique = [...new Set(sources)].filter((source) => isCheckableSource(source, rootDir));
   const kbOf = (source: string): string => path.relative(rootDir, source).split(path.sep)[0];
-  const kbHealth = new Map<string, boolean>();
+  const kbPins = new Map<string, KbDirectoryPin | null>();
   for (const kb of new Set(unique.map(kbOf))) {
-    kbHealth.set(kb, !excludeKbs.has(kb) && (await kbDirIsHealthy(path.join(rootDir, kb))));
+    kbPins.set(
+      kb,
+      excludeKbs.has(kb) ? null : await pinKbDirectory(path.join(rootDir, kb)),
+    );
   }
   const missing = new Set<string>();
-  await mapBounded(
-    unique.filter((source) => kbHealth.get(kbOf(source)) === true),
-    concurrency,
-    async (source) => {
-      if (await sourceIsGone(source)) missing.add(source);
-    },
-  );
-  return missing;
+  try {
+    await mapBounded(
+      unique.filter((source) => kbPins.get(kbOf(source)) !== null),
+      concurrency,
+      async (source) => {
+        if (await sourceIsGone(source)) missing.add(source);
+      },
+    );
+    await hooks.afterSourceScan?.();
+    for (const [kb, pin] of kbPins) {
+      if (pin === null) continue;
+      const after = await kbDirectoryIdentity(path.join(rootDir, kb));
+      if (after === null || after !== pin.identity) {
+        for (const source of [...missing]) {
+          if (kbOf(source) === kb) missing.delete(source);
+        }
+      }
+    }
+    return missing;
+  } finally {
+    for (const pin of kbPins.values()) {
+      if (pin !== null) await pin.close();
+    }
+  }
 }
 
 async function walkFiles(dir: string, out: string[]): Promise<void> {
@@ -148,8 +227,7 @@ async function looksLikeHashSidecar(filePath: string): Promise<boolean> {
 
 async function exists(filePath: string): Promise<boolean> {
   try {
-    await fsp.stat(filePath);
-    return true;
+    return (await fsp.stat(filePath)).isFile();
   } catch (error: unknown) {
     // Only a definitive "not there" counts as absent.
     return !isGoneError(error);
@@ -220,6 +298,9 @@ export interface DeadSourceGuardOptions {
   maxEntries?: number;
   now?: () => number;
   rootDir?: string;
+  statTimeoutMs?: number;
+  scanDeadlineMs?: number;
+  statFile?: GuardStatFile;
 }
 
 const DEFAULT_GUARD_TTL_MS = 1000;
@@ -240,18 +321,66 @@ const GUARD_MAX_STATS_PER_CALL = 512;
  * limits repeats, but the exposure is real.
  */
 const GUARD_STAT_TIMEOUT_MS = 2000;
+/**
+ * Wall-clock budget for all new liveness stats in one retrieval operation.
+ * Stats already in flight use the smaller of their per-stat timeout and the
+ * time remaining before this deadline, so a stalled mount cannot multiply the
+ * per-stat timeout by hundreds of queued candidates. Unchecked sources fail
+ * closed as unverified; a stat that started but timed out keeps the existing
+ * fail-open-as-live policy because a hung filesystem is not proof of deletion.
+ */
+const GUARD_SCAN_DEADLINE_MS = 2000;
 
-async function sourceIsGoneBounded(source: string): Promise<boolean> {
+async function sourceIsGoneBounded(
+  source: string,
+  timeoutMs: number,
+  statFile: GuardStatFile,
+): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), GUARD_STAT_TIMEOUT_MS);
+    timer = setTimeout(() => resolve(false), timeoutMs);
     timer.unref();
   });
   try {
-    return await Promise.race([sourceIsGone(source), timeout]);
+    return await Promise.race([sourceIsGone(source, statFile), timeout]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function statSourcesBeforeDeadline(
+  sources: readonly string[],
+  deadlineAt: number,
+  now: () => number,
+  statTimeoutMs: number,
+  statFile: GuardStatFile,
+): Promise<{ verdicts: Array<boolean | undefined>; started: number }> {
+  const verdicts: Array<boolean | undefined> = Array.from({ length: sources.length }, () => undefined);
+  let next = 0;
+  let started = 0;
+  const workerCount = Math.min(GUARD_STAT_CONCURRENCY, sources.length);
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const remainingMs = deadlineAt - now();
+      if (remainingMs <= 0) return;
+      const index = next;
+      next += 1;
+      if (index >= sources.length) return;
+      started += 1;
+      verdicts[index] = await sourceIsGoneBounded(
+        sources[index],
+        Math.min(statTimeoutMs, remainingMs),
+        statFile,
+      );
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return { verdicts, started };
+}
+
+export interface DeadSourceGuardOperation {
+  readonly id: number;
+  readonly deadlineAt: number;
 }
 
 /**
@@ -264,13 +393,32 @@ export class DeadSourceGuard {
   private readonly maxEntries: number;
   private readonly now: () => number;
   private readonly rootDir: string | undefined;
-  private readonly verdicts = new Map<string, { gone: boolean; at: number }>();
+  private readonly statTimeoutMs: number;
+  private readonly scanDeadlineMs: number;
+  private readonly statFile: GuardStatFile;
+  private nextOperationId = 0;
+  private readonly verdicts = new Map<string, { gone: boolean; at: number; operationId: number }>();
 
   constructor(options: DeadSourceGuardOptions = {}) {
     this.ttlMs = options.ttlMs ?? DEFAULT_GUARD_TTL_MS;
     this.maxEntries = options.maxEntries ?? DEFAULT_GUARD_MAX_ENTRIES;
     this.now = options.now ?? Date.now;
     this.rootDir = options.rootDir;
+    this.statTimeoutMs = options.statTimeoutMs ?? GUARD_STAT_TIMEOUT_MS;
+    this.scanDeadlineMs = options.scanDeadlineMs ?? GUARD_SCAN_DEADLINE_MS;
+    this.statFile = options.statFile ?? fsp.stat;
+  }
+
+  /**
+   * Start a retrieval operation. Positive "live" verdicts are reused only
+   * within this operation; a new query re-stats them because a file can be
+   * deleted between two otherwise close queries. Verified-gone verdicts may be
+   * reused across operations until their TTL expires: resurrecting a source is
+   * the safe direction because the worst case is hiding it briefly.
+   */
+  beginOperation(): DeadSourceGuardOperation {
+    this.nextOperationId += 1;
+    return { id: this.nextOperationId, deadlineAt: this.now() + this.scanDeadlineMs };
   }
 
   /**
@@ -284,6 +432,7 @@ export class DeadSourceGuard {
   async check(
     sources: Iterable<unknown>,
     statBudget: number = GUARD_MAX_STATS_PER_CALL,
+    operation: DeadSourceGuardOperation = this.beginOperation(),
   ): Promise<{ dead: Set<string>; unverified: Set<string>; used: number }> {
     const rootDir = this.rootDir ?? KNOWLEDGE_BASES_ROOT_DIR;
     const now = this.now();
@@ -293,7 +442,9 @@ export class DeadSourceGuard {
     for (const source of new Set(sources)) {
       if (!isCheckableSource(source, rootDir)) continue;
       const cached = this.verdicts.get(source);
-      if (cached !== undefined && now - cached.at < this.ttlMs) {
+      const fresh = cached !== undefined && now - cached.at < this.ttlMs;
+      const reusablePositive = fresh && cached !== undefined && !cached.gone && cached.operationId === operation.id;
+      if (fresh && cached !== undefined && (cached.gone || reusablePositive)) {
         if (cached.gone) dead.add(source);
       } else if (toCheck.length < statBudget) {
         toCheck.push(source);
@@ -301,12 +452,25 @@ export class DeadSourceGuard {
         unverified.add(source);
       }
     }
+    let used = 0;
     if (toCheck.length > 0) {
-      const verdicts = await mapBounded(toCheck, GUARD_STAT_CONCURRENCY, sourceIsGoneBounded);
+      const { verdicts, started } = await statSourcesBeforeDeadline(
+        toCheck,
+        operation.deadlineAt,
+        this.now,
+        this.statTimeoutMs,
+        this.statFile,
+      );
+      used = started;
       toCheck.forEach((source, i) => {
+        const verdict = verdicts[i];
+        if (verdict === undefined) {
+          unverified.add(source);
+          return;
+        }
         this.verdicts.delete(source);
-        this.verdicts.set(source, { gone: verdicts[i], at: now });
-        if (verdicts[i]) dead.add(source);
+        this.verdicts.set(source, { gone: verdict, at: now, operationId: operation.id });
+        if (verdict) dead.add(source);
       });
       // Hard bound: evict the oldest verdicts (Map keeps insertion order).
       while (this.verdicts.size > this.maxEntries) {
@@ -315,7 +479,7 @@ export class DeadSourceGuard {
         this.verdicts.delete(oldest.value);
       }
     }
-    return { dead, unverified, used: toCheck.length };
+    return { dead, unverified, used };
   }
 
   /**
@@ -333,13 +497,14 @@ export class DeadSourceGuard {
     rows: readonly T[],
     want: number,
     sourceOf: (row: T) => unknown,
+    operation: DeadSourceGuardOperation = this.beginOperation(),
   ): Promise<{ rows: T[]; dropped: boolean }> {
     const out: T[] = [];
     let dropped = false;
     let budget = GUARD_MAX_STATS_PER_CALL;
     for (let i = 0; i < rows.length && out.length < want; i += GUARD_CHUNK) {
       const chunk = rows.slice(i, i + GUARD_CHUNK);
-      const { dead, unverified, used } = await this.check(chunk.map(sourceOf), budget);
+      const { dead, unverified, used } = await this.check(chunk.map(sourceOf), budget, operation);
       budget -= used;
       for (const row of chunk) {
         const source = sourceOf(row) as string;

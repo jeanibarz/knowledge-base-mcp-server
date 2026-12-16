@@ -378,12 +378,17 @@ export class LexicalIndex {
     // entries and the query is re-ranked, so the remaining top-k is still
     // full. A pass that evicts nothing returns, and every eviction shrinks the
     // entries, so the loop terminates.
+    const deadSourceOperation = deadSourceGuard.beginOperation();
     for (;;) {
       if (k <= 0 || this.entries.size === 0) return [];
       const hits = unit === 'source'
         ? this.querySources(query, k, options)
         : this.queryChunks(query, k, options);
-      const { dead, unverified } = await deadSourceGuard.check(hits.map((hit) => hit.metadata?.source));
+      const { dead, unverified } = await deadSourceGuard.check(
+        hits.map((hit) => hit.metadata?.source),
+        undefined,
+        deadSourceOperation,
+      );
       if (dead.size === 0 && unverified.size === 0) return hits;
       let evicted = 0;
       for (const source of dead) {

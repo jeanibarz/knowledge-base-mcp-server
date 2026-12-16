@@ -162,7 +162,8 @@ describe('deleted source purge (#1401)', () => {
     expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md', 'beta.md']);
 
     await fsp.rm(betaFile);
-    guard.clear();
+    // No cache clear: an out-of-band editor delete after an earlier query must
+    // be revalidated even while the old positive verdict is still inside its TTL (#1417).
     expect(await sourcesOf(manager, BETA)).toEqual(['alpha.md']);
     // The vector is still there until the refresh purges it.
     expect(manager.getStats().totalChunks).toBe(2);
@@ -183,7 +184,8 @@ describe('deleted source purge (#1401)', () => {
     expect(before.map((hit) => path.basename(String(hit.metadata.source)))).toEqual(['beta.md']);
 
     await fsp.rm(betaFile);
-    guard.clear();
+    // No cache clear: lexical retrieval must not reuse the earlier positive
+    // liveness verdict across this new query (#1417).
     // Stale persisted index, no refresh: the deleted file is still filtered.
     const stale = await (await LexicalIndex.load(KB, kbPath)).query('sourdough', 5);
     expect(stale).toEqual([]);

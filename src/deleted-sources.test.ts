@@ -46,15 +46,16 @@ describe('DeadSourceGuard.invalidate', () => {
     await fsp.writeFile(a, 'x');
     await fsp.writeFile(b, 'y');
 
-    expect((await guard.check([a, b])).dead.size).toBe(0);
+    const operation = guard.beginOperation();
+    expect((await guard.check([a, b], undefined, operation)).dead.size).toBe(0);
     await fsp.rm(a);
     await fsp.rm(b);
 
-    // Still cached as live until invalidated.
-    expect((await guard.check([a, b])).dead.size).toBe(0);
+    // Positive verdicts are reusable within one retrieval operation, but not after invalidation.
+    expect((await guard.check([a, b], undefined, operation)).dead.size).toBe(0);
 
     guard.invalidate(a);
-    const after = await guard.check([a, b]);
+    const after = await guard.check([a, b], undefined, operation);
     expect([...after.dead]).toEqual([a]);
   });
 });
@@ -71,6 +72,17 @@ describe('findMissingSources', () => {
   });
 });
 
+describe('findMissingSources source types', () => {
+  it('treats a directory at the source path as a deleted source file (#1417)', async () => {
+    const replacedByDirectory = path.join(root, 'kb', 'gone.md');
+    await fsp.mkdir(replacedByDirectory, { recursive: true });
+
+    const missing = await findMissingSources([replacedByDirectory], 4, root);
+
+    expect([...missing]).toEqual([replacedByDirectory]);
+  });
+});
+
 describe('findMissingSources KB health', () => {
   it('never reports sources of a missing, non-directory or excluded KB', async () => {
     await fsp.mkdir(path.join(root, 'ok'), { recursive: true });
@@ -84,6 +96,37 @@ describe('findMissingSources KB health', () => {
     ];
     const missing = await findMissingSources(sources, 4, root, new Set(['failed']));
     expect([...missing]).toEqual([sources[0]]);
+  });
+});
+
+describe('findMissingSources scan-time KB replacement', () => {
+  it('does not report missing sources when the KB disappears during the scan (#1417)', async () => {
+    const kb = path.join(root, 'kb');
+    await fsp.mkdir(kb, { recursive: true });
+    const gone = path.join(kb, 'gone.md');
+
+    const missing = await findMissingSources([gone], 4, root, new Set(), {
+      afterSourceScan: async () => {
+        await fsp.rm(kb, { recursive: true, force: true });
+      },
+    });
+
+    expect(missing.size).toBe(0);
+  });
+
+  it('does not report missing sources when the KB directory is replaced during the scan (#1417)', async () => {
+    const kb = path.join(root, 'kb');
+    await fsp.mkdir(kb, { recursive: true });
+    const gone = path.join(kb, 'gone.md');
+
+    const missing = await findMissingSources([gone], 4, root, new Set(), {
+      afterSourceScan: async () => {
+        await fsp.rm(kb, { recursive: true, force: true });
+        await fsp.mkdir(kb);
+      },
+    });
+
+    expect(missing.size).toBe(0);
   });
 });
 
@@ -125,6 +168,27 @@ describe('DeadSourceGuard.filterLiveRows', () => {
 });
 
 describe('DeadSourceGuard', () => {
+  it('stops issuing source stats at the operation scan deadline (#1417)', async () => {
+    const statFile = jest.fn(() => new Promise<{ isFile(): boolean }>(() => {}));
+    const guard = new DeadSourceGuard({
+      rootDir: root,
+      statTimeoutMs: 1000,
+      scanDeadlineMs: 100,
+      statFile,
+    });
+    const files = Array.from({ length: 32 }, (_, i) => path.join(root, 'kb', `stalled-${i}.md`));
+    await fsp.mkdir(path.join(root, 'kb'), { recursive: true });
+    await Promise.all(files.map((file) => fsp.writeFile(file, 'x')));
+    const startedAt = Date.now();
+
+    const result = await guard.check(files);
+
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    expect(result.dead.size).toBe(0);
+    expect(result.unverified.size).toBe(files.length - 16);
+    expect(statFile).toHaveBeenCalledTimes(16);
+  });
+
   it('keeps its verdict cache hard-bounded, evicting the oldest first', async () => {
     const guard = new DeadSourceGuard({ maxEntries: 3, rootDir: root });
     await fsp.mkdir(path.join(root, 'kb'), { recursive: true });
@@ -134,18 +198,33 @@ describe('DeadSourceGuard', () => {
     expect([...(guard as unknown as { verdicts: Map<string, unknown> }).verdicts.keys()]).toEqual(files.slice(2));
   });
 
+  it('revalidates a positive verdict in a new retrieval operation even within the TTL (#1417)', async () => {
+    let clock = 1000;
+    const guard = new DeadSourceGuard({ ttlMs: 500, now: () => clock, rootDir: root });
+    const file = path.join(root, 'kb', 'a.md');
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, 'x');
+
+    expect((await guard.deadSources([file])).size).toBe(0);
+    await fsp.rm(file);
+    clock += 100;
+
+    expect([...(await guard.deadSources([file]))]).toEqual([file]);
+  });
+
   it('caches verdicts for the TTL and re-stats afterwards', async () => {
     let clock = 1000;
     const guard = new DeadSourceGuard({ ttlMs: 500, now: () => clock, rootDir: root });
     const file = path.join(root, 'kb', 'a.md');
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await fsp.writeFile(file, 'x');
-    expect((await guard.deadSources([file])).size).toBe(0);
+    const operation = guard.beginOperation();
+    expect((await guard.check([file], undefined, operation)).dead.size).toBe(0);
     await fsp.rm(file);
     clock += 100;
-    expect((await guard.deadSources([file])).size).toBe(0); // cached "alive"
+    expect((await guard.check([file], undefined, operation)).dead.size).toBe(0); // cached "alive" within the operation
     clock += 500;
-    expect([...(await guard.deadSources([file]))]).toEqual([file]);
+    expect((await guard.check([file], undefined, operation)).dead.size).toBe(1);
   });
 
   it('filters rows by metadata.source and leaves foreign sources alone', async () => {
