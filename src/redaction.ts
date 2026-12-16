@@ -21,17 +21,20 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
 // unchanged and in main's order. Around them:
 //   1. BEFORE the rules, `collectChainValues` scans the ORIGINAL text for chains
 //      of two or more secret-keyword keys and collects the value behind each.
-//   2. AFTER the rules, `redactCollectedValues` makes one pass over their output
-//      and replaces any token or quoted phrase equal to a collected value with
-//      `[REDACTED]`.
+//   2. `maskCollectedValues` replaces those exact values with inert sentinels so
+//      a rule cannot partially rewrite the inside of a collected secret and make
+//      the later exact match miss it.
+//   3. AFTER the rules, sentinels become `[REDACTED]`; `redactCollectedValues`
+//      then makes one fallback pass for any token or quoted phrase equal to a
+//      collected value.
 // Invariant: the last step only ever replaces text with `[REDACTED]` and runs
 // after every original rule, so the output can never reveal anything the
 // original rules redacted, whatever the surrounding text (headers, env lines,
 // Bearer/PEM blocks, glued prefixes) does to the chain.
 //
-// Both steps are linear: one scan consuming each key element once with a sticky
-// regex (identifier repetitions are bounded by `{0,63}`, #1348), then one
-// tokenizing pass with Set lookups.
+// The scan and replacement passes are linear: one scan consuming each key
+// element once with a sticky regex (identifier repetitions are bounded by
+// `{0,63}`, #1348), then tokenizing passes with Set lookups.
 const CHAIN_KEY_SOURCE =
   String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
 const CHAIN_KEY_FIND = new RegExp(CHAIN_KEY_SOURCE, 'gi');
@@ -103,6 +106,7 @@ function replaceQuotedChainValues(
   input: string,
   quote: '"' | "'",
   values: ReadonlySet<string>,
+  replacementFor: (candidate: string) => string = () => REDACTION_PLACEHOLDER,
 ): { text: string; count: number } {
   if (values.size === 0) return { text: input, count: 0 };
   let out = '';
@@ -117,7 +121,7 @@ function replaceQuotedChainValues(
     const candidate = input.slice(open, close + 1);
     if (!candidate.includes('\n') && !candidate.includes('\r') && values.has(candidate)) {
       out += input.slice(lastCopied, open);
-      out += `${quote}${REDACTION_PLACEHOLDER}${quote}`;
+      out += `${quote}${replacementFor(candidate)}${quote}`;
       count++;
       lastCopied = close + 1;
       pos = close + 1;
@@ -132,34 +136,81 @@ function replaceQuotedChainValues(
   return { text: out + input.slice(lastCopied), count };
 }
 
-function redactCollectedValues(
-  output: string,
-  values: CollectedChainValues,
+function replaceBareChainValues(
+  input: string,
+  values: ReadonlySet<string>,
+  replacementFor: (token: string) => string = () => REDACTION_PLACEHOLDER,
 ): { text: string; count: number } {
-  let text = output;
+  if (values.size === 0) return { text: input, count: 0 };
+  let count = 0;
+  const text = input.replace(BARE_VALUE_TOKEN, (token: string) => {
+    if (!values.has(token)) return token;
+    count++;
+    return replacementFor(token);
+  });
+  return { text, count };
+}
+
+function transformCollectedValues(
+  input: string,
+  values: CollectedChainValues,
+  replacementFor: (token: string) => string,
+): { text: string; count: number } {
+  let text = input;
   let count = 0;
   // Separate passes by delimiter so a surrounding quoted string (JSON value,
   // prose in quotes, or unpaired same/opposite-delimiter quotes/apostrophes)
   // cannot swallow and hide an inner chain secret.
-  const dq = replaceQuotedChainValues(text, '"', values.doubleQuoted);
+  const dq = replaceQuotedChainValues(text, '"', values.doubleQuoted, replacementFor);
   text = dq.text;
   count += dq.count;
-  const sq = replaceQuotedChainValues(text, "'", values.singleQuoted);
+  const sq = replaceQuotedChainValues(text, "'", values.singleQuoted, replacementFor);
   text = sq.text;
   count += sq.count;
-  if (values.bare.size > 0) {
-    text = text.replace(BARE_VALUE_TOKEN, (token: string) => {
-      if (!values.bare.has(token)) return token;
-      count++;
-      return REDACTION_PLACEHOLDER;
-    });
-  }
+  const bare = replaceBareChainValues(text, values.bare, replacementFor);
+  text = bare.text;
+  count += bare.count;
   return { text, count };
 }
 
+function redactCollectedValues(
+  output: string,
+  values: CollectedChainValues,
+): { text: string; count: number } {
+  return transformCollectedValues(output, values, () => REDACTION_PLACEHOLDER);
+}
+
+function maskCollectedValues(
+  input: string,
+  values: CollectedChainValues,
+): { text: string; count: number; masks: ReadonlyMap<string, string> } {
+  const maskByValue = new Map<string, string>();
+  const masks = new Map<string, string>();
+  const replacementFor = (value: string): string => {
+    let mask = maskByValue.get(value);
+    if (mask === undefined) {
+      mask = `\u0000kb-chain-value-${maskByValue.size}\u0000`;
+      maskByValue.set(value, mask);
+      masks.set(mask, REDACTION_PLACEHOLDER);
+    }
+    return mask;
+  };
+  const transformed = transformCollectedValues(input, values, replacementFor);
+  return { ...transformed, masks };
+}
+
+function restoreMaskedChainValues(output: string, masks: ReadonlyMap<string, string>): string {
+  let text = output;
+  for (const [mask, replacement] of masks) {
+    text = text.split(mask).join(replacement);
+  }
+  return text;
+}
+
 export function redactSecrets(input: string): { text: string; summary: RedactionSummary } {
-  let text = input;
   const chainValues = collectChainValues(input);
+  const masked = maskCollectedValues(input, chainValues);
+  let text = masked.text;
   const byType: Record<string, number> = {};
 
   const apply = (
@@ -301,9 +352,11 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     () => REDACTION_PLACEHOLDER,
   );
 
+  text = restoreMaskedChainValues(text, masked.masks);
   const chained = redactCollectedValues(text, chainValues);
   text = chained.text;
-  if (chained.count > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + chained.count;
+  const chainCount = masked.count + chained.count;
+  if (chainCount > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + chainCount;
 
   return {
     text,
