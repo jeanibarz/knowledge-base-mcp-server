@@ -103,11 +103,31 @@ interface WrittenFileFingerprint {
   size: bigint;
 }
 
-function documentWriteLockPaths(documentPath: string): {
+// Lock aliases to the same physical document together. For a missing leaf,
+// canonicalize the nearest existing ancestor so symlinked parent directories
+// also converge before the digest is derived.
+async function canonicalDocumentPathForLock(documentPath: string): Promise<string> {
+  let candidate = path.resolve(documentPath);
+  const missingSegments: string[] = [];
+  while (true) {
+    try {
+      const canonicalPath = await fsp.realpath(candidate);
+      return path.join(canonicalPath, ...missingSegments);
+    } catch (error: unknown) {
+      if (!isMissingPathError(error)) throw error;
+      const parent = path.dirname(candidate);
+      if (parent === candidate) throw error;
+      missingSegments.unshift(path.basename(candidate));
+      candidate = parent;
+    }
+  }
+}
+
+function documentWriteLockPaths(canonicalDocumentPath: string): {
   lockTargetPath: string;
   lockfilePath: string;
 } {
-  const digest = crypto.createHash('sha256').update(path.resolve(documentPath)).digest('hex');
+  const digest = crypto.createHash('sha256').update(canonicalDocumentPath).digest('hex');
   const lockRoot = path.join(FAISS_INDEX_PATH, 'document-write-locks');
   const lockTargetPath = path.join(lockRoot, digest);
   return {
@@ -117,7 +137,8 @@ function documentWriteLockPaths(documentPath: string): {
 }
 
 async function withDocumentWriteLock<T>(documentPath: string, action: () => Promise<T>): Promise<T> {
-  const { lockTargetPath, lockfilePath } = documentWriteLockPaths(documentPath);
+  const canonicalDocumentPath = await canonicalDocumentPathForLock(documentPath);
+  const { lockTargetPath, lockfilePath } = documentWriteLockPaths(canonicalDocumentPath);
   const lockRoot = path.dirname(lockTargetPath);
   await fsp.mkdir(lockRoot, { recursive: true });
   let release: () => Promise<void>;
