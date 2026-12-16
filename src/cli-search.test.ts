@@ -1660,6 +1660,15 @@ describe('runSearch timing guard (#331)', () => {
     expect(out.stderr).toContain('advanced retrieval operators are only supported with --mode=dense');
   });
 
+  it('rejects metadata filters in lexical mode instead of silently ignoring them (#1418)', async () => {
+    const { deps } = makeDeps();
+
+    const out = await captureSearchOutput(['query', '--mode=lexical', '--extension=.md'], deps);
+
+    expect(out.code).toBe(2);
+    expect(out.stderr).toContain('--tag/--extension/--path-glob are only supported with --mode=dense or --mode=hybrid');
+  });
+
   it('rejects candidate-pool controls outside hybrid mode', async () => {
     const { deps } = makeDeps();
 

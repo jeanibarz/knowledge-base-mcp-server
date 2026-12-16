@@ -464,15 +464,21 @@ export class KnowledgeBaseServer {
     }
   }
 
+  private async startPostBindBackgroundWork(): Promise<void> {
+    if (this.signalShutdownStarted) return;
+    await this.refreshResourceListFingerprint();
+    if (this.signalShutdownStarted) return;
+    this.startActiveManagerWarmup();
+    this.startTriggerWatcher();
+    await this.startFsWatcher();
+  }
+
   private async runStdio(): Promise<void> {
     const transport = new StdioServerTransport();
     await this.mcp.connect(transport);
     this.transportMode = 'stdio';
     logger.info('Knowledge Base MCP server running on stdio');
-    await this.refreshResourceListFingerprint();
-    this.startActiveManagerWarmup();
-    this.startTriggerWatcher();
-    await this.startFsWatcher();
+    await this.startPostBindBackgroundWork();
   }
 
   private async runSse(config: TransportConfig): Promise<void> {
@@ -488,10 +494,7 @@ export class KnowledgeBaseServer {
     // host.start() unwinds without leaving a dangling polling timer.
     await host.start();
     this.transportMode = 'sse';
-    await this.refreshResourceListFingerprint();
-    this.startActiveManagerWarmup();
-    this.startTriggerWatcher();
-    await this.startFsWatcher();
+    await this.startPostBindBackgroundWork();
   }
 
   private async runHttp(config: TransportConfig): Promise<void> {
@@ -505,10 +508,7 @@ export class KnowledgeBaseServer {
     this.httpHost = host;
     await host.start();
     this.transportMode = 'http';
-    await this.refreshResourceListFingerprint();
-    this.startActiveManagerWarmup();
-    this.startTriggerWatcher();
-    await this.startFsWatcher();
+    await this.startPostBindBackgroundWork();
   }
 
   private getRemoteTransportStats(): TransportRuntimeStatsSnapshot | undefined {

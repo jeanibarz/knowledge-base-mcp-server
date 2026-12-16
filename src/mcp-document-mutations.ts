@@ -2,8 +2,9 @@ import type { CallToolResult, TextContent } from '@modelcontextprotocol/sdk/type
 import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import * as properLockfile from 'proper-lockfile';
 import { ActiveModelResolutionError } from './model-resolution.js';
-import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
+import { FAISS_INDEX_PATH, KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import { auditEnabled, recordMutation, sha256OfFileOrNull } from './audit-log.js';
 import { toError } from './error-utils.js';
@@ -34,6 +35,22 @@ interface RollbackStatus {
   attempted: true;
   succeeded: boolean;
   message: string;
+}
+
+interface DocumentMutationTestHooks {
+  afterAddDocumentSnapshot?: () => void | Promise<void>;
+}
+
+let documentMutationTestHooks: DocumentMutationTestHooks = {};
+
+export function __setDocumentMutationTestHooksForTests(
+  hooks: DocumentMutationTestHooks,
+): () => void {
+  const previous = documentMutationTestHooks;
+  documentMutationTestHooks = hooks;
+  return () => {
+    documentMutationTestHooks = previous;
+  };
 }
 
 class AddDocumentRollbackError extends Error {
@@ -72,6 +89,86 @@ export interface DocumentMutationHandlerContext {
  * short enough that a long reindex degrades to accepted-pending quickly.
  */
 const MUTATION_TRY_LOCK_RETRIES = { retries: 3, factor: 2, minTimeout: 50, maxTimeout: 200 };
+
+const DOCUMENT_WRITE_LOCK_OPTS: Omit<properLockfile.LockOptions, 'lockfilePath'> = {
+  stale: 30_000,
+  retries: { retries: 50, factor: 1.2, minTimeout: 25, maxTimeout: 250 },
+};
+
+interface WrittenFileFingerprint {
+  dev: bigint;
+  ino: bigint;
+  ctimeNs: bigint;
+  mtimeNs: bigint;
+  size: bigint;
+}
+
+function documentWriteLockPaths(documentPath: string): {
+  lockTargetPath: string;
+  lockfilePath: string;
+} {
+  const digest = crypto.createHash('sha256').update(path.resolve(documentPath)).digest('hex');
+  const lockRoot = path.join(FAISS_INDEX_PATH, 'document-write-locks');
+  const lockTargetPath = path.join(lockRoot, digest);
+  return {
+    lockTargetPath,
+    lockfilePath: `${lockTargetPath}.lock`,
+  };
+}
+
+async function withDocumentWriteLock<T>(documentPath: string, action: () => Promise<T>): Promise<T> {
+  const { lockTargetPath, lockfilePath } = documentWriteLockPaths(documentPath);
+  const lockRoot = path.dirname(lockTargetPath);
+  await fsp.mkdir(lockRoot, { recursive: true });
+  let release: () => Promise<void>;
+  try {
+    // proper-lockfile keys by the first argument; this synthetic per-document
+    // target may not exist yet, so skip realpath resolution.
+    release = await properLockfile.lock(lockTargetPath, {
+      ...DOCUMENT_WRITE_LOCK_OPTS,
+      realpath: false,
+      lockfilePath,
+    });
+  } catch (error: unknown) {
+    throw new Error(
+      `Could not acquire document write lock for ${JSON.stringify(path.basename(documentPath))}: ${(error as Error).message}`,
+    );
+  }
+  try {
+    return await action();
+  } finally {
+    await release().catch(() => {});
+  }
+}
+
+async function fingerprintWrittenFile(documentPath: string): Promise<WrittenFileFingerprint | null> {
+  try {
+    const stat = await fsp.stat(documentPath, { bigint: true });
+    if (!stat.isFile()) return null;
+    return {
+      dev: stat.dev,
+      ino: stat.ino,
+      ctimeNs: stat.ctimeNs,
+      mtimeNs: stat.mtimeNs,
+      size: stat.size,
+    };
+  } catch (error: unknown) {
+    if (isMissingPathError(error)) return null;
+    throw error;
+  }
+}
+
+function sameWrittenFileFingerprint(
+  left: WrittenFileFingerprint | null,
+  right: WrittenFileFingerprint | null,
+): boolean {
+  return left !== null && right !== null &&
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.ctimeNs === right.ctimeNs &&
+    left.mtimeNs === right.mtimeNs &&
+    left.size === right.size;
+}
 
 const ADD_PENDING_HINT =
   'Write accepted; embeddings update when the current index refresh finishes. ' +
@@ -442,12 +539,20 @@ export async function handleAddDocument(
 
       const writeAndIndexUnderLock = async (): Promise<void> => {
         const { kbDir } = await prepareWrite();
-        const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
-        const snapshot = await snapshotDocumentForRollback(documentPath);
-        await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-        await fsp.writeFile(documentPath, args.content, 'utf-8');
-        deadSourceGuard.invalidate(documentPath);
         const writtenHash = crypto.createHash('sha256').update(args.content, 'utf-8').digest('hex');
+        const written = await withDocumentWriteLock(documentPath, async () => {
+          const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
+          const snapshot = await snapshotDocumentForRollback(documentPath);
+          await documentMutationTestHooks.afterAddDocumentSnapshot?.();
+          await fsp.mkdir(path.dirname(documentPath), { recursive: true });
+          await fsp.writeFile(documentPath, args.content, 'utf-8');
+          deadSourceGuard.invalidate(documentPath);
+          return {
+            existingDirs,
+            snapshot,
+            fingerprint: await fingerprintWrittenFile(documentPath),
+          };
+        });
         try {
           await manager.updateIndex(args.knowledge_base_name);
         } catch (error: unknown) {
@@ -456,14 +561,20 @@ export async function handleAddDocument(
           // A lock-free add or delete (RFC 022) may have replaced or removed this
           // file while we embedded. Undo only our own write: never overwrite or
           // resurrect a change that was accepted after it.
-          const fileRollback = (await sha256OfFileOrNull(documentPath)) === writtenHash
-            ? await rollbackAddDocumentWrite({
+          const fileRollback = await withDocumentWriteLock(documentPath, async () => {
+            const unchanged = (await sha256OfFileOrNull(documentPath)) === writtenHash &&
+              sameWrittenFileFingerprint(
+                written.fingerprint,
+                await fingerprintWrittenFile(documentPath),
+              );
+            if (!unchanged) return leftModifiedFileRollback();
+            return rollbackAddDocumentWrite({
               documentPath,
               kbDir,
-              snapshot,
-              existingDirs,
-            })
-            : leftModifiedFileRollback();
+              snapshot: written.snapshot,
+              existingDirs: written.existingDirs,
+            });
+          });
           const rollback = await restoreIndexAfterAddDocumentRollback(manager, fileRollback);
           throw new AddDocumentRollbackError(originalError, rollback);
         }
@@ -477,21 +588,23 @@ export async function handleAddDocument(
       // this file re-embeds it. No rollback: the accepted write is never undone.
       const writeWithoutLock = async (): Promise<void> => {
         await prepareWrite();
-        // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
-        // replacing the link: resolveKbPath already proved its target is inside
-        // the KB (and refuses dangling links).
-        let target = documentPath;
-        let mode: number | undefined;
-        try {
-          target = await fsp.realpath(documentPath);
-          mode = (await fsp.stat(target)).mode;
-        } catch (statErr: unknown) {
-          if (!isMissingPathError(statErr)) throw statErr;
-        }
-        await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-        await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
-        deadSourceGuard.invalidate(documentPath);
-        if (target !== documentPath) deadSourceGuard.invalidate(target);
+        await withDocumentWriteLock(documentPath, async () => {
+          // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
+          // replacing the link: resolveKbPath already proved its target is inside
+          // the KB (and refuses dangling links).
+          let target = documentPath;
+          let mode: number | undefined;
+          try {
+            target = await fsp.realpath(documentPath);
+            mode = (await fsp.stat(target)).mode;
+          } catch (statErr: unknown) {
+            if (!isMissingPathError(statErr)) throw statErr;
+          }
+          await fsp.mkdir(path.dirname(documentPath), { recursive: true });
+          await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
+          deadSourceGuard.invalidate(documentPath);
+          if (target !== documentPath) deadSourceGuard.invalidate(target);
+        });
         writePerformed = true;
       };
 
@@ -611,27 +724,29 @@ export async function handleDeleteDocument(
             path.dirname(relativePath),
             path.basename(relativePath),
           );
-        try {
-          await fsp.rm(documentPath);
-        } catch (rmError: unknown) {
-          if (isMissingPathError(rmError)) {
-            throw new KBError(
-              'VALIDATION',
-              `Document not found in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
-            );
+        await withDocumentWriteLock(documentPath, async () => {
+          try {
+            await fsp.rm(documentPath);
+          } catch (rmError: unknown) {
+            if (isMissingPathError(rmError)) {
+              throw new KBError(
+                'VALIDATION',
+                `Document not found in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+              );
+            }
+            if (isDirectoryPathError(rmError)) {
+              throw new KBError(
+                'VALIDATION',
+                `Path is a directory, not a document in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+              );
+            }
+            throw rmError;
           }
-          if (isDirectoryPathError(rmError)) {
-            throw new KBError(
-              'VALIDATION',
-              `Path is a directory, not a document in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
-            );
+          deadSourceGuard.invalidate(documentPath);
+          if (sidecarPath !== '') {
+            await fsp.rm(sidecarPath, { force: true });
           }
-          throw rmError;
-        }
-        deadSourceGuard.invalidate(documentPath);
-        if (sidecarPath !== '') {
-          await fsp.rm(sidecarPath, { force: true });
-        }
+        });
         writePerformed = true;
       };
 
