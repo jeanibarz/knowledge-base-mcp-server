@@ -1273,8 +1273,9 @@ Stable fields:
 - `filesystem.enumeration_failures`: aggregate diagnostics for KB filesystem
   walks used by staleness/freshness checks. `failure_count` is the total number
   of failed directory reads; `failures[]` is a capped sample with `kbName`,
-  `path`, `code`, and `message`. Non-zero counts mean stale/new-file counts may
-  be partial.
+  `path`, `code`, and `message`. A failure to enumerate the knowledge-base root
+  itself is reported with `kbName` set to `"(root)"`. Non-zero counts mean
+  stale/new-file counts may be partial.
 - `backend`: `provider`, `healthy`, and `detail`.
 - `reranker`: RFC 019 reranker readiness. Stable fields are `enabled`,
   `model`, `top_n`, `status`, `cache_path`, and `detail`; `cache_path` is
