@@ -282,7 +282,7 @@ describe('executeAsk answer cache read-through (#656)', () => {
       process.env.KB_LLM_CONFIG_DIR = path.join(dir, 'llm-config');
 
       const cache = new AnswerCache({ enabled: false, indexPath: dir });
-      const call = jest.fn(async () => ({ content: 'answer', model: 'deepseek/deepseek-v4.1-flash-1017', raw: {} }));
+      const call = jest.fn(async () => ({ content: 'answer', model: 'deepseek/deepseek-v4.1-flash-1214', raw: {} }));
       const source = path.join(dir, 'deploys.md');
       const result = await executeAsk(
         askArgs('What changed?'),
