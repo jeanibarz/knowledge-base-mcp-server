@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './load-dotenv.js';
 import { logger } from './logger.js';
 import { KnowledgeBaseServer } from './KnowledgeBaseServer.js';
 
