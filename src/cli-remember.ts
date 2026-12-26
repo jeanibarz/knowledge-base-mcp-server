@@ -8,6 +8,7 @@ import { filterIngestablePaths } from './ingest-filter.js';
 import { assertNoTraversal, resolveKbPath, resolveKnowledgeBaseDir } from './kb-fs.js';
 import { withSidecarLock, withWriteLock } from './write-lock.js';
 import { loadManagerForModel, loadWithJsonRetry } from './cli-shared.js';
+import { readAllStdin } from './cli-stdin.js';
 import { appendSectionInDocument, listHeadings, parseHeadingSpec } from './markdown-section.js';
 import {
   appendFileAtomically,
@@ -1063,32 +1064,6 @@ async function refreshKnowledgeBase(kbName: string): Promise<void> {
   await withWriteLock(manager.modelDir, async () => {
     await manager.initialize();
     await manager.updateIndex(kbName);
-  });
-}
-
-async function readAllStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  return new Promise((resolve, reject) => {
-    const cleanup = (): void => {
-      process.stdin.off('data', onData);
-      process.stdin.off('end', onEnd);
-      process.stdin.off('error', onError);
-      process.stdin.pause();
-    };
-    const onData = (chunk: Buffer | string): void => {
-      chunks.push(Buffer.from(chunk));
-    };
-    const onEnd = (): void => {
-      cleanup();
-      resolve(Buffer.concat(chunks).toString('utf-8'));
-    };
-    const onError = (err: Error): void => {
-      cleanup();
-      reject(err);
-    };
-    process.stdin.on('data', onData);
-    process.stdin.on('end', onEnd);
-    process.stdin.on('error', onError);
   });
 }
 

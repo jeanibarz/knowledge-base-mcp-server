@@ -422,28 +422,4 @@ export function hasNeighborContext(parsed: SearchArgs): boolean {
   return before > 0 || after > 0;
 }
 
-export async function readAllStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  return new Promise((resolve, reject) => {
-    const cleanup = (): void => {
-      process.stdin.off('data', onData);
-      process.stdin.off('end', onEnd);
-      process.stdin.off('error', onError);
-      process.stdin.pause();
-    };
-    const onData = (chunk: Buffer | string): void => {
-      chunks.push(Buffer.from(chunk));
-    };
-    const onEnd = (): void => {
-      cleanup();
-      resolve(Buffer.concat(chunks).toString('utf-8'));
-    };
-    const onError = (err: Error): void => {
-      cleanup();
-      reject(err);
-    };
-    process.stdin.on('data', onData);
-    process.stdin.on('end', onEnd);
-    process.stdin.on('error', onError);
-  });
-}
+export { readAllStdin } from './cli-stdin.js';

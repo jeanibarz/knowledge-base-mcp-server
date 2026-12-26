@@ -18,6 +18,7 @@ import {
   formatKbAskFailureStderr,
 } from './search-errors-core.js';
 import { extractVerbosity, loadManagerForModel, loadWithJsonRetry, type Verbosity } from './cli-shared.js';
+import { readAllStdin } from './cli-stdin.js';
 import {
   formatTimingFooter,
   nowMs,
@@ -665,31 +666,4 @@ function reportAskFailure(
 
 function requestedAskFormat(rest: string[]): 'md' | 'json' {
   return rest.includes('--format=json') ? 'json' : 'md';
-}
-
-async function readAllStdin(): Promise<string> {
-  const chunks: string[] = [];
-  return new Promise((resolve, reject) => {
-    const cleanup = (): void => {
-      process.stdin.off('data', onData);
-      process.stdin.off('end', onEnd);
-      process.stdin.off('error', onError);
-      process.stdin.pause();
-    };
-    const onData = (chunk: Buffer | string): void => {
-      chunks.push(String(chunk));
-    };
-    const onEnd = (): void => {
-      cleanup();
-      resolve(chunks.join(''));
-    };
-    const onError = (err: Error): void => {
-      cleanup();
-      reject(err);
-    };
-    process.stdin.setEncoding('utf-8');
-    process.stdin.on('data', onData);
-    process.stdin.on('end', onEnd);
-    process.stdin.on('error', onError);
-  });
 }
