@@ -21,16 +21,28 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
 // unchanged and in main's order. Around them:
 //   1. BEFORE the rules, `collectChainValues` scans the ORIGINAL text for chains
 //      of two or more secret-keyword keys and collects the value behind each.
-//   2. `maskCollectedValues` replaces those exact values with inert sentinels so
-//      a rule cannot partially rewrite the inside of a collected secret and make
-//      the later exact match miss it.
-//   3. AFTER the rules, sentinels become `[REDACTED]`; `redactCollectedValues`
-//      then makes one fallback pass for any token or quoted phrase equal to a
-//      collected value.
-// Invariant: the last step only ever replaces text with `[REDACTED]` and runs
-// after every original rule, so the output can never reveal anything the
-// original rules redacted, whatever the surrounding text (headers, env lines,
-// Bearer/PEM blocks, glued prefixes) does to the chain.
+//   2. `maskCollectedValues` replaces those exact values with collision-free
+//      inert sentinels (chosen not to appear anywhere in `input`) so a rule
+//      cannot partially rewrite the inside of a collected secret and make the
+//      later exact match miss it.
+//   3. During the rules, single-line rules keep any single chain sentinel
+//      they replace alive (swapping the inserted `[REDACTED]` back to that
+//      sentinel) so no earlier rule can clobber a sentinel before the
+//      multi-token `ssh_private_key` rule runs in its original position.
+//      `ssh_private_key` matches over a view where only those inserted
+//      sentinels are temporarily expanded back to their original text (#1435),
+//      so a masked header or body line cannot break a spanning PEM match; any
+//      sentinel touched by a match is redacted whole.
+//   4. AFTER the rules, remaining sentinels become `[REDACTED]`;
+//      `redactCollectedValues` then makes one fallback pass for any token or
+//      quoted phrase equal to a collected value.
+// Invariant: collision-free masking preserves single-line rule parity with
+// `origin/main` (including closing quotes on `json_secret` / `dotenv_secret` /
+// `key_value_secret`), `ssh_private_key` still sees unmasked multi-token blocks
+// in its original position, and the final pass only ever replaces text with
+// `[REDACTED]`. Thus the output cannot reveal anything the original rules
+// redacted, whatever the surrounding text (headers, env lines, Bearer/PEM
+// blocks, glued prefixes) does to the chain.
 //
 // The scan and replacement passes are linear: one scan consuming each key
 // element once with a sticky regex (identifier repetitions are bounded by
@@ -180,23 +192,160 @@ function redactCollectedValues(
   return transformCollectedValues(output, values, () => REDACTION_PLACEHOLDER);
 }
 
+function chooseCollisionFreeSentinelPrefix(input: string): string {
+  let prefix = '\u0000kb-chain-value-';
+  while (input.includes(prefix)) {
+    prefix += 'x';
+  }
+  return prefix;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function maskCollectedValues(
   input: string,
   values: CollectedChainValues,
-): { text: string; count: number; masks: ReadonlyMap<string, string> } {
+): {
+  text: string;
+  count: number;
+  masks: ReadonlyMap<string, string>;
+  originals: ReadonlyMap<string, string>;
+  sentinelPrefix: string;
+} {
+  const sentinelPrefix = chooseCollisionFreeSentinelPrefix(input);
   const maskByValue = new Map<string, string>();
   const masks = new Map<string, string>();
+  const originals = new Map<string, string>();
   const replacementFor = (value: string): string => {
     let mask = maskByValue.get(value);
     if (mask === undefined) {
-      mask = `\u0000kb-chain-value-${maskByValue.size}\u0000`;
+      mask = `${sentinelPrefix}${maskByValue.size}\u0000`;
       maskByValue.set(value, mask);
       masks.set(mask, REDACTION_PLACEHOLDER);
+      const original =
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+          ? value.slice(1, -1)
+          : value;
+      originals.set(mask, original);
     }
     return mask;
   };
   const transformed = transformCollectedValues(input, values, replacementFor);
-  return { ...transformed, masks };
+  return { ...transformed, masks, originals, sentinelPrefix };
+}
+
+function redactSpanRuleWithOriginals(
+  input: string,
+  pattern: RegExp,
+  originals: ReadonlyMap<string, string>,
+  sentinelPrefix: string,
+): { text: string; count: number } {
+  if (originals.size === 0) {
+    let count = 0;
+    const text = input.replace(pattern, () => {
+      count++;
+      return REDACTION_PLACEHOLDER;
+    });
+    return { text, count };
+  }
+
+  // Expand only this call's collision-free chain sentinels back to their
+  // original text for matching, tracking how each expanded offset maps back.
+  interface SpanMap {
+    expStart: number;
+    expEnd: number;
+    origStart: number;
+    origEnd: number;
+    isSentinel: boolean;
+  }
+  const sentinelPattern = new RegExp(`${escapeRegExp(sentinelPrefix)}\\d+\\u0000`, 'g');
+  const spans: SpanMap[] = [];
+  let expanded = '';
+  let inputPos = 0;
+  let sentinel: RegExpExecArray | null;
+  while ((sentinel = sentinelPattern.exec(input)) !== null) {
+    const orig = originals.get(sentinel[0]);
+    if (orig === undefined) continue;
+    if (sentinel.index > inputPos) {
+      const literal = input.slice(inputPos, sentinel.index);
+      spans.push({
+        expStart: expanded.length,
+        expEnd: expanded.length + literal.length,
+        origStart: inputPos,
+        origEnd: sentinel.index,
+        isSentinel: false,
+      });
+      expanded += literal;
+    }
+    spans.push({
+      expStart: expanded.length,
+      expEnd: expanded.length + orig.length,
+      origStart: sentinel.index,
+      origEnd: sentinel.index + sentinel[0].length,
+      isSentinel: true,
+    });
+    expanded += orig;
+    inputPos = sentinel.index + sentinel[0].length;
+  }
+  if (inputPos < input.length) {
+    const tail = input.slice(inputPos);
+    spans.push({
+      expStart: expanded.length,
+      expEnd: expanded.length + tail.length,
+      origStart: inputPos,
+      origEnd: input.length,
+      isSentinel: false,
+    });
+    expanded += tail;
+  }
+
+  // Monotonic cursor keeps offset mapping strictly linear across all matches.
+  let spanCursor = 0;
+  const mapOffset = (expOffset: number, side: 'start' | 'end'): number => {
+    while (spanCursor < spans.length) {
+      const span = spans[spanCursor];
+      if (side === 'start') {
+        if (expOffset < span.expEnd) {
+          return span.isSentinel ? span.origStart : span.origStart + (expOffset - span.expStart);
+        }
+      } else if (expOffset <= span.expEnd) {
+        return span.isSentinel ? span.origEnd : span.origStart + (expOffset - span.expStart);
+      }
+      spanCursor++;
+    }
+    return input.length;
+  };
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  pattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let matchCount = 0;
+  while ((match = pattern.exec(expanded)) !== null) {
+    matchCount++;
+    const start = mapOffset(match.index, 'start');
+    const end = mapOffset(match.index + match[0].length, 'end');
+    const last = ranges[ranges.length - 1];
+    if (last !== undefined && start <= last.end) {
+      if (end > last.end) last.end = end;
+    } else {
+      ranges.push({ start, end });
+    }
+    if (match[0].length === 0) pattern.lastIndex++;
+  }
+  if (ranges.length === 0) return { text: input, count: 0 };
+
+  let out = '';
+  let cursor = 0;
+  for (const range of ranges) {
+    out += input.slice(cursor, range.start);
+    out += REDACTION_PLACEHOLDER;
+    cursor = range.end;
+  }
+  out += input.slice(cursor);
+  return { text: out, count: matchCount };
 }
 
 function restoreMaskedChainValues(output: string, masks: ReadonlyMap<string, string>): string {
@@ -213,6 +362,27 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   let text = masked.text;
   const byType: Record<string, number> = {};
 
+  const sentinelPattern =
+    masked.originals.size > 0
+      ? new RegExp(`${escapeRegExp(masked.sentinelPrefix)}\\d+\\u0000`, 'g')
+      : null;
+
+  const preserveSentinel = (match: string, replacement: string): string => {
+    if (sentinelPattern === null || match === replacement) return replacement;
+    if (match.includes(REDACTION_PLACEHOLDER) || !replacement.includes(REDACTION_PLACEHOLDER)) {
+      return replacement;
+    }
+    const found = match.match(sentinelPattern);
+    if (found === null) return replacement;
+    const dropped = [...new Set(found)].filter(
+      (tok) => masked.originals.has(tok) && !replacement.includes(tok),
+    );
+    if (dropped.length !== 1) return replacement;
+    // Keep the sentinel alive so `ssh_private_key` can still expand it; if no
+    // PEM rule consumes it, `restoreMaskedChainValues` turns it into [REDACTED].
+    return replacement.replace(REDACTION_PLACEHOLDER, dropped[0]);
+  };
+
   const apply = (
     type: string,
     pattern: RegExp,
@@ -222,7 +392,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     text = text.replace(pattern, (...args: string[]) => {
       const replacement = replacer(...args);
       if (replacement !== args[0]) count++;
-      return replacement;
+      return preserveSentinel(args[0], replacement);
     });
     if (count > 0) byType[type] = (byType[type] ?? 0) + count;
   };
@@ -317,17 +487,17 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   // Multi-line private-key blocks (PEM / OpenSSH / PKCS#8). Redact the whole
-  // block rather than just the header line the ingest scanner keys on, so no key
-  // material survives. The algorithm-name prefix (`RSA `, `EC `, `OPENSSH `,
-  // `ENCRYPTED `, …) is optional, so bare PKCS#8 headers with no algorithm name
-  // are covered too. When the trailing `END` footer line is missing (a
-  // truncated key in a log or support bundle), fall back to redacting the header
-  // plus its trailing base64 body lines instead of letting them egress.
-  apply(
-    'ssh_private_key',
+  // block in its original position (after single-line rules have kept closing
+  // quotes intact) while temporarily expanding preserved chain sentinels.
+  const pem = redactSpanRuleWithOriginals(
+    text,
     /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{16,})+)/g,
-    () => REDACTION_PLACEHOLDER,
+    masked.originals,
+    masked.sentinelPrefix,
   );
+  text = pem.text;
+  if (pem.count > 0) byType.ssh_private_key = (byType.ssh_private_key ?? 0) + pem.count;
+
   // JSON Web Tokens: match the full three-segment header.payload.signature shape
   // (not just the `eyJ` header) to avoid over-redacting arbitrary base64 text.
   apply(
