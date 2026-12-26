@@ -72,4 +72,45 @@ describe('Jest serial project configuration', () => {
       ]);
     }
   });
+
+  it('routes signal-exit through the worker-wide singleton shim in Jest and Stryker configs (#1413)', () => {
+    const mapped = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        "const { default: jestCfg } = await import('./jest.config.js'); const { createRequire } = await import('node:module'); const req = createRequire(import.meta.url); const strykerCfg = req('./jest.stryker.config.cjs'); console.log(JSON.stringify({ jest: jestCfg.moduleNameMapper['^signal-exit$'], stryker: strykerCfg.moduleNameMapper['^signal-exit$'] }));",
+      ],
+      { encoding: 'utf8', cwd: configRoot },
+    );
+    expect(JSON.parse(mapped)).toEqual({
+      jest: '<rootDir>/src/test-support/signal-exit-shim.cjs',
+      stryker: '<rootDir>/src/test-support/signal-exit-shim.cjs',
+    });
+  });
+
+  it('does not accumulate process signal listeners or emit MaxListenersExceededWarning across repeated proper-lockfile reloads (#1413)', async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error): void => {
+      warnings.push(warning);
+    };
+    const trackedSignals: NodeJS.Signals[] = ['SIGABRT', 'SIGALRM', 'SIGHUP', 'SIGINT', 'SIGTERM'];
+    const before = Object.fromEntries(trackedSignals.map((sig) => [sig, process.listenerCount(sig)]));
+
+    process.on('warning', onWarning);
+    try {
+      for (let i = 0; i < 15; i += 1) {
+        jest.resetModules();
+        await import('proper-lockfile');
+      }
+      // Allow any async process.emitWarning ticks to flush before asserting.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('warning', onWarning);
+    }
+
+    const after = Object.fromEntries(trackedSignals.map((sig) => [sig, process.listenerCount(sig)]));
+    expect(after).toEqual(before);
+    expect(warnings.filter((w) => w.name === 'MaxListenersExceededWarning')).toEqual([]);
+  });
 });

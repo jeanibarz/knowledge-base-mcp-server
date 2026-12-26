@@ -89,10 +89,6 @@ jest.mock('./FaissIndexManager.js', () => ({
   FaissIndexManager: FaissIndexManagerMock,
 }));
 
-// Each KnowledgeBaseServer.run() registers SIGINT/SIGTERM listeners; the
-// default cap of 10 would warn once we cross it across the suite.
-process.setMaxListeners(100);
-
 describe('KnowledgeBaseServer handlers', () => {
   const originalEnv = {
     KNOWLEDGE_BASES_ROOT_DIR: process.env.KNOWLEDGE_BASES_ROOT_DIR,
@@ -172,8 +168,6 @@ describe('KnowledgeBaseServer handlers', () => {
         process.env[key] = value;
       }
     }
-    // run() adds SIGINT/SIGTERM listeners; keep the test process tidy.
-    process.removeAllListeners('SIGINT');
     jest.restoreAllMocks();
   });
 

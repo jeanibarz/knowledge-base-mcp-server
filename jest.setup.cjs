@@ -14,3 +14,16 @@ jest.setTimeout(30000);
 // jest.global-setup.cjs. It has to run in the Jest parent process: edits to
 // `process.env` made here only reach the current test file's sandbox copy,
 // never the workers' real environment or the child processes tests spawn.
+
+// Issue #1413 — drain signal-exit callbacks registered via proper-lockfile during
+// this test file so closures are released and signal-exit unloads when idle.
+const SIGNAL_EXIT_DISPOSERS_KEY = Symbol.for('kb.jest.signalExitDisposers');
+
+afterAll(() => {
+  const disposers = process[SIGNAL_EXIT_DISPOSERS_KEY];
+  if (!Array.isArray(disposers)) return;
+  while (disposers.length > 0) {
+    const dispose = disposers.pop();
+    if (typeof dispose === 'function') dispose();
+  }
+});

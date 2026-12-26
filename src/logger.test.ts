@@ -61,9 +61,13 @@ describe('logger', () => {
     process.env.LOG_LEVEL = 'debug';
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      logger.info('File target message');
-      logger.debug('debug content');
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        logger.info('File target message');
+        logger.debug('debug content');
+      } finally {
+        await closeLogFile();
+      }
     });
 
     expect((await fsp.stat(path.dirname(logFile))).isDirectory()).toBe(true);
@@ -84,9 +88,13 @@ describe('logger', () => {
 
     try {
       await jest.isolateModulesAsync(async () => {
-        const { logger } = await import('./logger.js');
-        logger.info('Fallback message');
-        await new Promise((resolve) => setImmediate(resolve));
+        const { logger, closeLogFile } = await import('./logger.js');
+        try {
+          logger.info('Fallback message');
+          await new Promise((resolve) => setImmediate(resolve));
+        } finally {
+          await closeLogFile();
+        }
       });
     } finally {
       await fsp.chmod(lockedDir, 0o700);
@@ -103,10 +111,14 @@ describe('logger', () => {
     process.env.KB_LOG_FORMAT = 'canonical';
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      logger.info('text should be suppressed');
-      logger.canonical('{"schema_version":"kb-canonical.v1"}');
-      await new Promise((resolve) => setImmediate(resolve));
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        logger.info('text should be suppressed');
+        logger.canonical('{"schema_version":"kb-canonical.v1"}');
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        await closeLogFile();
+      }
     });
 
     const fileContents = await fsp.readFile(logFile, 'utf-8');
@@ -120,9 +132,13 @@ describe('logger', () => {
     process.env.KB_LOG_FORMAT = 'text';
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      logger.info('text remains');
-      logger.canonical('{"schema_version":"kb-canonical.v1"}');
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        logger.info('text remains');
+        logger.canonical('{"schema_version":"kb-canonical.v1"}');
+      } finally {
+        await closeLogFile();
+      }
     });
 
     const fileContents = await waitForFile(logFile, (s) => s.includes('text remains'));
@@ -137,9 +153,13 @@ describe('logger', () => {
     delete process.env.KB_LOG_MAX_BYTES;
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      for (let i = 0; i < 20; i += 1) {
-        logger.canonical(canonicalLineOfBytes(`L${i}`, 50));
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        for (let i = 0; i < 20; i += 1) {
+          logger.canonical(canonicalLineOfBytes(`L${i}`, 50));
+        }
+      } finally {
+        await closeLogFile();
       }
     });
 
@@ -157,12 +177,16 @@ describe('logger', () => {
     process.env.KB_LOG_MAX_BYTES = '100';
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      // Each line is 61 bytes. After A (61) and B (122) the file is over the
-      // 100-byte cap, so writing C rolls A+B into .1 and starts a fresh file.
-      logger.canonical(canonicalLineOfBytes('A', 61));
-      logger.canonical(canonicalLineOfBytes('B', 61));
-      logger.canonical(canonicalLineOfBytes('C', 61));
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        // Each line is 61 bytes. After A (61) and B (122) the file is over the
+        // 100-byte cap, so writing C rolls A+B into .1 and starts a fresh file.
+        logger.canonical(canonicalLineOfBytes('A', 61));
+        logger.canonical(canonicalLineOfBytes('B', 61));
+        logger.canonical(canonicalLineOfBytes('C', 61));
+      } finally {
+        await closeLogFile();
+      }
     });
 
     const rolled = await fsp.readFile(`${logFile}.1`, 'utf-8');
@@ -184,10 +208,14 @@ describe('logger', () => {
     process.env.KB_LOG_MAX_FILES = '2';
 
     await jest.isolateModulesAsync(async () => {
-      const { logger } = await import('./logger.js');
-      // 31-byte lines past a 50-byte cap force repeated rotations.
-      for (let i = 0; i < 12; i += 1) {
-        logger.canonical(canonicalLineOfBytes(`L${i}`, 31));
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        // 31-byte lines past a 50-byte cap force repeated rotations.
+        for (let i = 0; i < 12; i += 1) {
+          logger.canonical(canonicalLineOfBytes(`L${i}`, 31));
+        }
+      } finally {
+        await closeLogFile();
       }
     });
 
@@ -202,10 +230,13 @@ describe('logger', () => {
     const logFile = path.join(tempDir, 'app.log');
     process.env.LOG_FILE = logFile;
 
+    const exitBefore = process.listenerCount('exit');
     await jest.isolateModulesAsync(async () => {
       const { logger, closeLogFile } = await import('./logger.js');
+      expect(process.listenerCount('exit')).toBe(exitBefore + 1);
       logger.info('final message before close');
       await closeLogFile();
+      expect(process.listenerCount('exit')).toBe(exitBefore);
       // Second call must resolve immediately (stream cleared).
       await expect(closeLogFile()).resolves.toBeUndefined();
     });
@@ -222,7 +253,8 @@ describe('logger', () => {
     process.env.KB_LOG_MAX_BYTES = '100';
 
     await jest.isolateModulesAsync(async () => {
-      await import('./logger.js');
+      const { closeLogFile } = await import('./logger.js');
+      await closeLogFile();
     });
 
     const rolled = await fsp.readFile(`${logFile}.1`, 'utf-8');

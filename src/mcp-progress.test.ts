@@ -47,9 +47,6 @@ jest.mock('./FaissIndexManager.js', () => ({
   FaissIndexManager: FaissIndexManagerMock,
 }));
 
-// Each server instance's run() registers signal listeners.
-process.setMaxListeners(100);
-
 interface ProgressFrame {
   progress: number;
   total?: number;
@@ -71,7 +68,6 @@ describe('MCP notifications/progress (issue #795)', () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    process.removeAllListeners('SIGINT');
     jest.clearAllMocks();
     updateIndexMock.mockResolvedValue(undefined);
     similaritySearchMock.mockResolvedValue([

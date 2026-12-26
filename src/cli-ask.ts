@@ -670,9 +670,26 @@ function requestedAskFormat(rest: string[]): 'md' | 'json' {
 async function readAllStdin(): Promise<string> {
   const chunks: string[] = [];
   return new Promise((resolve, reject) => {
+    const cleanup = (): void => {
+      process.stdin.off('data', onData);
+      process.stdin.off('end', onEnd);
+      process.stdin.off('error', onError);
+      process.stdin.pause();
+    };
+    const onData = (chunk: Buffer | string): void => {
+      chunks.push(String(chunk));
+    };
+    const onEnd = (): void => {
+      cleanup();
+      resolve(chunks.join(''));
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      reject(err);
+    };
     process.stdin.setEncoding('utf-8');
-    process.stdin.on('data', (chunk) => chunks.push(String(chunk)));
-    process.stdin.on('end', () => resolve(chunks.join('')));
-    process.stdin.on('error', reject);
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onError);
   });
 }

@@ -41,9 +41,27 @@ describe('computeReindexStatus (RFC 022 M3)', () => {
   });
 
   afterEach(async () => {
-    for (const child of children.splice(0)) {
-      if (child.pid !== undefined) child.kill('SIGKILL');
-    }
+    await Promise.all(
+      children.splice(0).map(async (child) => {
+        if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+          const exited = new Promise<void>((resolve) => {
+            child.once('exit', () => resolve());
+          });
+          child.kill('SIGKILL');
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const guard = new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 2_000);
+            timer.unref();
+          });
+          try {
+            await Promise.race([exited, guard]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        }
+        child.unref();
+      }),
+    );
     await fsp.rm(tempDir, { recursive: true, force: true });
   });
 
