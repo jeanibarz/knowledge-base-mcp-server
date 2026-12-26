@@ -169,9 +169,12 @@ describe('DeadSourceGuard.filterLiveRows', () => {
 
 describe('DeadSourceGuard', () => {
   it('stops issuing source stats at the operation scan deadline (#1417)', async () => {
+    // Freeze the injected clock so the test also exercises the libuv race where
+    // setTimeout fires before wall-clock Date.now() reaches deadlineAt (#1450).
     const statFile = jest.fn(() => new Promise<{ isFile(): boolean }>(() => {}));
     const guard = new DeadSourceGuard({
       rootDir: root,
+      now: () => 1000,
       statTimeoutMs: 1000,
       scanDeadlineMs: 100,
       statFile,
