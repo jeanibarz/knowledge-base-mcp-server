@@ -196,7 +196,7 @@ commit — never automatic.
 # Hermetic self-test on the vendored fixture corpus (no network, no credentials):
 npm run bench:beir:quality-gate -- \
   --datasets=gate-fixture --modes=lexical,dense --provider=fake \
-  --dataset-dir=benchmarks/beir/fixtures/gate --fail-on-regression
+  --dataset-dir=benchmarks/beir/fixtures/gate --strict-per-query --fail-on-regression
 
 # CI-subset gate against committed baselines (lexical is provider-independent):
 npm run bench:beir:quality-gate -- --modes=lexical,dense --provider=fake

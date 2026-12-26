@@ -115,8 +115,38 @@ export interface GateRunReport {
   mode: BeirMode;
   embedding: { provider: string; model: string } | null;
   metrics: { ndcgAt10: number };
-  per_query: ReadonlyArray<{ queryId: string; ndcgAt10: number }>;
+  per_query: ReadonlyArray<{ queryId: string; ndcgAt10: number; recallAt10?: number }>;
 }
+
+export type QueryRegressionReason = 'missing' | 'recall-drop' | 'ndcg-drop';
+
+export interface QueryRegression {
+  queryId: string;
+  baselineNdcg: number;
+  currentNdcg: number | null;
+  baselineRecallAt10?: number;
+  currentRecallAt10?: number | null;
+  reason: QueryRegressionReason;
+}
+
+export interface EvaluateGateOptions {
+  /**
+   * Fail a cell when any single baseline query disappears from the current run
+   * or drops in recall@10 or nDCG@10, bypassing the statistical significance
+   * gate. Intended for small deterministic fixtures (e.g. `gate-fixture`),
+   * where losing 1–3 of 10 queries is a real regression that the significance
+   * test otherwise reports as inconclusive.
+   */
+  strictPerQuery?: boolean;
+}
+
+const STRICT_PER_QUERY_EPSILON = 1e-9;
+const MAX_RENDERED_REGRESSED_QUERIES = 20;
+const REGRESSION_REASON_RANK: Readonly<Record<QueryRegressionReason, number>> = {
+  missing: 0,
+  'recall-drop': 1,
+  'ndcg-drop': 2,
+};
 
 export interface QualityGateRow {
   dataset: string;
@@ -128,6 +158,7 @@ export interface QualityGateRow {
   tolerance?: number;
   belowTolerance?: boolean;
   significant?: boolean;
+  strictPerQuery?: boolean;
   verdict?: Verdict;
   pValue?: number;
   meanDelta?: number;
@@ -139,7 +170,69 @@ export interface QualityGateRow {
   ciLow?: number;
   ciHigh?: number;
   pairedQueries?: number;
+  regressedQueries?: QueryRegression[];
   note?: string;
+}
+
+function findRegressedQueries(baseline: GateRunReport, current: GateRunReport): QueryRegression[] {
+  const currentById = new Map<string, GateRunReport['per_query'][number]>();
+  for (const row of current.per_query) {
+    currentById.set(row.queryId, row);
+  }
+  const regressions: QueryRegression[] = [];
+  for (const baseRow of baseline.per_query) {
+    const curRow = currentById.get(baseRow.queryId);
+    if (curRow === undefined) {
+      regressions.push({
+        queryId: baseRow.queryId,
+        baselineNdcg: baseRow.ndcgAt10,
+        currentNdcg: null,
+        baselineRecallAt10: baseRow.recallAt10,
+        currentRecallAt10: null,
+        reason: 'missing',
+      });
+      continue;
+    }
+    if (
+      baseRow.recallAt10 !== undefined &&
+      curRow.recallAt10 !== undefined &&
+      curRow.recallAt10 < baseRow.recallAt10 - STRICT_PER_QUERY_EPSILON
+    ) {
+      regressions.push({
+        queryId: baseRow.queryId,
+        baselineNdcg: baseRow.ndcgAt10,
+        currentNdcg: curRow.ndcgAt10,
+        baselineRecallAt10: baseRow.recallAt10,
+        currentRecallAt10: curRow.recallAt10,
+        reason: 'recall-drop',
+      });
+      continue;
+    }
+    if (curRow.ndcgAt10 < baseRow.ndcgAt10 - STRICT_PER_QUERY_EPSILON) {
+      regressions.push({
+        queryId: baseRow.queryId,
+        baselineNdcg: baseRow.ndcgAt10,
+        currentNdcg: curRow.ndcgAt10,
+        baselineRecallAt10: baseRow.recallAt10,
+        currentRecallAt10: curRow.recallAt10,
+        reason: 'ndcg-drop',
+      });
+    }
+  }
+  regressions.sort((left, right) => {
+    const reasonDiff = REGRESSION_REASON_RANK[left.reason] - REGRESSION_REASON_RANK[right.reason];
+    if (reasonDiff !== 0) return reasonDiff;
+    const leftDrop = (left.currentNdcg ?? 0) - left.baselineNdcg;
+    const rightDrop = (right.currentNdcg ?? 0) - right.baselineNdcg;
+    if (leftDrop !== rightDrop) return leftDrop - rightDrop;
+    return left.queryId.localeCompare(right.queryId);
+  });
+  return regressions;
+}
+
+function summarizeRegressedIds(regressions: readonly QueryRegression[]): string {
+  const preview = regressions.slice(0, 5).map((r) => r.queryId).join(', ');
+  return regressions.length > 5 ? `${preview}, …` : preview;
 }
 
 /** Tolerance band for a baseline: `max(absolute, relative × baseline)`. */
@@ -165,9 +258,11 @@ export function evaluateGateComparison(
   baseline: GateRunReport,
   current: GateRunReport,
   thresholds: QualityGateThresholds = DEFAULT_GATE_THRESHOLDS,
+  options: EvaluateGateOptions = {},
 ): QualityGateRow {
   const dataset = current.dataset.name;
   const mode = current.mode;
+  const strictPerQuery = options.strictPerQuery === true;
 
   // Compare like-for-like only. A baseline produced by a different embedding
   // provider (e.g. a real `ollama` baseline vs a hermetic `fake` run) is not a
@@ -184,6 +279,7 @@ export function evaluateGateComparison(
     };
   }
 
+  const regressedQueries = findRegressedQueries(baseline, current);
   const baselineNdcg = baseline.metrics.ndcgAt10;
   const currentNdcg = current.metrics.ndcgAt10;
   const approximatePairedQueries = Math.min(baseline.per_query.length, current.per_query.length);
@@ -203,13 +299,26 @@ export function evaluateGateComparison(
       standardErrorMultiplier: thresholds.standardErrorMultiplier,
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (strictPerQuery && regressedQueries.length > 0) {
+      return {
+        dataset,
+        mode,
+        status: 'fail',
+        baselineNdcg,
+        currentNdcg,
+        strictPerQuery: true,
+        regressedQueries,
+        note: `strict per-query mode: cannot pair per-query nDCG@10 (${message}); ${regressedQueries.length} baseline ${regressedQueries.length === 1 ? 'query' : 'queries'} missing (${summarizeRegressedIds(regressedQueries)})`,
+      };
+    }
     return {
       dataset,
       mode,
       status: 'skip',
       baselineNdcg: baseline.metrics.ndcgAt10,
       currentNdcg: current.metrics.ndcgAt10,
-      note: `cannot pair per-query nDCG@10 (${error instanceof Error ? error.message : String(error)})`,
+      note: `cannot pair per-query nDCG@10 (${message})`,
     };
   }
 
@@ -217,15 +326,18 @@ export function evaluateGateComparison(
   const tolerance = toleranceFor(baselineNdcg, thresholds);
   const belowTolerance = currentNdcg < baselineNdcg - tolerance;
   const significant = comparison.verdict === 'regression';
+  const strictFailure = strictPerQuery && regressedQueries.length > 0;
 
-  // Fail only on a tolerance-clearing AND statistically-significant drop. A dip
-  // within tolerance passes; a below-tolerance dip that does not clear the
-  // MDE/2x-SE floor is inconclusive (reported, never passed or failed).
-  const status: QualityGateStatus = !belowTolerance
-    ? 'pass'
-    : significant
-      ? 'fail'
-      : 'inconclusive-below-noise-floor';
+  // Fail only on a tolerance-clearing AND statistically-significant drop — or,
+  // when strictPerQuery is enabled for a deterministic fixture, on any single
+  // baseline query that is missing or drops in recall@10 / nDCG@10.
+  const status: QualityGateStatus = strictFailure
+    ? 'fail'
+    : !belowTolerance
+      ? 'pass'
+      : significant
+        ? 'fail'
+        : 'inconclusive-below-noise-floor';
 
   return {
     dataset,
@@ -237,6 +349,7 @@ export function evaluateGateComparison(
     tolerance: Number(tolerance.toFixed(6)),
     belowTolerance,
     significant,
+    ...(strictPerQuery ? { strictPerQuery: true } : {}),
     verdict: comparison.verdict,
     pValue: comparison.pValue,
     meanDelta: comparison.meanDelta,
@@ -248,9 +361,12 @@ export function evaluateGateComparison(
     ciLow: comparison.bootstrap.ciLow,
     ciHigh: comparison.bootstrap.ciHigh,
     pairedQueries: comparison.n,
-    note: status === 'inconclusive-below-noise-floor'
-      ? 'below tolerance but delta is below the MDE/2x-SE noise floor — inconclusive, not failed'
-      : undefined,
+    ...(regressedQueries.length > 0 ? { regressedQueries } : {}),
+    note: strictFailure && !significant
+      ? `strict per-query mode: ${regressedQueries.length} baseline ${regressedQueries.length === 1 ? 'query' : 'queries'} regressed (${summarizeRegressedIds(regressedQueries)})`
+      : status === 'inconclusive-below-noise-floor'
+        ? 'below tolerance but delta is below the MDE/2x-SE noise floor — inconclusive, not failed'
+        : undefined,
   };
 }
 
@@ -284,17 +400,20 @@ export interface RenderGateOptions {
   enforceFailures: boolean;
   thresholds: QualityGateThresholds;
   baselineLabel?: string;
+  strictPerQuery?: boolean;
 }
 
 export function renderGateMarkdown(options: RenderGateOptions): string {
   const summary = summarizeGateRows(options.rows);
   const { thresholds } = options;
+  const strictEnabled = options.strictPerQuery === true || options.rows.some((row) => row.strictPerQuery === true);
   const lines = [
     '## Retrieval quality gate',
     '',
     options.baselineLabel ? `Baseline: \`${options.baselineLabel}\`` : 'Baseline: committed BEIR CI-subset baselines',
     `Tolerance: −${(thresholds.relativeTolerance * 100).toFixed(1)}% (abs floor ${thresholds.absoluteTolerance.toFixed(3)}); significance at α=${thresholds.alpha}`,
     `Noise floor: MDE=${thresholds.minimumDetectableEffectMultiplier}×bounded SE and delta must exceed ${thresholds.standardErrorMultiplier}×paired SE`,
+    ...(strictEnabled ? ['Strict per-query: enabled (any missing query or recall@10 / nDCG@10 drop fails)'] : []),
     `Mode: ${options.enforceFailures ? 'enforcing FAIL rows' : 'advisory'}`,
     `Overall: ${summary.worstStatus.toUpperCase()} (${summary.fail} fail, ${summary.inconclusive} inconclusive, ${summary.pass} pass, ${summary.skip} skipped)`,
     '',
@@ -303,6 +422,11 @@ export function renderGateMarkdown(options: RenderGateOptions): string {
   ];
 
   for (const row of options.rows) {
+    const verdictCell = row.verdict === undefined
+      ? (row.note ?? '-')
+      : row.strictPerQuery && row.status === 'fail' && !row.significant
+        ? `${row.verdict} (strict per-query)`
+        : row.verdict;
     lines.push([
       row.status.toUpperCase(),
       row.dataset,
@@ -314,8 +438,29 @@ export function renderGateMarkdown(options: RenderGateOptions): string {
       row.minimumDetectableEffect === undefined ? '-' : row.minimumDetectableEffect.toFixed(4),
       row.twoStandardErrors === undefined ? '-' : row.twoStandardErrors.toFixed(4),
       formatSignificance(row),
-      row.verdict ?? (row.note ?? '-'),
+      verdictCell,
     ].join(' | ').replace(/^/, '| ').replace(/$/, ' |'));
+  }
+
+  for (const row of options.rows) {
+    if (
+      (row.status === 'fail' || row.status === 'inconclusive-below-noise-floor') &&
+      row.regressedQueries !== undefined &&
+      row.regressedQueries.length > 0
+    ) {
+      lines.push(
+        '',
+        `### Regressed queries — \`${row.dataset}\` / \`${row.mode}\` (${row.regressedQueries.length})`,
+        '',
+      );
+      for (const regression of row.regressedQueries.slice(0, MAX_RENDERED_REGRESSED_QUERIES)) {
+        lines.push(`- ${formatQueryRegression(regression)}`);
+      }
+      const remaining = row.regressedQueries.length - MAX_RENDERED_REGRESSED_QUERIES;
+      if (remaining > 0) {
+        lines.push(`- … and ${remaining} more`);
+      }
+    }
   }
 
   lines.push(
@@ -324,9 +469,27 @@ export function renderGateMarkdown(options: RenderGateOptions): string {
     'drop is statistically significant **and** the absolute delta exceeds both the stated',
     'MDE and 2× paired standard error. A below-tolerance dip under that noise floor is',
     'INCONCLUSIVE-BELOW-NOISE-FLOOR, not PASS or FAIL (RFC 020 §4). FAIL rows fail the job only when `BENCH_QUALITY_GATE_FAIL=1`.',
+    ...(strictEnabled
+      ? ['With `--strict-per-query`, any missing baseline query or per-query recall@10 / nDCG@10 drop also FAILS the cell.']
+      : []),
     'Baseline updates are an explicit, reviewed commit — never automatic.',
   );
   return `${lines.join('\n')}\n`;
+}
+
+function formatQueryRegression(regression: QueryRegression): string {
+  const recallPart = regression.baselineRecallAt10 !== undefined &&
+    regression.currentRecallAt10 !== undefined &&
+    regression.currentRecallAt10 !== null
+    ? `recall@10 ${regression.baselineRecallAt10.toFixed(4)} → ${regression.currentRecallAt10.toFixed(4)}, `
+    : '';
+  if (regression.reason === 'missing' || regression.currentNdcg === null) {
+    const baseRecall = regression.baselineRecallAt10 === undefined
+      ? ''
+      : `recall@10 ${regression.baselineRecallAt10.toFixed(4)}, `;
+    return `\`${regression.queryId}\`: missing from current run (baseline ${baseRecall}nDCG@10 ${regression.baselineNdcg.toFixed(4)})`;
+  }
+  return `\`${regression.queryId}\`: ${recallPart}nDCG@10 ${regression.baselineNdcg.toFixed(4)} → ${regression.currentNdcg.toFixed(4)} (${regression.reason})`;
 }
 
 function formatScore(value: number | undefined): string {
@@ -371,6 +534,7 @@ export interface QualityGateOptions {
   outputDir: string;
   datasetDir?: string;
   maxQueries?: number;
+  strictPerQuery?: boolean;
   thresholds: QualityGateThresholds;
 }
 
@@ -437,7 +601,9 @@ export async function runQualityGate(
         continue;
       }
 
-      rows.push(evaluateGateComparison(baseline, current, options.thresholds));
+      rows.push(evaluateGateComparison(baseline, current, options.thresholds, {
+        strictPerQuery: options.strictPerQuery,
+      }));
     }
   }
   return { rows, worstStatus: summarizeGateRows(rows).worstStatus };
@@ -485,6 +651,7 @@ export function parseQualityGateArgs(argv: string[], env: NodeJS.ProcessEnv): Cl
     workspaceRoot: path.join(os.tmpdir(), `kb-beir-gate-${process.pid}`),
     outputDir: path.join(os.tmpdir(), `kb-beir-gate-out-${process.pid}`),
     thresholds: { ...DEFAULT_GATE_THRESHOLDS },
+    strictPerQuery: false,
     enforceFailures: parseBool(env.BENCH_QUALITY_GATE_FAIL),
     summaryPath: env.GITHUB_STEP_SUMMARY,
     repoRoot,
@@ -536,6 +703,8 @@ export function parseQualityGateArgs(argv: string[], env: NodeJS.ProcessEnv): Cl
       options.thresholds.standardErrorMultiplier = parsePositive(readValue(), '--se-multiplier');
     } else if (flag === '--max-queries') {
       options.maxQueries = parsePositiveInt(readValue(), '--max-queries');
+    } else if (flag === '--strict-per-query') {
+      options.strictPerQuery = true;
     } else if (flag === '--fail-on-regression') {
       options.enforceFailures = true;
     } else if (flag === '--summary') {
@@ -617,6 +786,7 @@ Options:
   --mde-multiplier=<n> MDE multiplier over bounded-metric SE. Default: 2.
   --se-multiplier=<n>  Paired-SE multiplier. Default: 2.
   --max-queries=<n>    Deterministic subset for a quick smoke.
+  --strict-per-query   Fail if any baseline query is missing or drops in recall@10 / nDCG@10 (for deterministic fixtures).
   --fail-on-regression Exit 1 when any cell is FAIL (env: BENCH_QUALITY_GATE_FAIL=1).
   --summary=<path>     Append markdown to this file (CI step summary).
 `;
@@ -630,6 +800,7 @@ async function main(): Promise<void> {
     enforceFailures: options.enforceFailures,
     thresholds: options.thresholds,
     baselineLabel: path.relative(options.repoRoot, options.baselineDir),
+    strictPerQuery: options.strictPerQuery,
   });
   process.stdout.write(markdown);
   if (options.summaryPath !== undefined) {

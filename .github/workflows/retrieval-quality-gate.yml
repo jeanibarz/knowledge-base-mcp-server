@@ -67,7 +67,10 @@ jobs:
       # The hermetic gate: lexical BM25 + dense via the deterministic `fake`
       # provider over the vendored fixture corpus. No network, no credentials —
       # always runs, and genuinely fails the build if a retrieval change makes
-      # the fixture nDCG@10 regress significantly. This is the enforced gate.
+      # the fixture regress. `--strict-per-query` fails on the first missing
+      # query or per-query recall@10 / nDCG@10 drop and names it (with only 10
+      # deterministic queries, the significance test alone treats 1–3 lost
+      # queries as inconclusive). This is the enforced gate.
       - name: Quality gate — hermetic fixture (enforced)
         env:
           BENCH_QUALITY_GATE_FAIL: ${{ (github.event_name == 'workflow_dispatch' && inputs.enforce == false) && '0' || '1' }}
@@ -77,6 +80,7 @@ jobs:
             --modes=lexical,dense \
             --provider=fake \
             --dataset-dir=benchmarks/beir/fixtures/gate \
+            --strict-per-query \
             --workspace-root="${RUNNER_TEMP}/kb-beir-gate-ws" \
             --output-dir="${RUNNER_TEMP}/kb-beir-gate-out"
 

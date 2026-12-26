@@ -38,9 +38,13 @@ on the provider-independent `lexical` BM25 baselines (deterministic), while the
 vendored fixture corpus at `benchmarks/beir/fixtures/gate/gate-fixture` (12 docs,
 10 queries). Both run fully offline — lexical BM25 and dense via the `fake`
 provider — so the gate has an always-available, network-free, deterministic cell
-that genuinely fails the build if a retrieval change makes the fixture nDCG@10
-regress significantly. These are plumbing baselines, not quality baselines (the
-`fake` provider has no semantic geometry).
+that genuinely fails the build on regression. Because this fixture is
+deterministic and has only 10 queries (every query scores `nDCG@10 = 1`,
+`recall@10 = 1`), CI runs it with `--strict-per-query`, which fails on any
+missing query or per-query `recall@10` / `nDCG@10` drop and lists the affected
+query IDs rather than letting the significance test mark 1–3 lost queries as
+inconclusive. These are plumbing baselines, not quality baselines (the `fake`
+provider has no semantic geometry).
 
 ## Recorded SciFact baselines (test split, 300 judged queries) — re-measured 2026-11-10 (#1046)
 

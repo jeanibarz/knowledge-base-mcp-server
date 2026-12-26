@@ -294,6 +294,11 @@ describe('parseQualityGateArgs', () => {
     expect(options.thresholds.minimumDetectableEffectMultiplier).toBe(3);
     expect(options.thresholds.standardErrorMultiplier).toBe(2.5);
   });
+
+  it('defaults --strict-per-query to false and enables it when passed', () => {
+    expect(parseQualityGateArgs([], {}).strictPerQuery).toBe(false);
+    expect(parseQualityGateArgs(['--strict-per-query'], {}).strictPerQuery).toBe(true);
+  });
 });
 
 describe('committed gate fixture baselines', () => {
@@ -327,6 +332,194 @@ describe('committed gate fixture baselines', () => {
     const row = evaluateGateComparison(baseline, regressed, FAST);
     expect(row.status).toBe('fail');
     expect(row.significant).toBe(true);
+  });
+
+  it.each(['gate-fixture-lexical.json', 'gate-fixture-dense.json'])(
+    '%s: 1–3 lost queries stay inconclusive by default, fail under --strict-per-query, and are named',
+    async (file) => {
+      const baseline = JSON.parse(
+        await fsp.readFile(path.join(baselineDir, file), 'utf-8'),
+      ) as GateRunReport;
+
+      for (const droppedCount of [1, 2, 3]) {
+        const droppedIds = baseline.per_query.slice(0, droppedCount).map((q) => q.queryId);
+        const perQuery = baseline.per_query.map((q, index) => (
+          index < droppedCount ? { ...q, ndcgAt10: 0, recallAt10: 0 } : q
+        ));
+        const mean = perQuery.reduce((sum, q) => sum + q.ndcgAt10, 0) / perQuery.length;
+        const current: GateRunReport = {
+          ...baseline,
+          metrics: { ndcgAt10: Number(mean.toFixed(6)) },
+          per_query: perQuery,
+        };
+
+        const defaultRow = evaluateGateComparison(baseline, current, FAST);
+        expect(defaultRow.status).toBe('inconclusive-below-noise-floor');
+        expect(defaultRow.significant).toBe(false);
+        expect(defaultRow.regressedQueries?.map((r) => r.queryId)).toEqual(droppedIds);
+
+        const defaultMd = renderGateMarkdown({
+          rows: [defaultRow],
+          enforceFailures: true,
+          thresholds: FAST,
+        });
+        expect(defaultMd).toContain(`### Regressed queries — \`${baseline.dataset.name}\` / \`${baseline.mode}\` (${droppedCount})`);
+        for (const id of droppedIds) {
+          expect(defaultMd).toContain(`\`${id}\`: recall@10 1.0000 → 0.0000, nDCG@10 1.0000 → 0.0000 (recall-drop)`);
+        }
+
+        const strictRow = evaluateGateComparison(baseline, current, FAST, { strictPerQuery: true });
+        expect(strictRow.status).toBe('fail');
+        expect(strictRow.significant).toBe(false);
+        expect(strictRow.verdict).toBe('inconclusive-below-noise-floor');
+        expect(strictRow.strictPerQuery).toBe(true);
+        expect(strictRow.regressedQueries?.map((r) => r.queryId)).toEqual(droppedIds);
+        expect(strictRow.regressedQueries?.every((r) => r.reason === 'recall-drop')).toBe(true);
+        expect(strictRow.note).toContain('strict per-query mode');
+        expect(summarizeGateRows([strictRow]).worstStatus).toBe('fail');
+
+        const strictMd = renderGateMarkdown({
+          rows: [strictRow],
+          enforceFailures: true,
+          thresholds: FAST,
+          strictPerQuery: true,
+        });
+        expect(strictMd).toContain('Overall: FAIL');
+        expect(strictMd).toContain('Strict per-query: enabled');
+        expect(strictMd).toContain('(strict per-query)');
+        expect(strictMd).toContain('With `--strict-per-query`');
+      }
+    },
+  );
+
+  it('strictPerQuery catches rank drops within top 10, missing queries, and disjoint query sets', async () => {
+    const baseline = JSON.parse(
+      await fsp.readFile(path.join(baselineDir, 'gate-fixture-lexical.json'), 'utf-8'),
+    ) as GateRunReport;
+
+    // Rank drop within top 10: recall@10 stays 1, nDCG@10 drops 1 → 0.6309.
+    const rankDropped: GateRunReport = {
+      ...baseline,
+      metrics: { ndcgAt10: 0.96309 },
+      per_query: baseline.per_query.map((q) => (
+        q.queryId === 'q4' ? { ...q, ndcgAt10: 0.6309, recallAt10: 1 } : q
+      )),
+    };
+    const rankRow = evaluateGateComparison(baseline, rankDropped, FAST, { strictPerQuery: true });
+    expect(rankRow.status).toBe('fail');
+    expect(rankRow.regressedQueries).toEqual([{
+      queryId: 'q4',
+      baselineNdcg: 1,
+      currentNdcg: 0.6309,
+      baselineRecallAt10: 1,
+      currentRecallAt10: 1,
+      reason: 'ndcg-drop',
+    }]);
+
+    // Missing query from current run.
+    const missingQuery: GateRunReport = {
+      ...baseline,
+      metrics: { ndcgAt10: 1 },
+      per_query: baseline.per_query.filter((q) => q.queryId !== 'q7'),
+    };
+    const missingRow = evaluateGateComparison(baseline, missingQuery, FAST, { strictPerQuery: true });
+    expect(missingRow.status).toBe('fail');
+    expect(missingRow.belowTolerance).toBe(false);
+    expect(missingRow.regressedQueries?.[0]).toMatchObject({ queryId: 'q7', reason: 'missing' });
+    const missingMd = renderGateMarkdown({ rows: [missingRow], enforceFailures: true, thresholds: FAST });
+    expect(missingMd).toContain('`q7`: missing from current run (baseline recall@10 1.0000, nDCG@10 1.0000)');
+
+    // Disjoint query IDs fail instead of skipping in strict mode.
+    const disjoint: GateRunReport = {
+      ...baseline,
+      per_query: baseline.per_query.map((q, i) => ({ ...q, queryId: `other-${i}` })),
+    };
+    const disjointRow = evaluateGateComparison(baseline, disjoint, FAST, { strictPerQuery: true });
+    expect(disjointRow.status).toBe('fail');
+    expect(disjointRow.regressedQueries?.length).toBe(baseline.per_query.length);
+
+    // Floating-point jitter below epsilon does not trigger a false failure.
+    const jittered: GateRunReport = {
+      ...baseline,
+      per_query: baseline.per_query.map((q) => ({ ...q, ndcgAt10: 1 - 1e-12, recallAt10: 1 - 1e-12 })),
+    };
+    expect(evaluateGateComparison(baseline, jittered, FAST, { strictPerQuery: true }).status).toBe('pass');
+
+    // Provider mismatch still skips even in strict mode.
+    const mismatched: GateRunReport = {
+      ...baseline,
+      embedding: { provider: 'fake', model: 'fake-embeddings' },
+    };
+    expect(evaluateGateComparison(baseline, mismatched, FAST, { strictPerQuery: true }).status).toBe('skip');
+  });
+
+  it('strictPerQuery handles reports without recallAt10 and propagates through runQualityGate', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-gate-strict-'));
+    const base = report({ ndcg: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] });
+    await fsp.writeFile(path.join(tmp, 'gate-fixture-lexical.json'), JSON.stringify({
+      ...base,
+      dataset: { name: 'gate-fixture', queries_evaluated: 10 },
+    }), 'utf-8');
+
+    const current = {
+      ...base,
+      dataset: { name: 'gate-fixture', queries_evaluated: 10 },
+      metrics: { ndcgAt10: 0.9 },
+      per_query: base.per_query.map((q, i) => (i === 3 ? { queryId: q.queryId, ndcgAt10: 0 } : q)),
+    };
+    const deps: QualityGateDependencies = {
+      readBaseline: async (filePath) => JSON.parse(await fsp.readFile(filePath, 'utf-8')) as GateRunReport,
+      runBenchmark: async (): Promise<BeirBenchmarkRunResult> => ({
+        jsonPath: '', trecPath: '', reportPath: '',
+        report: current as unknown as BeirBenchmarkRunResult['report'],
+      }),
+    };
+
+    const result = await runQualityGate({
+      datasets: ['gate-fixture'],
+      modes: ['lexical'],
+      provider: 'fake',
+      split: 'test',
+      baselineDir: tmp,
+      cacheDir: path.join(tmp, 'cache'),
+      workspaceRoot: path.join(tmp, 'ws'),
+      outputDir: path.join(tmp, 'out'),
+      strictPerQuery: true,
+      thresholds: FAST,
+    }, deps);
+    expect(result.worstStatus).toBe('fail');
+    expect(result.rows[0].regressedQueries).toEqual([{
+      queryId: 'q3',
+      baselineNdcg: 1,
+      currentNdcg: 0,
+      baselineRecallAt10: undefined,
+      currentRecallAt10: undefined,
+      reason: 'ndcg-drop',
+    }]);
+    await fsp.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('caps rendered regressed queries at 20 and omits them on PASS rows', () => {
+    const base = baselineVector(30);
+    const passRow = evaluateGateComparison(
+      report({ ndcg: base }),
+      report({ ndcg: base.map((v, i) => (i === 0 ? Math.max(0, v - 0.01) : v)) }),
+      FAST,
+    );
+    expect(passRow.status).toBe('pass');
+    const passMd = renderGateMarkdown({ rows: [passRow], enforceFailures: true, thresholds: FAST });
+    expect(passMd).not.toContain('### Regressed queries');
+
+    const failRow = evaluateGateComparison(
+      report({ ndcg: base }),
+      report({ ndcg: base.map((v) => Math.max(0, v - 0.3)) }),
+      FAST,
+    );
+    expect(failRow.status).toBe('fail');
+    expect(failRow.regressedQueries?.length).toBe(30);
+    const failMd = renderGateMarkdown({ rows: [failRow], enforceFailures: true, thresholds: FAST });
+    expect(failMd).toContain('### Regressed queries — `scifact` / `lexical` (30)');
+    expect(failMd).toContain('… and 10 more');
   });
 });
 
