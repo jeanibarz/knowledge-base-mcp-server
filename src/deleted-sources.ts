@@ -335,14 +335,17 @@ async function sourceIsGoneBounded(
   source: string,
   timeoutMs: number,
   statFile: GuardStatFile,
-): Promise<boolean> {
+): Promise<{ gone: boolean; timedOut: boolean }> {
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), timeoutMs);
+  const timeout = new Promise<{ gone: boolean; timedOut: boolean }>((resolve) => {
+    timer = setTimeout(() => resolve({ gone: false, timedOut: true }), timeoutMs);
     timer.unref();
   });
   try {
-    return await Promise.race([sourceIsGone(source, statFile), timeout]);
+    return await Promise.race([
+      sourceIsGone(source, statFile).then((gone) => ({ gone, timedOut: false })),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -367,11 +370,16 @@ async function statSourcesBeforeDeadline(
       next += 1;
       if (index >= sources.length) return;
       started += 1;
-      verdicts[index] = await sourceIsGoneBounded(
+      const { gone, timedOut } = await sourceIsGoneBounded(
         sources[index],
         Math.min(statTimeoutMs, remainingMs),
         statFile,
       );
+      verdicts[index] = gone;
+      // If the timeout won the race against the remaining scan deadline, libuv's
+      // monotonic setTimeout can fire ~1 ms before Date.now() reaches deadlineAt.
+      // Stop the worker immediately instead of looping to start another stat.
+      if (timedOut && remainingMs <= statTimeoutMs) return;
     }
   };
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
