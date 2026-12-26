@@ -21,10 +21,13 @@ the latency budget baselines.
 `budget-diff` gate. On a PR touching retrieval code, the
 `retrieval-quality-gate.yml` workflow re-runs the CI-subset sweep hermetically
 (lexical always; dense via the deterministic `fake` provider) and compares the
-fresh nDCG@10 against these committed baselines. A `(dataset × mode)` cell FAILS
-**only** when nDCG@10 drops below `baseline − tolerance` (relative %, with an
-absolute floor) **and** the drop is statistically significant per
-`benchmarks/significance.ts`. A non-significant dip is reported, not failed.
+fresh nDCG@10 against these committed baselines. By default, a
+`(dataset × mode)` cell FAILS **only** when nDCG@10 drops below
+`baseline − tolerance` (relative %, with an absolute floor) **and** the drop is
+statistically significant per `benchmarks/significance.ts`; a non-significant
+dip is reported, not failed. When `--strict-per-query` is passed (as for
+`gate-fixture` below), any missing baseline query or per-query `recall@10` /
+`nDCG@10` drop also fails the cell and lists the affected query IDs.
 
 The gate compares *like-for-like*: a cell whose baseline was produced by a
 different embedding provider than the current run (e.g. a real `ollama` baseline
@@ -38,9 +41,13 @@ on the provider-independent `lexical` BM25 baselines (deterministic), while the
 vendored fixture corpus at `benchmarks/beir/fixtures/gate/gate-fixture` (12 docs,
 10 queries). Both run fully offline — lexical BM25 and dense via the `fake`
 provider — so the gate has an always-available, network-free, deterministic cell
-that genuinely fails the build if a retrieval change makes the fixture nDCG@10
-regress significantly. These are plumbing baselines, not quality baselines (the
-`fake` provider has no semantic geometry).
+that genuinely fails the build on regression. Because this fixture is
+deterministic and has only 10 queries (every query scores `nDCG@10 = 1`,
+`recall@10 = 1`), CI runs it with `--strict-per-query`, which fails on any
+missing query or per-query `recall@10` / `nDCG@10` drop and lists the affected
+query IDs rather than letting the significance test mark 1–3 lost queries as
+inconclusive. These are plumbing baselines, not quality baselines (the `fake`
+provider has no semantic geometry).
 
 ## Recorded SciFact baselines (test split, 300 judged queries) — re-measured 2026-11-10 (#1046)
 

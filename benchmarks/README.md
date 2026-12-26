@@ -186,17 +186,20 @@ The quality sibling of the latency `budget-diff` gate. On a PR touching retrieva
 code, the `retrieval-quality-gate.yml` workflow re-runs the CI-subset sweep
 hermetically (lexical always; dense via the deterministic `fake` provider) and
 compares fresh nDCG@10 against the committed `(dataset × mode)` baselines under
-`benchmarks/results/beir/baseline/`. A cell FAILS **only** when nDCG@10 drops
-below `baseline − tolerance` (relative %, with an absolute floor) **and** the drop
-is statistically significant per `bench:beir:significance`; a non-significant dip
-is reported, not failed (anti-flake). Baseline updates are an explicit, reviewed
-commit — never automatic.
+`benchmarks/results/beir/baseline/`. By default, a cell FAILS **only** when
+nDCG@10 drops below `baseline − tolerance` (relative %, with an absolute floor)
+**and** the drop is statistically significant per `bench:beir:significance`; a
+non-significant dip is reported, not failed (anti-flake). With
+`--strict-per-query` (used for the deterministic `gate-fixture` cell), any
+missing baseline query or per-query `recall@10` / `nDCG@10` drop also FAILS the
+cell and lists the regressed query IDs. Baseline updates are an explicit,
+reviewed commit — never automatic.
 
 ```bash
 # Hermetic self-test on the vendored fixture corpus (no network, no credentials):
 npm run bench:beir:quality-gate -- \
   --datasets=gate-fixture --modes=lexical,dense --provider=fake \
-  --dataset-dir=benchmarks/beir/fixtures/gate --fail-on-regression
+  --dataset-dir=benchmarks/beir/fixtures/gate --strict-per-query --fail-on-regression
 
 # CI-subset gate against committed baselines (lexical is provider-independent):
 npm run bench:beir:quality-gate -- --modes=lexical,dense --provider=fake
