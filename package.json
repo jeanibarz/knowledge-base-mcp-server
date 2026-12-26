@@ -121,7 +121,7 @@
     "faiss-node": "0.5.1",
     "hnswlib-node": "^3.0.0",
     "html-to-text": "^10.0.1",
-    "js-yaml": "^5.6.0",
+    "js-yaml": "^5.6.1",
     "mdast-util-from-markdown": "^2.0.3",
     "minimatch": "^11.0.13",
     "pdf-parse": "^2.4.5",
