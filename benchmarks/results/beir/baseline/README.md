@@ -21,10 +21,13 @@ the latency budget baselines.
 `budget-diff` gate. On a PR touching retrieval code, the
 `retrieval-quality-gate.yml` workflow re-runs the CI-subset sweep hermetically
 (lexical always; dense via the deterministic `fake` provider) and compares the
-fresh nDCG@10 against these committed baselines. A `(dataset × mode)` cell FAILS
-**only** when nDCG@10 drops below `baseline − tolerance` (relative %, with an
-absolute floor) **and** the drop is statistically significant per
-`benchmarks/significance.ts`. A non-significant dip is reported, not failed.
+fresh nDCG@10 against these committed baselines. By default, a
+`(dataset × mode)` cell FAILS **only** when nDCG@10 drops below
+`baseline − tolerance` (relative %, with an absolute floor) **and** the drop is
+statistically significant per `benchmarks/significance.ts`; a non-significant
+dip is reported, not failed. When `--strict-per-query` is passed (as for
+`gate-fixture` below), any missing baseline query or per-query `recall@10` /
+`nDCG@10` drop also fails the cell and lists the affected query IDs.
 
 The gate compares *like-for-like*: a cell whose baseline was produced by a
 different embedding provider than the current run (e.g. a real `ollama` baseline

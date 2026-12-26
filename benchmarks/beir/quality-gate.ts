@@ -309,7 +309,7 @@ export function evaluateGateComparison(
         currentNdcg,
         strictPerQuery: true,
         regressedQueries,
-        note: `strict per-query mode: cannot pair per-query nDCG@10 (${message}); ${regressedQueries.length} baseline ${regressedQueries.length === 1 ? 'query' : 'queries'} missing (${summarizeRegressedIds(regressedQueries)})`,
+        note: `strict per-query mode: cannot pair per-query nDCG@10 (${message}); ${regressedQueries.length} baseline ${regressedQueries.length === 1 ? 'query' : 'queries'} regressed (${summarizeRegressedIds(regressedQueries)})`,
       };
     }
     return {
