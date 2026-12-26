@@ -103,6 +103,8 @@ function maybeRotate(): void {
   rotate();
 }
 
+let exitListener: (() => void) | undefined;
+
 if (logFilePath) {
   try {
     const parentDir = dirname(logFilePath);
@@ -113,13 +115,14 @@ if (logFilePath) {
     // Roll an oversized pre-existing log on startup before opening the stream.
     maybeRotate();
     openFileStream();
-    process.on('exit', () => {
+    exitListener = () => {
       try {
         fileStream?.end();
       } catch {
         // noop – logging best effort on shutdown
       }
-    });
+    };
+    process.on('exit', exitListener);
   } catch (error) {
     const message = `${new Date().toISOString()} [ERROR] Failed to initialize log file ${logFilePath}: ${format(error)}`;
     process.stderr.write(`${message}\n`);
@@ -178,6 +181,10 @@ function writeCanonical(jsonLine: string): void {
  * (issue #979). Canonical lines are already synchronous (appendFileSync).
  */
 export function closeLogFile(): Promise<void> {
+  if (exitListener) {
+    process.off('exit', exitListener);
+    exitListener = undefined;
+  }
   return new Promise((resolve) => {
     const stream = fileStream;
     if (!stream) {

@@ -27,6 +27,8 @@ module.exports = {
     // uuid@14 (nested under @langchain/community 1.x) is ESM-only; jest's CJS
     // runtime can't parse it. Map to the CJS shim — see test-support/uuid-shim.ts.
     '^uuid$': '<rootDir>/src/test-support/uuid-shim.ts',
+    // Issue #1413 — mirror jest.config.js so signal-exit stays a worker-wide singleton.
+    '^signal-exit$': '<rootDir>/src/test-support/signal-exit-shim.cjs',
   },
   transform: {
     // Issue #984 — @langchain/community's dist .cjs keeps lazy

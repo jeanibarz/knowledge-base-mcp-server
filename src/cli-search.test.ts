@@ -16,6 +16,7 @@ import {
   takeLastSearchCanonicalTelemetry,
   type RunSearchDeps,
 } from './cli-search.js';
+import { readAllStdin } from './cli-search-args.js';
 import type { Document } from '@langchain/core/documents';
 import {
   createSimilaritySearchPostFilter,
@@ -3798,5 +3799,42 @@ describe('--explain-empty output integration (#328)', () => {
     expect(output).toContain('**Tip:** No results found, and the "work" KB scope is stale');
     expect(output).toContain('kb search "auth flow" --kb=work --refresh');
     expect(output).not.toContain('Run `kb search --kb=work --refresh` to update this scope');
+  });
+});
+
+describe('readAllStdin teardown (#1413)', () => {
+  it('detaches stdin listeners and pauses stdin after end', async () => {
+    const beforeData = process.stdin.listenerCount('data');
+    const beforeEnd = process.stdin.listenerCount('end');
+    const beforeError = process.stdin.listenerCount('error');
+
+    const pending = readAllStdin();
+    process.nextTick(() => {
+      process.stdin.emit('data', Buffer.from('hello world', 'utf-8'));
+      process.stdin.emit('end');
+    });
+
+    await expect(pending).resolves.toBe('hello world');
+    expect(process.stdin.listenerCount('data')).toBe(beforeData);
+    expect(process.stdin.listenerCount('end')).toBe(beforeEnd);
+    expect(process.stdin.listenerCount('error')).toBe(beforeError);
+    expect(process.stdin.isPaused()).toBe(true);
+  });
+
+  it('detaches stdin listeners and pauses stdin after error', async () => {
+    const beforeData = process.stdin.listenerCount('data');
+    const beforeEnd = process.stdin.listenerCount('end');
+    const beforeError = process.stdin.listenerCount('error');
+
+    const pending = readAllStdin();
+    process.nextTick(() => {
+      process.stdin.emit('error', new Error('stdin broken'));
+    });
+
+    await expect(pending).rejects.toThrow('stdin broken');
+    expect(process.stdin.listenerCount('data')).toBe(beforeData);
+    expect(process.stdin.listenerCount('end')).toBe(beforeEnd);
+    expect(process.stdin.listenerCount('error')).toBe(beforeError);
+    expect(process.stdin.isPaused()).toBe(true);
   });
 });

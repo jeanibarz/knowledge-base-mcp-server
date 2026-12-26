@@ -396,15 +396,21 @@ async function terminateChild(child: ChildProcess): Promise<void> {
     child.once('exit', () => resolve());
   });
   child.kill('SIGTERM');
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
-    setTimeout(() => {
+    timer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
       }
       resolve();
     }, 2_000);
+    timer.unref();
   });
-  await Promise.race([exited, timeout]);
+  try {
+    await Promise.race([exited, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function assertServerBinaryBuilt(): Promise<void> {
