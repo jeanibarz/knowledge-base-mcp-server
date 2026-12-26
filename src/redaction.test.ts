@@ -402,6 +402,11 @@ describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', ()
     ['chained secret keys with =', 'token=pwd='.repeat(20_000)],
     ['chained mixed generic/bare keys', 'password: token: '.repeat(20_000)],
     ['long keyword-ish identifier runs', 'tokenpwd'.repeat(20_000) + '='],
+    ['sentinel-prefix collision run without chains (#1456)', '\u0000kb-chain-value-' + 'x'.repeat(200_000)],
+    [
+      'sentinel-prefix collision run with chains (#1456)',
+      'token: pwd: secretVal123 ' + '\u0000kb-chain-value-' + 'x'.repeat(200_000),
+    ],
   ])('completes within budget on %s', (_label, input) => {
     const startedAt = Date.now();
     redactSecrets(input);
@@ -822,24 +827,82 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(collisionRes.text).not.toContain('SECRETBODYLINE_MUST_NOT_LEAK');
     expect(collisionRes.text).not.toContain('END PRIVATE KEY');
 
-    // Non-chained single-line secrets containing a PEM header must still keep
-    // their prefix secret redacted (no closing-quote regression vs main).
+    // Non-chained single-line secrets containing a PEM header must keep BOTH
+    // their prefix secret / closing quote AND redact subsequent PEM body lines (#1456).
     const singleLinePrefixCases = [
       {
         input: `{"api_key": "REAL_KEY_999 -----BEGIN PRIVATE KEY-----"}\n${bodyLine}\n-----END PRIVATE KEY-----`, // pragma: allowlist secret gitleaks:allow
         leaked: 'REAL_KEY_999',
+        expectedLine0: '{"api_key": "[REDACTED]"}',
       },
       {
         input: `API_KEY="SECRET_PREFIX_123 -----BEGIN PRIVATE KEY-----"\n${bodyLine}\n-----END PRIVATE KEY-----`, // pragma: allowlist secret gitleaks:allow
         leaked: 'SECRET_PREFIX_123',
+        expectedLine0: 'API_KEY="[REDACTED]"',
       },
       {
         input: `password: "correct SECRET_HORSE -----BEGIN PRIVATE KEY-----"\n${bodyLine}\n-----END PRIVATE KEY-----`, // pragma: allowlist secret gitleaks:allow
         leaked: 'SECRET_HORSE',
+        expectedLine0: 'password: "[REDACTED]"',
+      },
+      {
+        input: `Cookie: session=COOKIE_SECRET_42 -----BEGIN PRIVATE KEY-----\n${bodyLine}\n-----END PRIVATE KEY-----`, // pragma: allowlist secret gitleaks:allow
+        leaked: 'COOKIE_SECRET_42',
+        expectedLine0: 'Cookie: [REDACTED]',
       },
     ];
     for (const c of singleLinePrefixCases) {
-      expect(redactSecrets(c.input).text).not.toContain(c.leaked);
+      const res = redactSecrets(c.input);
+      expect(res.text).not.toContain(c.leaked);
+      expect(res.text).not.toContain(bodyLine);
+      expect(res.text).not.toContain('END PRIVATE KEY');
+      expect(res.text.split('\n')[0]).toBe(c.expectedLine0);
+      expect(res.summary.by_type.ssh_private_key).toBe(1);
     }
+
+    // Truncated PEM body (no END line) after a single-line secret must also redact.
+    const truncatedSingleLine = redactSecrets(
+      `Cookie: session=abc -----BEGIN OPENSSH PRIVATE KEY-----\n${bodyLine}\n${nextBodyLine}\nkeep trailing line`, // pragma: allowlist secret gitleaks:allow
+    );
+    expect(truncatedSingleLine.text).not.toContain(bodyLine);
+    expect(truncatedSingleLine.text).not.toContain(nextBodyLine);
+    expect(truncatedSingleLine.text).toContain('keep trailing line');
+
+    // A single-line rule consuming a PEM header with no body following must not
+    // inject a bogus [REDACTED] line or increment ssh_private_key.
+    const headerOnlySingleLine = redactSecrets(
+      '{"api_key": "REAL_KEY_999 -----BEGIN PRIVATE KEY-----"}\nordinary prose line', // pragma: allowlist secret gitleaks:allow
+    );
+    expect(headerOnlySingleLine.text).toBe(
+      '{"api_key": "[REDACTED]"}\nordinary prose line',
+    );
+    expect(headerOnlySingleLine.summary.by_type.ssh_private_key).toBeUndefined();
+
+    // `END` followed by an unclosed `BEGIN` on the same line still redacts the
+    // following PEM body.
+    const endBeforeBegin = redactSecrets(
+      `password: "-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----"\n${bodyLine}\n-----END PRIVATE KEY-----`, // pragma: allowlist secret gitleaks:allow
+    );
+    expect(endBeforeBegin.text).not.toContain(bodyLine);
+    expect(endBeforeBegin.summary.by_type.ssh_private_key).toBe(1);
+
+    // If a collected chain value itself equals `-----END PRIVATE KEY-----` inside
+    // a real PEM block, expanding it preserves origin/main's non-greedy first-END
+    // matching semantics while still redacting the quoted chain value itself (#1456).
+    const innerEndInput = [
+      'password: token: "-----END PRIVATE KEY-----"', // pragma: allowlist secret gitleaks:allow
+      '-----BEGIN PRIVATE KEY-----', // pragma: allowlist secret gitleaks:allow
+      bodyLine,
+      '"-----END PRIVATE KEY-----"', // pragma: allowlist secret gitleaks:allow
+      'TRAILING_AFTER_INNER_END_1234567890',
+      '-----END PRIVATE KEY-----',
+    ].join('\n');
+    const innerEndRes = redactSecrets(innerEndInput);
+    const innerEndMain = redactSecretsMain(innerEndInput);
+    expect(innerEndRes.text).not.toContain(bodyLine);
+    expect(innerEndRes.text).not.toContain('"-----END PRIVATE KEY-----"');
+    expect(innerEndRes.text.includes('TRAILING_AFTER_INNER_END_1234567890')).toBe(
+      innerEndMain.text.includes('TRAILING_AFTER_INNER_END_1234567890'),
+    );
   });
 });

@@ -192,16 +192,123 @@ function redactCollectedValues(
   return transformCollectedValues(output, values, () => REDACTION_PLACEHOLDER);
 }
 
+const PEM_BEGIN_SOURCE = '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----';
+const PEM_END_SOURCE = '-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----';
+const PEM_BEGIN_RE = new RegExp(PEM_BEGIN_SOURCE);
+const PEM_TOKEN_RE = new RegExp(`(${PEM_BEGIN_SOURCE})|(${PEM_END_SOURCE})`, 'g');
+const PEM_BLOCK_RE = new RegExp(
+  `${PEM_BEGIN_SOURCE}(?:[\\s\\S]*?${PEM_END_SOURCE}|(?:\\r?\\n[A-Za-z0-9+/=]{16,})+)`,
+  'g',
+);
+
 function chooseCollisionFreeSentinelPrefix(input: string): string {
-  let prefix = '\u0000kb-chain-value-';
-  while (input.includes(prefix)) {
-    prefix += 'x';
+  const base = '\u0000kb-chain-value-';
+  const first = input.indexOf(base);
+  if (first === -1) return base;
+  // Single O(n) pass collecting numeric tags that immediately follow `base` as
+  // `<digits>-`. Capping tag length keeps memory and prefix size bounded even
+  // on adversarial input containing `base` followed by millions of characters.
+  const seenTags = new Set<string>();
+  let pos = first;
+  while (pos !== -1) {
+    let end = pos + base.length;
+    const tagStart = end;
+    while (end < input.length && end - tagStart <= 10) {
+      const code = input.charCodeAt(end);
+      if (code < 48 || code > 57) break;
+      end++;
+    }
+    if (end > tagStart && end - tagStart <= 10 && input.charCodeAt(end) === 45 /* '-' */) {
+      seenTags.add(input.slice(tagStart, end));
+    }
+    pos = input.indexOf(base, pos + base.length);
   }
-  return prefix;
+  let tag = 0;
+  while (seenTags.has(String(tag))) tag++;
+  return `${base}${tag}-`;
 }
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findTrailingUnclosedPemBegin(line: string): string | null {
+  let lastBegin: { header: string; index: number } | null = null;
+  let lastEndIndex = -1;
+  PEM_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PEM_TOKEN_RE.exec(line)) !== null) {
+    if (match[1] !== undefined) {
+      lastBegin = { header: match[1], index: match.index };
+    } else {
+      lastEndIndex = match.index;
+    }
+  }
+  if (lastBegin !== null && lastBegin.index > lastEndIndex) {
+    return lastBegin.header;
+  }
+  return null;
+}
+
+function attachConsumedPemContinuations(
+  originalText: string,
+  currentText: string,
+  chainOriginals: ReadonlyMap<string, string>,
+  chainSentinelPrefix: string,
+): {
+  text: string;
+  continuations: ReadonlyMap<string, string>;
+  continuationPrefix: string;
+} {
+  const emptyContinuations = new Map<string, string>();
+  if (!PEM_BEGIN_RE.test(originalText)) {
+    return { text: currentText, continuations: emptyContinuations, continuationPrefix: '' };
+  }
+  const origLines = originalText.split('\n');
+  const currLines = currentText.split('\n');
+  if (origLines.length !== currLines.length) {
+    return { text: currentText, continuations: emptyContinuations, continuationPrefix: '' };
+  }
+
+  const sentinelPattern =
+    chainOriginals.size > 0
+      ? new RegExp(`${escapeRegExp(chainSentinelPrefix)}\\d+\\u0000`, 'g')
+      : null;
+  const hasPreservedPemSentinel = (line: string): boolean => {
+    if (sentinelPattern === null) return false;
+    sentinelPattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = sentinelPattern.exec(line)) !== null) {
+      const orig = chainOriginals.get(match[0]);
+      if (orig !== undefined && PEM_BEGIN_RE.test(orig)) return true;
+    }
+    return false;
+  };
+
+  const continuations = new Map<string, string>();
+  let continuationPrefix = '';
+  let changed = false;
+  for (let i = 0; i < origLines.length - 1; i++) {
+    const header = findTrailingUnclosedPemBegin(origLines[i]);
+    if (header === null) continue;
+    const currLine = currLines[i];
+    if (findTrailingUnclosedPemBegin(currLine) !== null) continue;
+    if (hasPreservedPemSentinel(currLine)) continue;
+    if (continuationPrefix === '') {
+      continuationPrefix = chooseCollisionFreeSentinelPrefix(`${originalText}\n${currentText}`);
+    }
+    // Distinct suffix (`p<N>`) keeps continuation sentinels disjoint from
+    // chain sentinels (`<N>`). Unconsumed markers are stripped back to `''`.
+    const marker = `${continuationPrefix}p${continuations.size}\u0000`;
+    continuations.set(marker, `${header}\n`);
+    currLines[i + 1] = `${marker}${currLines[i + 1]}`;
+    changed = true;
+  }
+
+  if (!changed) {
+    return { text: currentText, continuations: emptyContinuations, continuationPrefix: '' };
+  }
+  return { text: currLines.join('\n'), continuations, continuationPrefix };
 }
 
 function maskCollectedValues(
@@ -214,10 +321,17 @@ function maskCollectedValues(
   originals: ReadonlyMap<string, string>;
   sentinelPrefix: string;
 } {
-  const sentinelPrefix = chooseCollisionFreeSentinelPrefix(input);
-  const maskByValue = new Map<string, string>();
   const masks = new Map<string, string>();
   const originals = new Map<string, string>();
+  if (
+    values.doubleQuoted.size === 0 &&
+    values.singleQuoted.size === 0 &&
+    values.bare.size === 0
+  ) {
+    return { text: input, count: 0, masks, originals, sentinelPrefix: '' };
+  }
+  const sentinelPrefix = chooseCollisionFreeSentinelPrefix(input);
+  const maskByValue = new Map<string, string>();
   const replacementFor = (value: string): string => {
     let mask = maskByValue.get(value);
     if (mask === undefined) {
@@ -241,9 +355,9 @@ function redactSpanRuleWithOriginals(
   input: string,
   pattern: RegExp,
   originals: ReadonlyMap<string, string>,
-  sentinelPrefix: string,
+  sentinelPattern: RegExp | null,
 ): { text: string; count: number } {
-  if (originals.size === 0) {
+  if (originals.size === 0 || sentinelPattern === null) {
     let count = 0;
     const text = input.replace(pattern, () => {
       count++;
@@ -252,8 +366,14 @@ function redactSpanRuleWithOriginals(
     return { text, count };
   }
 
-  // Expand only this call's collision-free chain sentinels back to their
-  // original text for matching, tracking how each expanded offset maps back.
+  // Expand only this call's collision-free sentinels back to their original
+  // text for matching, tracking how each expanded offset maps back.
+  // Note (#1456): if a collected chain value itself equals
+  // `-----END PRIVATE KEY-----` inside a real PEM block, expanding it back
+  // lets the non-greedy `[\s\S]*?` match stop at that inner marker. That is
+  // intentional parity with `origin/main` (which sees the unmasked text and
+  // stops at the same position); chain masking must not widen or narrow
+  // `ssh_private_key` relative to `origin/main`.
   interface SpanMap {
     expStart: number;
     expEnd: number;
@@ -261,7 +381,7 @@ function redactSpanRuleWithOriginals(
     origEnd: number;
     isSentinel: boolean;
   }
-  const sentinelPattern = new RegExp(`${escapeRegExp(sentinelPrefix)}\\d+\\u0000`, 'g');
+  sentinelPattern.lastIndex = 0;
   const spans: SpanMap[] = [];
   let expanded = '';
   let inputPos = 0;
@@ -488,15 +608,39 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   // Multi-line private-key blocks (PEM / OpenSSH / PKCS#8). Redact the whole
   // block in its original position (after single-line rules have kept closing
-  // quotes intact) while temporarily expanding preserved chain sentinels.
-  const pem = redactSpanRuleWithOriginals(
+  // quotes intact) while temporarily expanding preserved chain sentinels and
+  // any PEM headers consumed by single-line rules on earlier lines (#1456).
+  const pemCont = attachConsumedPemContinuations(
+    masked.text,
     text,
-    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{16,})+)/g,
     masked.originals,
     masked.sentinelPrefix,
   );
+  text = pemCont.text;
+  const pemSentinelParts: string[] = [];
+  if (masked.originals.size > 0) {
+    pemSentinelParts.push(`${escapeRegExp(masked.sentinelPrefix)}\\d+\\u0000`);
+  }
+  if (pemCont.continuations.size > 0) {
+    pemSentinelParts.push(`${escapeRegExp(pemCont.continuationPrefix)}p\\d+\\u0000`);
+  }
+  const pemOriginals =
+    pemCont.continuations.size > 0
+      ? new Map<string, string>([...masked.originals, ...pemCont.continuations])
+      : masked.originals;
+  const pemSentinelPattern =
+    pemSentinelParts.length > 0 ? new RegExp(pemSentinelParts.join('|'), 'g') : null;
+  const pem = redactSpanRuleWithOriginals(
+    text,
+    PEM_BLOCK_RE,
+    pemOriginals,
+    pemSentinelPattern,
+  );
   text = pem.text;
   if (pem.count > 0) byType.ssh_private_key = (byType.ssh_private_key ?? 0) + pem.count;
+  for (const marker of pemCont.continuations.keys()) {
+    text = text.split(marker).join('');
+  }
 
   // JSON Web Tokens: match the full three-segment header.payload.signature shape
   // (not just the `eyJ` header) to avoid over-redacting arbitrary base64 text.
