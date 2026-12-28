@@ -62,8 +62,8 @@ const extraExtensionArb = fc
   .map((s) => `.${s.toLowerCase()}`);
 
 describe('filterIngestablePaths — property tests (issue #219)', () => {
-  it('extra-extensions monotonicity: adding an allowlist entry never excludes prior matches', () => {
-    fc.assert(
+  it('extra-extensions monotonicity: adding an allowlist entry never excludes prior matches', async () => {
+    await fc.assert(
       fc.property(
         fc.array(relPathArb, { minLength: 0, maxLength: 20 }),
         fc.array(extraExtensionArb, { minLength: 0, maxLength: 3 }),
@@ -86,11 +86,11 @@ describe('filterIngestablePaths — property tests (issue #219)', () => {
     );
   });
 
-  it('operator cannot override base exclusions (sidecar segments, OS turds, log subtree)', () => {
+  it('operator cannot override base exclusions (sidecar segments, OS turds, log subtree)', async () => {
     const sidecarBasenames = ['_seen.jsonl', '_seen.json', '_index.jsonl'];
     const turds = ['.DS_Store', 'Thumbs.db', 'desktop.ini'];
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(extraExtensionArb, { minLength: 0, maxLength: 3 }),
         fc.array(fc.string({ minLength: 1, maxLength: 20 }), { minLength: 0, maxLength: 3 }),
@@ -118,8 +118,8 @@ describe('filterIngestablePaths — property tests (issue #219)', () => {
     );
   });
 
-  it('idempotency: filter(filter(x)) === filter(x) for already-filtered inputs', () => {
-    fc.assert(
+  it('idempotency: filter(filter(x)) === filter(x) for already-filtered inputs', async () => {
+    await fc.assert(
       fc.property(
         fc.array(relPathArb, { minLength: 0, maxLength: 20 }),
         fc.array(extraExtensionArb, { minLength: 0, maxLength: 3 }),
@@ -135,8 +135,8 @@ describe('filterIngestablePaths — property tests (issue #219)', () => {
     );
   });
 
-  it('determinism: same inputs → same output across repeated calls', () => {
-    fc.assert(
+  it('determinism: same inputs → same output across repeated calls', async () => {
+    await fc.assert(
       fc.property(
         fc.array(relPathArb, { minLength: 0, maxLength: 20 }),
         fc.array(extraExtensionArb, { minLength: 0, maxLength: 3 }),

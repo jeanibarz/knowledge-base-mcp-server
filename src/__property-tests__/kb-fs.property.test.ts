@@ -24,8 +24,8 @@ const NUM_RUNS = process.env.KB_PROPERTY_DEEP === '1' ? 1000 : 50;
 const safeNameArb = fc.stringMatching(/^[A-Za-z0-9_-]{1,12}$/);
 
 describe('assertNoTraversal — property tests (issue #219)', () => {
-  it('rejects any path containing a `..` segment', () => {
-    fc.assert(
+  it('rejects any path containing a `..` segment', async () => {
+    await fc.assert(
       fc.property(
         fc.array(safeNameArb, { minLength: 0, maxLength: 3 }),
         fc.array(safeNameArb, { minLength: 0, maxLength: 3 }),
@@ -38,8 +38,8 @@ describe('assertNoTraversal — property tests (issue #219)', () => {
     );
   });
 
-  it('rejects POSIX-absolute paths', () => {
-    fc.assert(
+  it('rejects POSIX-absolute paths', async () => {
+    await fc.assert(
       fc.property(safeNameArb, fc.array(safeNameArb, { maxLength: 3 }), (head, tail) => {
         const rel = ['', head, ...tail].join('/');
         expect(() => assertNoTraversal(rel)).toThrow(/escapes KB root/);
@@ -48,8 +48,8 @@ describe('assertNoTraversal — property tests (issue #219)', () => {
     );
   });
 
-  it('rejects Win32-absolute drive-letter paths', () => {
-    fc.assert(
+  it('rejects Win32-absolute drive-letter paths', async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[A-Za-z]$/),
         fc.array(safeNameArb, { maxLength: 3 }),
@@ -62,8 +62,8 @@ describe('assertNoTraversal — property tests (issue #219)', () => {
     );
   });
 
-  it('accepts pure-segment relative paths', () => {
-    fc.assert(
+  it('accepts pure-segment relative paths', async () => {
+    await fc.assert(
       fc.property(
         fc.array(safeNameArb, { minLength: 1, maxLength: 4 }),
         (segments) => {

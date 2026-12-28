@@ -136,8 +136,8 @@ const wrappingArb = fc.constantFrom(
 );
 
 describe('normalizeJudgeResponse — no candidate is ever lost (issue #911)', () => {
-  it('returns exactly one verdict per input candidate for any parseable payload', () => {
-    fc.assert(
+  it('returns exactly one verdict per input candidate for any parseable payload', async () => {
+    await fc.assert(
       fc.property(
         candidatesArb.chain((candidates) =>
           fc.tuple(
@@ -181,8 +181,8 @@ describe('normalizeJudgeResponse — no candidate is ever lost (issue #911)', ()
     );
   });
 
-  it('fills keep verdicts when the model omits the verdicts key entirely', () => {
-    fc.assert(
+  it('fills keep verdicts when the model omits the verdicts key entirely', async () => {
+    await fc.assert(
       fc.property(candidatesArb, fc.constantFrom(...OVERALLS), wrappingArb, (
         candidates,
         overall,
@@ -205,8 +205,8 @@ describe('normalizeJudgeResponse — no candidate is ever lost (issue #911)', ()
 });
 
 describe('normalizeJudgeResponse — hallucinated drop downgrade (issue #911)', () => {
-  it('downgrades drop when reason shares no content terms with the candidate', () => {
-    fc.assert(
+  it('downgrades drop when reason shares no content terms with the candidate', async () => {
+    await fc.assert(
       fc.property(
         candidatesArb,
         fc.array(fc.constantFrom(...NON_OVERLAP_WORDS), {
@@ -244,8 +244,8 @@ describe('normalizeJudgeResponse — hallucinated drop downgrade (issue #911)', 
     );
   });
 
-  it('preserves drop when at least one reason term appears in the candidate', () => {
-    fc.assert(
+  it('preserves drop when at least one reason term appears in the candidate', async () => {
+    await fc.assert(
       fc.property(candidatesArb, (candidates) => {
         // Build a reason that reuses the first content token of each candidate
         // so the overlap check succeeds and the drop is legitimate.

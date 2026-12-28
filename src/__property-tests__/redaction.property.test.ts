@@ -52,8 +52,8 @@ function typeTotal(byType: Record<string, number>): number {
 }
 
 describe('redaction — positive corpus (issue #896)', () => {
-  it('replaces every shaped secret and drops the secret needle', () => {
-    fc.assert(
+  it('replaces every shaped secret and drops the secret needle', async () => {
+    await fc.assert(
       fc.property(positiveArb, (entry) => {
         const result = redactSecrets(entry.payload);
         expect(result.text).toContain(REDACTION_PLACEHOLDER);
@@ -67,8 +67,8 @@ describe('redaction — positive corpus (issue #896)', () => {
 });
 
 describe('redaction — negative corpus (issue #896)', () => {
-  it('leaves git SHAs, URLs, short tokens, and prose unchanged', () => {
-    fc.assert(
+  it('leaves git SHAs, URLs, short tokens, and prose unchanged', async () => {
+    await fc.assert(
       fc.property(negativeArb, (entry) => {
         const result = redactSecrets(entry.payload);
         expect(result.text).toBe(entry.payload);
@@ -80,8 +80,8 @@ describe('redaction — negative corpus (issue #896)', () => {
 });
 
 describe('redaction — benign purity (issue #896)', () => {
-  it('never redacts text built from an innocuous vocabulary', () => {
-    fc.assert(
+  it('never redacts text built from an innocuous vocabulary', async () => {
+    await fc.assert(
       fc.property(benignTextArb, (text) => {
         const result = redactSecrets(text);
         expect(result.text).toBe(text);
@@ -94,8 +94,8 @@ describe('redaction — benign purity (issue #896)', () => {
 });
 
 describe('redaction — wrapping monotonicity (issue #896)', () => {
-  it('still redacts a payload padded with benign text', () => {
-    fc.assert(
+  it('still redacts a payload padded with benign text', async () => {
+    await fc.assert(
       fc.property(positiveArb, benignTextArb, benignTextArb, (entry, pre, post) => {
         // Newline padding preserves `^`/`m` header and dotenv anchors; a same-line
         // prefix would legitimately hide `Cookie:` / `OPENAI_API_KEY=` line matches.
@@ -111,8 +111,8 @@ describe('redaction — wrapping monotonicity (issue #896)', () => {
 });
 
 describe('redaction — determinism, idempotence, identity (issue #896)', () => {
-  it('is a pure function of its input', () => {
-    fc.assert(
+  it('is a pure function of its input', async () => {
+    await fc.assert(
       fc.property(positiveArb, negativeArb, benignTextArb, (pos, neg, benign) => {
         const input = `${benign}\n${pos.payload}\n${neg.payload}`;
         expect(redactSecrets(input)).toEqual(redactSecrets(input));
@@ -121,8 +121,8 @@ describe('redaction — determinism, idempotence, identity (issue #896)', () => 
     );
   });
 
-  it('is text-idempotent', () => {
-    fc.assert(
+  it('is text-idempotent', async () => {
+    await fc.assert(
       fc.property(positiveArb, negativeArb, (pos, neg) => {
         const once = redactSecrets(`${pos.payload}\n${neg.payload}`);
         const twice = redactSecrets(once.text);
@@ -132,8 +132,8 @@ describe('redaction — determinism, idempotence, identity (issue #896)', () => 
     );
   });
 
-  it('maybeRedact(text, false) is identity', () => {
-    fc.assert(
+  it('maybeRedact(text, false) is identity', async () => {
+    await fc.assert(
       fc.property(positiveArb, (entry) => {
         const result = maybeRedact(entry.payload, false);
         expect(result.text).toBe(entry.payload);
@@ -144,8 +144,8 @@ describe('redaction — determinism, idempotence, identity (issue #896)', () => 
     );
   });
 
-  it('summary.total equals the sum of by_type counts', () => {
-    fc.assert(
+  it('summary.total equals the sum of by_type counts', async () => {
+    await fc.assert(
       fc.property(positiveArb, negativeArb, benignTextArb, (pos, neg, benign) => {
         const result = redactSecrets(`${benign}\n${pos.payload}\n${neg.payload}`);
         expect(result.summary.total).toBe(typeTotal(result.summary.by_type));

@@ -28,8 +28,8 @@ const headingTextArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,28}[A-Za-z0
 const headingLevelArb = fc.integer({ min: 1, max: 6 });
 
 describe('markdown-section — property tests (issue #219)', () => {
-  it('parseHeadingSpec round-trips `"#{n} <text>"` for n in 1..6', () => {
-    fc.assert(
+  it('parseHeadingSpec round-trips `"#{n} <text>"` for n in 1..6', async () => {
+    await fc.assert(
       fc.property(headingLevelArb, headingTextArb, (level, text) => {
         const spec = `${'#'.repeat(level)} ${text}`;
         const parsed = parseHeadingSpec(spec);
@@ -40,8 +40,8 @@ describe('markdown-section — property tests (issue #219)', () => {
     );
   });
 
-  it('listHeadings ignores headings inside fenced code blocks', () => {
-    fc.assert(
+  it('listHeadings ignores headings inside fenced code blocks', async () => {
+    await fc.assert(
       fc.property(headingLevelArb, headingTextArb, (level, text) => {
         const codeFenced = '```\n' + `${'#'.repeat(level)} ${text}\n` + '```\n';
         expect(listHeadings(codeFenced)).toEqual([]);
@@ -50,7 +50,7 @@ describe('markdown-section — property tests (issue #219)', () => {
     );
   });
 
-  it('appendSectionInDocument preserves the frontmatter prefix byte-identical', () => {
+  it('appendSectionInDocument preserves the frontmatter prefix byte-identical', async () => {
     const fmKeyArb = fc.stringMatching(/^[A-Za-z][A-Za-z0-9_]{0,8}$/);
     const fmValArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,18}[A-Za-z0-9]$/);
     const fmPairArb = fc.uniqueArray(fc.tuple(fmKeyArb, fmValArb), {
@@ -58,7 +58,7 @@ describe('markdown-section — property tests (issue #219)', () => {
       maxLength: 4,
       selector: ([k]) => k,
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fmPairArb,
         headingLevelArb,
@@ -78,8 +78,8 @@ describe('markdown-section — property tests (issue #219)', () => {
     );
   });
 
-  it('locateSection + spliceAppend keep heading and append new content', () => {
-    fc.assert(
+  it('locateSection + spliceAppend keep heading and append new content', async () => {
+    await fc.assert(
       fc.property(
         headingLevelArb,
         headingTextArb,

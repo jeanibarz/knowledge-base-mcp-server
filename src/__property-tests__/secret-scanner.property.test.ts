@@ -54,8 +54,8 @@ function categories(text: string): SecretFindingCategory[] {
 }
 
 describe('secret-scanner — positive corpus (issue #896)', () => {
-  it('raises the expected category for every true secret', () => {
-    fc.assert(
+  it('raises the expected category for every true secret', async () => {
+    await fc.assert(
       fc.property(positiveArb, (entry) => {
         expect(categories(entry.payload)).toContain(entry.expectedCategory);
       }),
@@ -65,8 +65,8 @@ describe('secret-scanner — positive corpus (issue #896)', () => {
 });
 
 describe('secret-scanner — negative corpus (issue #896)', () => {
-  it('does not flag git SHAs, URLs, low-entropy blobs, or prose', () => {
-    fc.assert(
+  it('does not flag git SHAs, URLs, low-entropy blobs, or prose', async () => {
+    await fc.assert(
       fc.property(negativeArb, (entry) => {
         expect(detectSecretsInText(entry.payload)).toEqual([]);
       }),
@@ -76,8 +76,8 @@ describe('secret-scanner — negative corpus (issue #896)', () => {
 });
 
 describe('secret-scanner — benign purity (issue #896)', () => {
-  it('never flags text built from an innocuous vocabulary', () => {
-    fc.assert(
+  it('never flags text built from an innocuous vocabulary', async () => {
+    await fc.assert(
       fc.property(benignTextArb, (text) => {
         expect(detectSecretsInText(text)).toEqual([]);
       }),
@@ -87,8 +87,8 @@ describe('secret-scanner — benign purity (issue #896)', () => {
 });
 
 describe('secret-scanner — wrapping monotonicity (issue #896)', () => {
-  it('keeps the expected category when a payload is padded with benign text', () => {
-    fc.assert(
+  it('keeps the expected category when a payload is padded with benign text', async () => {
+    await fc.assert(
       fc.property(positiveArb, benignTextArb, benignTextArb, (entry, pre, post) => {
         const padded = `${pre} ${entry.payload} ${post}`;
         expect(new Set(categories(padded)).has(entry.expectedCategory)).toBe(true);
@@ -99,8 +99,8 @@ describe('secret-scanner — wrapping monotonicity (issue #896)', () => {
 });
 
 describe('secret-scanner — determinism, dedup, payload hygiene (issue #896)', () => {
-  it('is a pure function of its input', () => {
-    fc.assert(
+  it('is a pure function of its input', async () => {
+    await fc.assert(
       fc.property(positiveArb, negativeArb, (pos, neg) => {
         const input = `${pos.payload}\n${neg.payload}`;
         expect(detectSecretsInText(input)).toEqual(detectSecretsInText(input));
@@ -109,8 +109,8 @@ describe('secret-scanner — determinism, dedup, payload hygiene (issue #896)', 
     );
   });
 
-  it('emits each (category, location, chunkIndex) at most once', () => {
-    fc.assert(
+  it('emits each (category, location, chunkIndex) at most once', async () => {
+    await fc.assert(
       fc.property(positiveArb, fc.integer({ min: 1, max: 4 }), (entry, times) => {
         const findings = detectSecretsInText(entry.payload.repeat(times));
         const keys = findings.map(
@@ -122,8 +122,8 @@ describe('secret-scanner — determinism, dedup, payload hygiene (issue #896)', 
     );
   });
 
-  it('never echoes the matched payload on the finding or the thrown error', () => {
-    fc.assert(
+  it('never echoes the matched payload on the finding or the thrown error', async () => {
+    await fc.assert(
       fc.property(positiveArb, (entry) => {
         for (const finding of detectSecretsInText(entry.payload)) {
           expect(JSON.stringify(finding)).not.toContain(entry.payload);
@@ -144,8 +144,8 @@ describe('secret-scanner — determinism, dedup, payload hygiene (issue #896)', 
     );
   });
 
-  it('does not throw when the scan is disabled', () => {
-    fc.assert(
+  it('does not throw when the scan is disabled', async () => {
+    await fc.assert(
       fc.property(positiveArb, (entry) => {
         expect(() => assertNoIngestSecrets([entry.payload], {
           relativePath: 'alpha/secret.md',
