@@ -1093,5 +1093,91 @@ describe('mcp-document-mutations', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    it('rejects concurrent add_document creates on an append-only shelf under model-lock contention (#1499)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-append-only-race-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      await fsp.writeFile(
+        path.join(tempDir, 'alpha', KB_WRITE_POLICY_FILENAME),
+        '{"mutations":"append-only"}\n',
+        'utf-8',
+      );
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const release = await holdLock(manager.modelDir);
+      try {
+        const [first, second] = await Promise.all([
+          handleAddDocument({ knowledge_base_name: 'alpha', path: 'note.md', content: 'FIRST' }, context),
+          handleAddDocument({ knowledge_base_name: 'alpha', path: 'note.md', content: 'SECOND' }, context),
+        ]);
+        const successes = [first, second].filter((r) => r.isError === undefined);
+        const failures = [first, second].filter((r) => r.isError === true);
+        expect(successes).toHaveLength(1);
+        expect(failures).toHaveLength(1);
+        expect(parseTextPayload(failures[0])).toMatchObject({
+          error: {
+            code: 'PERMISSION_DENIED',
+            message: expect.stringContaining('append-only'),
+          },
+        });
+        const winnerContent = successes[0] === first ? 'FIRST' : 'SECOND';
+        await expect(fsp.readFile(path.join(tempDir, 'alpha', 'note.md'), 'utf-8')).resolves.toBe(winnerContent);
+      } finally {
+        await release();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    }, 15000);
+
+    it('rejects handleAddDocument when policy flips to deny while waiting on the document write lock (#1499)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-flip-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      const target = path.join(tempDir, 'alpha', 'denied.md');
+      const policyPath = path.join(tempDir, 'alpha', KB_WRITE_POLICY_FILENAME);
+      const first = createManager(tempDir, 'fake__first');
+      const second = createManager(tempDir, 'fake__second');
+      const firstContext = createContext(tempDir, first.manager).context;
+      const secondContext = createContext(tempDir, second.manager).context;
+
+      let releaseSnapshot!: () => void;
+      const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+      let snapshotReadStarted!: () => void;
+      const snapshotRead = new Promise<void>((resolve) => { snapshotReadStarted = resolve; });
+      const restoreHooks = __setDocumentMutationTestHooksForTests({
+        afterAddDocumentSnapshot: async () => {
+          snapshotReadStarted();
+          await snapshotGate;
+        },
+      });
+
+      const releaseSecondModelLock = await holdLock(second.manager.modelDir);
+      try {
+        const firstPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'denied.md', content: 'first' },
+          firstContext,
+        );
+        await snapshotRead;
+        // Start the second call while policy is still allow; it passes preflight
+        // and blocks waiting on the document write lock.
+        const secondPromise = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'denied.md', content: 'second' },
+          secondContext,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await fsp.writeFile(policyPath, '{"mutations":"deny"}\n', 'utf-8');
+        releaseSnapshot();
+
+        const [firstResult, secondResult] = await Promise.all([firstPromise, secondPromise]);
+        expect(firstResult.isError).toBe(true);
+        expect(secondResult.isError).toBe(true);
+        expect(parseTextPayload(firstResult).error.code).toBe('PERMISSION_DENIED');
+        expect(parseTextPayload(secondResult).error.code).toBe('PERMISSION_DENIED');
+        await expect(exists(target)).resolves.toBe(false);
+      } finally {
+        releaseSnapshot();
+        restoreHooks();
+        await releaseSecondModelLock();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    }, 15000);
   });
 });
