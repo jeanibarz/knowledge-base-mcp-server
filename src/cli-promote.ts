@@ -192,7 +192,7 @@ export function parsePromoteArgs(rest: string[]): PromoteArgs {
       if (value.length === 0) {
         throw new Error('--last-verified-at requires a value (ISO date or "now")');
       }
-      if (value !== 'now' && !DATE_RE.test(value)) {
+      if (value !== 'now' && !isValidIsoCalendarDate(value)) {
         throw new Error(
           `invalid --last-verified-at: ${JSON.stringify(value)} (expected YYYY-MM-DD or "now")`,
         );
@@ -248,6 +248,17 @@ function isPromoteTier(value: string): value is PromoteTier {
 
 function isReviewStatus(value: string): value is PromoteReviewStatus {
   return (PROMOTE_REVIEW_STATUSES as readonly string[]).includes(value);
+}
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split('-').map((part) => Number.parseInt(part, 10));
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -56,6 +56,12 @@ export async function readBackendHealth(
   return { provider, ...result };
 }
 
+export function joinOllamaUrl(baseUrl: string, suffix: string): string {
+  const url = new URL(baseUrl);
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/${suffix.replace(/^\/+/, '')}`;
+  return url.href;
+}
+
 export async function defaultBackendHealthCheck(
   provider: string,
   modelName: string,
@@ -74,7 +80,7 @@ export async function defaultBackendHealthCheck(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2000);
     try {
-      const res = await fetch(new URL('/api/embed', OLLAMA_BASE_URL), {
+      const res = await fetch(joinOllamaUrl(OLLAMA_BASE_URL, '/api/embed'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

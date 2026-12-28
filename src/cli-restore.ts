@@ -1,12 +1,17 @@
 // `kb restore` — validate a backup, stage it, then atomically swap the index symlink.
 
 import * as crypto from 'crypto';
+import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import {
+  assertNoSymlinkComponents,
+  assertSafeBackupRoot,
+  copyFileHandle,
   manifestFileRel,
   manifestVersionRel,
   modelRootArtifacts,
+  openRegularFileNoFollow,
   readActiveIndexTarget,
   validateBackupDirectory,
   type BackupManifest,
@@ -103,6 +108,7 @@ export async function restoreBackup(args: RestoreArgs): Promise<RestoreResult> {
   const { withWriteLock } = await import('./write-lock.js');
   const fromDir = path.resolve(args.fromDir);
   assertSafeRestoreSource(fromDir, FAISS_INDEX_PATH);
+  await assertSafeRestoreSourceRealpath(fromDir, FAISS_INDEX_PATH);
 
   // Validation before touching live state catches checksum mismatch and
   // partial backups without creating lock directories or staging files.
@@ -171,6 +177,24 @@ function assertSafeRestoreSource(fromDir: string, faissIndexPath: string): void 
   }
 }
 
+async function assertSafeRestoreSourceRealpath(fromDir: string, faissIndexPath: string): Promise<void> {
+  let fromReal: string;
+  try {
+    fromReal = await fsp.realpath(fromDir);
+  } catch {
+    return;
+  }
+  let faissReal: string;
+  try {
+    faissReal = await fsp.realpath(faissIndexPath);
+  } catch {
+    faissReal = path.resolve(faissIndexPath);
+  }
+  if (fromReal === faissReal || fromReal.startsWith(`${faissReal}${path.sep}`)) {
+    throw new Error(`unsafe restore source: --from must be outside $FAISS_INDEX_PATH (${faissReal})`);
+  }
+}
+
 async function assertSafeLiveDestination(modelId: string): Promise<void> {
   const { addingSentinelPath, modelDir } = await import('./model-storage-layout.js');
   if (await pathExists(addingSentinelPath(modelId))) {
@@ -190,13 +214,29 @@ async function copyManifestFilesToStaging(
   tempRoot: string,
   manifest: BackupManifest,
 ): Promise<void> {
+  const fromRootReal = await assertSafeBackupRoot(fromDir);
   await fsp.rm(tempRoot, { recursive: true, force: true });
   await fsp.mkdir(tempRoot, { recursive: true });
   for (const file of manifest.files) {
-    const source = path.join(fromDir, ...file.path.split('/'));
+    const source = await assertNoSymlinkComponents(fromDir, fromRootReal, file.path);
     const destination = path.join(tempRoot, ...file.path.split('/'));
     await fsp.mkdir(path.dirname(destination), { recursive: true });
-    await fsp.copyFile(source, destination);
+    const srcHandle = await openRegularFileNoFollow(source, file.path);
+    try {
+      const srcStat = await srcHandle.stat();
+      const dstHandle = await fsp.open(
+        destination,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        srcStat.mode & 0o777,
+      );
+      try {
+        await copyFileHandle(srcHandle, dstHandle);
+      } finally {
+        await dstHandle.close().catch(() => undefined);
+      }
+    } finally {
+      await srcHandle.close().catch(() => undefined);
+    }
   }
 }
 

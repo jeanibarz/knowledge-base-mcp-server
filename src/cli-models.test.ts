@@ -28,6 +28,8 @@ describe('classifyOpenAiEndpoint', () => {
     'http://169.254.1.1/v1',
     'http://[fd12:3456::1]/v1',
     'http://[fe80::1]/v1',
+    'http://[::ffff:127.0.0.1]:8080/v1',
+    'http://[::ffff:192.168.1.5]:8080/v1',
     'http://gpu-box.local:8080/v1',
     'http://host.docker.internal:8080/v1',
   ])('treats %s as a local/self-hosted endpoint', (url) => {
@@ -41,6 +43,7 @@ describe('classifyOpenAiEndpoint', () => {
     'https://notapi.openai.com/v1',
     'http://172.32.0.1/v1',
     'http://8.8.8.8/v1',
+    'http://[::ffff:8.8.8.8]:8080/v1',
     'not a url',
   ])('treats %s as a custom (non-OpenAI, non-local) endpoint', (url) => {
     expect(classifyOpenAiEndpoint(url)).toBe('custom');

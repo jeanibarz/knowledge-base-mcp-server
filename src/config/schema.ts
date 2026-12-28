@@ -416,6 +416,23 @@ function validateSpec(
   if (spec.name === 'KB_SEARCH_SNIPPET') {
     return validateSearchSnippetSpec(spec, value, displayValue, source);
   }
+  if (spec.name === 'REINDEX_TRIGGER_POLL_MS') {
+    const result = validateNumberLike(spec, value, displayValue, source, true);
+    if (result.status === 'ok') {
+      const parsed = Number(value);
+      if (parsed >= 1 && parsed < 1000) {
+        return finding(
+          spec.name,
+          'warn',
+          spec.kind,
+          source,
+          displayValue,
+          `value ${parsed}ms is below the minimum active poll interval and will be clamped to 1000ms at runtime`,
+        );
+      }
+    }
+    return result;
+  }
 
   switch (spec.kind) {
     case 'boolean':

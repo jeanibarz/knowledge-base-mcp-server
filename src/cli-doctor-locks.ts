@@ -59,17 +59,38 @@ export interface DoctorLocksReport {
 
 export async function buildDoctorLocksReport(): Promise<DoctorLocksReport> {
   const generatedAt = new Date();
-  const modelRows = await listDoctorLockModelRows();
+  const { rows: modelRows, rootError } = await listDoctorLockModelRows();
   const locks = await Promise.all(modelRows.map((row) => readDoctorModelWriteLock(row, generatedAt)));
+  if (rootError !== null) {
+    locks.push({
+      kind: 'model_write',
+      model_id: '(models_root)',
+      model_name: null,
+      resource_path: modelsRoot(),
+      lock_path: modelsRoot(),
+      owner_path: modelsRoot(),
+      present: false,
+      lock_kind: 'unknown',
+      mtime: null,
+      age_ms: null,
+      stale_threshold_ms: WRITE_LOCK_STALE_MS,
+      stale_suspected: false,
+      owner: emptyDoctorLockOwner(),
+      status: 'unknown',
+      next_action: 'Verify $FAISS_INDEX_PATH/models is a readable directory before retrying.',
+      warnings: [rootError],
+    });
+  }
   const summary = {
     total: locks.length,
     held: locks.filter((entry) => entry.status === 'held').length,
     stale_suspected: locks.filter((entry) => entry.stale_suspected).length,
     unknown: locks.filter((entry) => entry.status === 'unknown').length,
   };
+  const hasInvalidOwner = locks.some((entry) => entry.present && entry.owner.source === 'invalid');
   const status: HealthStatus = summary.unknown > 0
     ? 'error'
-    : summary.stale_suspected > 0
+    : (summary.stale_suspected > 0 || hasInvalidOwner)
       ? 'warn'
       : 'ok';
   return {
@@ -84,11 +105,14 @@ export async function buildDoctorLocksReport(): Promise<DoctorLocksReport> {
   };
 }
 
-async function listDoctorLockModelRows(): Promise<Array<{
-  model_id: string;
-  model_name: string | null;
-  resource_path: string;
-}>> {
+async function listDoctorLockModelRows(): Promise<{
+  rows: Array<{
+    model_id: string;
+    model_name: string | null;
+    resource_path: string;
+  }>;
+  rootError: string | null;
+}> {
   const byId = new Map<string, { model_id: string; model_name: string | null; resource_path: string }>();
   try {
     for (const model of await listRegisteredModels()) {
@@ -102,10 +126,19 @@ async function listDoctorLockModelRows(): Promise<Array<{
     // Fall back to the filesystem walk below.
   }
 
+  let rootError: string | null = null;
   try {
     const entries = await fsp.readdir(modelsRoot(), { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = (await fsp.stat(path.join(modelsRoot(), entry.name))).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
       if (byId.has(entry.name)) continue;
       byId.set(entry.name, {
         model_id: entry.name,
@@ -114,10 +147,16 @@ async function listDoctorLockModelRows(): Promise<Array<{
       });
     }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      rootError = `models_root_unreadable: ${code ?? 'error'}: ${(err as Error).message}`;
+    }
   }
 
-  return [...byId.values()].sort((a, b) => a.model_id.localeCompare(b.model_id));
+  return {
+    rows: [...byId.values()].sort((a, b) => a.model_id.localeCompare(b.model_id)),
+    rootError,
+  };
 }
 
 async function readDoctorModelWriteLock(

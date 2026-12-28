@@ -117,7 +117,7 @@ export class TtyProgress {
   }
 
   private render(): void {
-    const elapsedS = Math.floor((this.now() - this.startedAtMs) / 1000);
+    const elapsedS = Math.max(0, Math.floor((this.now() - this.startedAtMs) / 1000));
     const glyph = SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length];
     this.frame += 1;
     this.write(`${CLEAR_LINE}${glyph} ${this.label} (${elapsedS}s)`);

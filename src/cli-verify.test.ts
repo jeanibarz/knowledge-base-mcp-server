@@ -360,4 +360,58 @@ describe('kb verify --integrity', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  // Issue #1519 — HNSW integrity verification and no double-reporting of malformed manifests.
+  it('verifies a clean HNSW version dir without reporting missing faiss.index', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-verify-hnsw-'));
+    try {
+      const fixture = await seedCleanFixture(tempDir);
+      const modelDir = path.dirname(fixture.versionDir);
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      await fsp.rename(
+        path.join(fixture.versionDir, 'faiss.index'),
+        path.join(fixture.versionDir, 'hnsw.index'),
+      );
+      const { verify, layout } = await freshModules({
+        KNOWLEDGE_BASES_ROOT_DIR: fixture.rootDir,
+        FAISS_INDEX_PATH: fixture.faissDir,
+        EMBEDDING_PROVIDER: 'huggingface',
+        HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        HUGGINGFACE_API_KEY: 'test-key',
+      });
+      await layout.writeIndexIntegrityManifest(fixture.versionDir, MODEL_ID, 'hnsw', { backend: 'hnsw' });
+
+      const report = await verify.verifyIntegrity();
+
+      expect(report.status).toBe('clean');
+      expect(report.findings).toEqual([]);
+      expect(report.checked_versions[0]?.faiss_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(verify.integrityExitCode(report)).toBe(0);
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not emit INTEGRITY_MANIFEST_MISSING alongside INTEGRITY_MANIFEST_MALFORMED', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-verify-malformed-manifest-'));
+    try {
+      const fixture = await seedCleanFixture(tempDir);
+      await fsp.writeFile(path.join(fixture.versionDir, 'integrity.json'), '{not-json', 'utf-8');
+      const { verify } = await freshModules({
+        KNOWLEDGE_BASES_ROOT_DIR: fixture.rootDir,
+        FAISS_INDEX_PATH: fixture.faissDir,
+        EMBEDDING_PROVIDER: 'huggingface',
+        HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        HUGGINGFACE_API_KEY: 'test-key',
+      });
+
+      const report = await verify.verifyIntegrity();
+      const codes = report.findings.map((finding) => finding.code);
+
+      expect(codes).toContain('INTEGRITY_MANIFEST_MALFORMED');
+      expect(codes).not.toContain('INTEGRITY_MANIFEST_MISSING');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

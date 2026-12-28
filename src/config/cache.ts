@@ -8,7 +8,7 @@ initializeProjectConfig();
 
 export function isQueryCacheEnabled(raw: string | undefined = process.env.KB_QUERY_CACHE): boolean {
   const value = (raw ?? '').trim().toLowerCase();
-  return value !== 'off' && value !== 'false' && value !== '0' && value !== 'disabled';
+  return value !== 'off' && value !== 'false' && value !== '0' && value !== 'no' && value !== 'disabled';
 }
 
 export function resolveQueryCacheLruMax(raw: string | undefined = process.env.KB_QUERY_CACHE_LRU_MAX): number {

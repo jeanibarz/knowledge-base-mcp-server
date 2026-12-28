@@ -229,4 +229,100 @@ describe('kb backup', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  // Issue #1505 — symlink isolation in backup and validation.
+  it('rejects symlinked files and symlinked parent directories in validateBackupDirectory', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-backup-symlink-validate-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const secretPath = path.join(tmp, 'secret.txt');
+      await seedModel(faissDir);
+      const backup = await freshBackupModule(faissDir);
+      await backup.createBackup({ outputDir, modelId: MODEL_ID });
+
+      const docstorePath = path.join(outputDir, 'models', MODEL_ID, 'index.v3', 'docstore.json');
+      const original = await fsp.readFile(docstorePath, 'utf-8');
+      await fsp.writeFile(secretPath, original, 'utf-8');
+      await fsp.rm(docstorePath);
+      await fsp.symlink(secretPath, docstorePath);
+      await expect(backup.validateBackupDirectory(outputDir)).rejects.toThrow(/unsafe backup: symlink rejected/);
+
+      // Restore docstore file, then replace the backup root itself with a symlink.
+      await fsp.rm(docstorePath);
+      await fsp.writeFile(docstorePath, original, 'utf-8');
+      const linkRoot = path.join(tmp, 'snapshot-link');
+      await fsp.symlink(outputDir, linkRoot, 'dir');
+      await expect(backup.validateBackupDirectory(linkRoot)).rejects.toThrow(/backup directory is a symlink/);
+
+      // Replace an intermediate directory under backupDir with a symlink.
+      const versionDir = path.join(outputDir, 'models', MODEL_ID, 'index.v3');
+      const movedVersionDir = path.join(tmp, 'moved-index.v3');
+      await fsp.rename(versionDir, movedVersionDir);
+      await fsp.symlink(movedVersionDir, versionDir, 'dir');
+      await expect(backup.validateBackupDirectory(outputDir)).rejects.toThrow(/unsafe backup: symlink rejected/);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to snapshot symlinks inside the live model directory', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-backup-symlink-copy-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const secretPath = path.join(tmp, 'secret.txt');
+      const { versionDir } = await seedModel(faissDir);
+      await fsp.writeFile(secretPath, 'TOP_SECRET', 'utf-8');
+      await fsp.symlink(secretPath, path.join(versionDir, 'leaked.txt'));
+      const backup = await freshBackupModule(faissDir);
+
+      await expect(backup.createBackup({ outputDir, modelId: MODEL_ID }))
+        .rejects.toThrow(/refusing to snapshot symlink/);
+      await expect(fsp.lstat(outputDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Issue #1519 — HNSW indexes use hnsw.index instead of faiss.index.
+  it('creates and validates backups for HNSW index stores', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-backup-hnsw-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const { modelDir, versionDir } = await seedModel(faissDir);
+      const hnswBytes = 'hnsw-index.v3';
+      const docstoreBytes = await fsp.readFile(path.join(versionDir, 'docstore.json'), 'utf-8');
+      await fsp.rm(path.join(versionDir, 'faiss.index'));
+      await fsp.writeFile(path.join(versionDir, 'hnsw.index'), hnswBytes, 'utf-8');
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      await fsp.writeFile(
+        path.join(versionDir, 'integrity.json'),
+        `${JSON.stringify({
+          schema_version: 'kb.index-integrity.v1',
+          written_at: '2026-06-12T00:00:00.000Z',
+          model_id: MODEL_ID,
+          backend: 'hnsw',
+          index_type: 'hnsw',
+          files: {
+            'hnsw.index': { sha256: sha256(hnswBytes) },
+            'docstore.json': { sha256: sha256(docstoreBytes) },
+          },
+        }, null, 2)}\n`,
+        'utf-8',
+      );
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const backup = await freshBackupModule(faissDir);
+
+      const result = await backup.createBackup({ outputDir, modelId: MODEL_ID });
+      expect(result.manifest.files.map((file) => file.path)).toContain(
+        `models/${MODEL_ID}/index.v3/hnsw.index`,
+      );
+      const validated = await backup.validateBackupDirectory(outputDir);
+      expect(validated.model_id).toBe(MODEL_ID);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

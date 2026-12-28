@@ -783,3 +783,70 @@ describe('KB_ASK_REDACT_OUTBOUND displayed default is endpoint-aware (#1384)', (
     expect(spec?.defaultValue?.({})).toBe('off');
   });
 });
+
+describe('issue #1520 config drifts and edge cases', () => {
+  it('warns on REINDEX_TRIGGER_POLL_MS values in 1..999 that runtime clamps to 1000ms', () => {
+    const clamped = validateConfigEnv({ REINDEX_TRIGGER_POLL_MS: '500' }).findings
+      .find((entry) => entry.name === 'REINDEX_TRIGGER_POLL_MS');
+    expect(clamped?.status).toBe('warn');
+    expect(clamped?.message).toContain('clamped to 1000ms');
+
+    const disabled = validateConfigEnv({ REINDEX_TRIGGER_POLL_MS: '0' }).findings
+      .find((entry) => entry.name === 'REINDEX_TRIGGER_POLL_MS');
+    expect(disabled?.status).toBe('ok');
+
+    const valid = validateConfigEnv({ REINDEX_TRIGGER_POLL_MS: '1000' }).findings
+      .find((entry) => entry.name === 'REINDEX_TRIGGER_POLL_MS');
+    expect(valid?.status).toBe('ok');
+  });
+
+  it('parses tab-separated export declarations in dotenv files', async () => {
+    const { parseDotEnvText } = await import('./dotenv.js');
+    const result = parseDotEnvText('export\tKB_QUERY_CACHE=off\n');
+    expect(result.errors).toEqual([]);
+    expect(result.env).toEqual({ KB_QUERY_CACHE: 'off' });
+  });
+
+  it('returns null instead of throwing ENOTDIR when XDG_CONFIG_HOME/kb is a regular file', async () => {
+    const fsp = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-project-config-enotdir-'));
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    try {
+      const emptyCwd = path.join(tmp, 'cwd');
+      await fsp.mkdir(emptyCwd, { recursive: true });
+      await fsp.writeFile(path.join(tmp, 'kb'), 'regular-file', 'utf-8');
+      process.env.XDG_CONFIG_HOME = tmp;
+      const { findProjectConfig } = await import('./project-config.js');
+      expect(findProjectConfig(emptyCwd)).toBeNull();
+    } finally {
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('trims whitespace-only KNOWLEDGE_BASES_ROOT_DIR and FAISS_INDEX_PATH to defaults', async () => {
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { resolveKnowledgeBasesRootDir } = await import('./paths.js');
+    expect(resolveKnowledgeBasesRootDir('   ')).toBe(path.join(os.homedir(), 'knowledge_bases'));
+    const prevRoot = process.env.KNOWLEDGE_BASES_ROOT_DIR;
+    const prevFaiss = process.env.FAISS_INDEX_PATH;
+    try {
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = '   ';
+      process.env.FAISS_INDEX_PATH = '   ';
+      const { jest: jestObj } = await import('@jest/globals');
+      jestObj.resetModules();
+      const paths = await import('./paths.js');
+      expect(paths.KNOWLEDGE_BASES_ROOT_DIR).toBe(path.join(os.homedir(), 'knowledge_bases'));
+      expect(paths.FAISS_INDEX_PATH).toBe(path.join(os.homedir(), 'knowledge_bases', '.faiss'));
+    } finally {
+      if (prevRoot === undefined) delete process.env.KNOWLEDGE_BASES_ROOT_DIR;
+      else process.env.KNOWLEDGE_BASES_ROOT_DIR = prevRoot;
+      if (prevFaiss === undefined) delete process.env.FAISS_INDEX_PATH;
+      else process.env.FAISS_INDEX_PATH = prevFaiss;
+    }
+  });
+});

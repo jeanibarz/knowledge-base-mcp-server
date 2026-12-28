@@ -24,7 +24,8 @@ export function parseDotEnvText(text: string, source = '.env'): DotEnvParseResul
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
     if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const withoutExport = trimmed.startsWith('export ') ? trimmed.slice('export '.length).trimStart() : trimmed;
+    const exportMatch = /^export[ \t]+/.exec(trimmed);
+    const withoutExport = exportMatch ? trimmed.slice(exportMatch[0].length) : trimmed;
     const eqIndex = withoutExport.indexOf('=');
     if (eqIndex <= 0) {
       errors.push({

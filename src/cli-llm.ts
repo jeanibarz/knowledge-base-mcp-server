@@ -51,6 +51,8 @@ when the chat probe fails or an expectation does not match the resolved
 provider/model.
 `;
 
+class LlmUsageError extends Error {}
+
 export async function runLlm(rest: string[]): Promise<number> {
   const verb = rest[0];
   if (!verb) {
@@ -75,7 +77,7 @@ export async function runLlm(rest: string[]): Promise<number> {
     }
   } catch (err) {
     process.stderr.write(`kb llm: ${(err as Error).message}\n`);
-    return 1;
+    return err instanceof LlmUsageError ? 2 : 1;
   }
 }
 
@@ -83,14 +85,19 @@ async function runStatus(rest: string[]): Promise<number> {
   let profileFilter: string | undefined;
   let format: 'md' | 'json' = 'md';
   for (const raw of rest) {
-    if (raw.startsWith('--profile=')) { profileFilter = raw.slice('--profile='.length); continue; }
+    if (raw.startsWith('--profile=')) {
+      const v = raw.slice('--profile='.length);
+      if (v.trim() === '') throw new LlmUsageError('empty --profile value');
+      profileFilter = v;
+      continue;
+    }
     if (raw.startsWith('--format=')) {
       const v = raw.slice('--format='.length);
-      if (v !== 'md' && v !== 'json') throw new Error(`invalid --format: ${raw}`);
+      if (v !== 'md' && v !== 'json') throw new LlmUsageError(`invalid --format: ${raw}`);
       format = v; continue;
     }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
   const profiles = profileFilter
     ? [await readProfile(profileFilter)].filter((p) => p !== null)
@@ -140,8 +147,8 @@ async function runProbe(rest: string[]): Promise<number> {
       expectedModel = requireProbeOptionValue(rest[++index], '--expect-model');
       continue;
     }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
   const result = await probeLlmEndpoint(endpoint);
   const expectationFailures: string[] = [];
@@ -163,7 +170,7 @@ async function runProbe(rest: string[]): Promise<number> {
 
 function requireProbeOptionValue(value: string | undefined, flag: string): string {
   if (value === undefined || value.trim() === '' || value.startsWith('--')) {
-    throw new Error(`${flag} requires a value`);
+    throw new LlmUsageError(`${flag} requires a value`);
   }
   return value;
 }
@@ -172,11 +179,16 @@ async function runUseEndpoint(rest: string[]): Promise<number> {
   let profileName = 'local-research-agent';
   const positionals: string[] = [];
   for (const raw of rest) {
-    if (raw.startsWith('--profile=')) { profileName = raw.slice('--profile='.length); continue; }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
+    if (raw.startsWith('--profile=')) {
+      const v = raw.slice('--profile='.length);
+      if (v.trim() === '') throw new LlmUsageError('empty --profile value');
+      profileName = v;
+      continue;
+    }
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
     positionals.push(raw);
   }
-  if (positionals.length !== 1) throw new Error('use-endpoint expects <url>');
+  if (positionals.length !== 1) throw new LlmUsageError('use-endpoint expects <url>');
   const profile = await createExternalProfile(profileName, positionals[0], profileName === 'local-research-agent' ? 'local-research-agent' : undefined);
   await writeProfile(profile);
   await writeActiveProfile(profile.name);
@@ -213,11 +225,11 @@ async function runSetModel(rest: string[]): Promise<number> {
     if (raw === '--start') { start = true; continue; }
     if (raw.startsWith('--profile=')) { profileName = raw.slice('--profile='.length); continue; }
     if (raw.startsWith('--model=')) { modelPath = raw.slice('--model='.length); continue; }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
-  if (!profileName) throw new Error('set-model requires --profile=<name>');
-  if (!modelPath) throw new Error('set-model requires --model=<gguf-path>');
+  if (!profileName) throw new LlmUsageError('set-model requires --profile=<name>');
+  if (!modelPath) throw new LlmUsageError('set-model requires --model=<gguf-path>');
   const current = await requireManagedProfile(profileName);
   await stopManagedUnit(current).catch(() => {});
   const updated = await createManagedProfile({
@@ -244,10 +256,10 @@ async function runUninstall(rest: string[]): Promise<number> {
   for (const raw of rest) {
     if (raw === '--all') { all = true; continue; }
     if (raw.startsWith('--profile=')) { profileName = raw.slice('--profile='.length); continue; }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
-  if (!all && !profileName) throw new Error('uninstall requires --profile=<name> or --all');
+  if (!all && !profileName) throw new LlmUsageError('uninstall requires --profile=<name> or --all');
   const removed = await uninstallManagedProfiles(all ? 'all' : [profileName!]);
   if (!all && removed.length === 0) {
     const profile = await readProfile(profileName!);
@@ -262,7 +274,7 @@ async function runUninstall(rest: string[]): Promise<number> {
 }
 
 async function runReap(rest: string[]): Promise<number> {
-  if (rest.length > 0) throw new Error(`unexpected argument: ${rest[0]}`);
+  if (rest.length > 0) throw new LlmUsageError(`unexpected argument: ${rest[0]}`);
   const result = await reapManagedProfiles();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return 0;
@@ -290,17 +302,17 @@ function parseInstallArgs(rest: string[]) {
     if (raw.startsWith('--ngl=')) { ngl = parsePositiveInt(raw, '--ngl='); continue; }
     if (raw.startsWith('--keepalive=')) {
       const v = raw.slice('--keepalive='.length);
-      if (v !== 'lease' && v !== 'always') throw new Error(`invalid --keepalive: ${raw}`);
+      if (v !== 'lease' && v !== 'always') throw new LlmUsageError(`invalid --keepalive: ${raw}`);
       keepalive = v; continue;
     }
     if (raw.startsWith('--runner-arg=')) { extraArgs.push(raw.slice('--runner-arg='.length)); continue; }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
-  if (!name) throw new Error('install requires --profile=<name>');
-  if (runner !== 'llama-server') throw new Error('install requires --runner=llama-server');
-  if (!runnerBin) throw new Error('install requires --bin=<path>');
-  if (!modelPath) throw new Error('install requires --model=<gguf-path>');
+  if (!name) throw new LlmUsageError('install requires --profile=<name>');
+  if (runner !== 'llama-server') throw new LlmUsageError('install requires --runner=llama-server');
+  if (!runnerBin) throw new LlmUsageError('install requires --bin=<path>');
+  if (!modelPath) throw new LlmUsageError('install requires --model=<gguf-path>');
   return { name, runnerBin, modelPath, port, ctx, ngl, extraArgs, keepalive, start };
 }
 
@@ -308,10 +320,10 @@ function parseProfileOnly(rest: string[]): string {
   let profileName: string | undefined;
   for (const raw of rest) {
     if (raw.startsWith('--profile=')) { profileName = raw.slice('--profile='.length); continue; }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
-    throw new Error(`unexpected argument: ${raw}`);
+    if (raw.startsWith('--')) throw new LlmUsageError(`unknown flag: ${raw}`);
+    throw new LlmUsageError(`unexpected argument: ${raw}`);
   }
-  if (!profileName) throw new Error('expected --profile=<name>');
+  if (!profileName) throw new LlmUsageError('expected --profile=<name>');
   return profileName;
 }
 
@@ -326,6 +338,6 @@ async function requireManagedProfile(name: string): Promise<ManagedLlmProfile> {
 
 function parsePositiveInt(raw: string, prefix: string): number {
   const n = Number(raw.slice(prefix.length));
-  if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw}`);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new LlmUsageError(`invalid ${prefix.slice(0, -1)}: ${raw}`);
   return n;
 }

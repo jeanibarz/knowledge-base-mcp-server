@@ -3964,4 +3964,170 @@ describe('kb doctor', () => {
       expect(md).toMatch(/ERROR\s+disk_space:/);
     });
   });
+
+  // Issue #1520 — OLLAMA_BASE_URL prefix, locks ENOTDIR/corrupt/symlink, EISDIR index-type.txt, ELOOP index_security.
+  describe('issue #1520 regressions', () => {
+    it('preserves OLLAMA_BASE_URL path prefix in doctor endpoint and provider probes', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-ollama-prefix-'));
+      try {
+        const rootDir = path.join(tempDir, 'kbs');
+        const faissDir = path.join(tempDir, '.faiss');
+        await fsp.mkdir(rootDir, { recursive: true });
+        await fsp.mkdir(faissDir, { recursive: true });
+        const { buildEndpointReadinessReport } = await freshDoctor({
+          KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+          FAISS_INDEX_PATH: faissDir,
+          EMBEDDING_PROVIDER: 'ollama',
+          OLLAMA_BASE_URL: 'http://127.0.0.1:11434/ollama',
+          MCP_TRANSPORT: 'stdio',
+          KB_DAEMON_URL: '',
+          KB_LLM_ENDPOINT: '',
+          KB_RELEVANCE_GATE: 'off',
+          KB_GATE_LLM_ENDPOINT: '',
+        });
+
+        const seenUrls: string[] = [];
+        const endpointReport = await buildEndpointReadinessReport({
+          fetchImpl: (async (input: string | URL | Request) => {
+            seenUrls.push(String(input));
+            return new Response('{}', { status: 200 });
+          }) as typeof fetch,
+        });
+        const ollamaEntry = endpointReport.endpoints.find((entry) => entry.name === 'embedding_ollama');
+        expect(ollamaEntry?.status).toBe('ok');
+        expect(ollamaEntry?.target).toBe('http://127.0.0.1:11434/ollama/api/tags');
+        expect(seenUrls).toContain('http://127.0.0.1:11434/ollama/api/tags');
+
+        const { defaultBackendHealthCheck } = await import('./cli-doctor-provider.js');
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+          seenUrls.push(String(input));
+          return new Response('{"embeddings":[[0.1]]}', { status: 200 });
+        });
+        try {
+          const backend = await defaultBackendHealthCheck('ollama', 'nomic-embed-text');
+          expect(backend.healthy).toBe(true);
+          expect(seenUrls).toContain('http://127.0.0.1:11434/ollama/api/embed');
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      } finally {
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('handles non-directory models root, symlinked model dirs, and fresh locks with corrupt owner metadata', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-locks-1520-'));
+      try {
+        const rootDir = path.join(tempDir, 'kbs');
+        const faissDir = path.join(tempDir, '.faiss');
+        await fsp.mkdir(rootDir, { recursive: true });
+        await fsp.mkdir(faissDir, { recursive: true });
+        // models is a regular file -> ENOTDIR
+        await fsp.writeFile(path.join(faissDir, 'models'), 'not-a-dir', 'utf-8');
+        const { buildDoctorLocksReport } = await freshDoctor({
+          KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+          FAISS_INDEX_PATH: faissDir,
+          EMBEDDING_PROVIDER: 'huggingface',
+          HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        });
+        const enotdirReport = await buildDoctorLocksReport();
+        expect(enotdirReport.status).toBe('error');
+        expect(enotdirReport.summary.unknown).toBe(1);
+        expect(enotdirReport.locks[0]?.warnings[0]).toContain('ENOTDIR');
+
+        // Replace with real models dir containing a symlinked model dir and a fresh corrupt owner.json.
+        await fsp.rm(path.join(faissDir, 'models'));
+        const externalModelDir = path.join(tempDir, 'ext-model');
+        await fsp.mkdir(path.join(faissDir, 'models'), { recursive: true });
+        await fsp.mkdir(path.join(externalModelDir, '.kb-write.lock'), { recursive: true });
+        await fsp.writeFile(path.join(externalModelDir, '.kb-write.lock.owner.json'), '{bad-json', 'utf-8');
+        await fsp.writeFile(path.join(externalModelDir, 'model_name.txt'), MODEL_NAME, 'utf-8');
+        await fsp.symlink(externalModelDir, path.join(faissDir, 'models', MODEL_ID), 'dir');
+        const { buildDoctorLocksReport: buildLocks2 } = await freshDoctor({
+          KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+          FAISS_INDEX_PATH: faissDir,
+          EMBEDDING_PROVIDER: 'huggingface',
+          HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        });
+        const report = await buildLocks2();
+        expect(report.status).toBe('warn');
+        expect(report.locks).toHaveLength(1);
+        expect(report.locks[0]?.model_id).toBe(MODEL_ID);
+        expect(report.locks[0]?.status).toBe('held');
+        expect(report.locks[0]?.owner.source).toBe('invalid');
+      } finally {
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits valid JSON with an index error when index-type.txt is a directory', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-eisdir-'));
+      const stdoutChunks: string[] = [];
+      const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        stdoutChunks.push(chunk.toString());
+        return true;
+      });
+      try {
+        const rootDir = path.join(tempDir, 'kbs');
+        const faissDir = path.join(tempDir, '.faiss');
+        await fsp.mkdir(rootDir, { recursive: true });
+        const modelDir = await seedRegisteredModel(faissDir);
+        await fsp.mkdir(path.join(modelDir, 'index-type.txt'), { recursive: true });
+        const { runDoctor } = await freshDoctor({
+          KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+          FAISS_INDEX_PATH: faissDir,
+          EMBEDDING_PROVIDER: 'huggingface',
+          HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        });
+
+        const exitCode = await runDoctor(['--format=json']);
+        expect(exitCode).toBe(1);
+        const parsed = JSON.parse(stdoutChunks.join('')) as {
+          status: string;
+          index: { path: string };
+          checks: Array<{ name: string; status: string; detail: string }>;
+        };
+        expect(parsed.status).toBe('error');
+        expect(parsed.index.path).toBe(faissDir);
+        expect(parsed.checks.find((check) => check.name === 'index')).toEqual(
+          expect.objectContaining({
+            status: 'error',
+            detail: expect.stringContaining('EISDIR'),
+          }),
+        );
+      } finally {
+        writeSpy.mockRestore();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does not report missing/ok for ELOOP in index_security', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-eloop-'));
+      try {
+        const rootDir = path.join(tempDir, 'kbs');
+        const faissDir = path.join(tempDir, '.faiss');
+        await fsp.mkdir(rootDir, { recursive: true });
+        await fsp.mkdir(faissDir, { recursive: true });
+        await fsp.symlink('active.txt', path.join(faissDir, 'active.txt'));
+        const { readIndexSecurity } = await (async () => {
+          await freshDoctor({
+            KNOWLEDGE_BASES_ROOT_DIR: rootDir,
+            FAISS_INDEX_PATH: faissDir,
+          });
+          return import('./cli-doctor-storage.js');
+        })();
+        const security = await readIndexSecurity(null, null);
+        const activeEntry = security.entries.find((entry) => entry.name === 'active_file');
+        expect(activeEntry).toEqual(expect.objectContaining({
+          exists: true,
+          kind: 'other',
+          ownership_status: 'skipped',
+          permission_status: 'skipped',
+          warnings: [expect.stringContaining('stat_failed')],
+        }));
+      } finally {
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

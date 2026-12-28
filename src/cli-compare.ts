@@ -85,7 +85,7 @@ export function parseCompareArgs(rest: string[]): CompareArgs {
   for (const raw of rest) {
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) {
+      if (!Number.isSafeInteger(n) || n <= 0) {
         throw new Error(`invalid --k: ${raw}`);
       }
       k = n;

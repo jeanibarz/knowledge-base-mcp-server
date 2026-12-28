@@ -443,6 +443,8 @@ describe('parseSearchArgs high-recall candidates (#576)', () => {
   it('rejects malformed candidate-pool controls', () => {
     expect(() => parseSearchArgs(['query', '--candidate-pool-k=0'])).toThrow(/invalid --candidate-pool-k/);
     expect(() => parseSearchArgs(['query', '--candidate-pool-k=nope'])).toThrow(/invalid --candidate-pool-k/);
+    expect(() => parseSearchArgs(['query', '--candidate-pool-k=1e308'])).toThrow(/invalid --candidate-pool-k/);
+    expect(() => parseSearchArgs(['query', '--k=1e308'])).toThrow(/invalid --k/);
   });
 });
 

@@ -606,6 +606,12 @@ describe('toError', () => {
     expect(typeof result.message).toBe('string');
     expect(result.message.length).toBeGreaterThan(0);
   });
+
+  it('produces non-empty messages for undefined, Symbol, and functions (#1520)', () => {
+    expect(toError(undefined).message).toBe('undefined');
+    expect(toError(Symbol('boom')).message).toBe('Symbol(boom)');
+    expect(toError(function namedFn() {}).message).toContain('namedFn');
+  });
 });
 
 describe('isPermissionError', () => {
@@ -668,6 +674,19 @@ describe('handleFsOperationError', () => {
       expect((error as Error).message).toContain('Failed to read file');
       expect((error as Error).message).toContain('boom');
       expect((error as Error & { __alreadyLogged?: boolean }).__alreadyLogged).toBe(true);
+    }
+  });
+
+  it('rethrows a frozen Error without throwing TypeError (#1520)', () => {
+    const loggerModule = jest.requireActual('./logger.js') as typeof import('./logger.js');
+    jest.spyOn(loggerModule.logger, 'error').mockImplementation(() => {});
+    const frozen = Object.freeze(new Error('original-frozen-error'));
+
+    expect.assertions(1);
+    try {
+      handleFsOperationError('read file', '/tmp/example', frozen);
+    } catch (error) {
+      expect(error).toBe(frozen);
     }
   });
 });
