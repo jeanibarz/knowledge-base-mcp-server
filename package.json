@@ -115,7 +115,7 @@
     "@langchain/community": "^1.1.29",
     "@langchain/core": "^1.5.4",
     "@langchain/textsplitters": "^1.0.2",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@opentelemetry/api": "^1.10.0",
     "axios": "^1.22.0",
     "faiss-node": "0.5.1",
