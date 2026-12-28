@@ -367,7 +367,9 @@ export function wildClusterBootstrap(
   const clusterGroups = [...clusterIndexes.values()];
   const residuals = deltas.map((d) => d - meanDelta);
   const seObserved = clusterRobustStdError(deltas, meanDelta, clusterGroups, n);
-  const tObserved = seObserved === 0 ? 0 : meanDelta / seObserved;
+  const tObserved = seObserved === 0
+    ? meanDelta === 0 ? 0 : Math.sign(meanDelta) * Infinity
+    : meanDelta / seObserved;
 
   const random = mulberry32(seed >>> 0);
   const absObserved = Math.abs(tObserved);
@@ -462,7 +464,7 @@ export function compareFamily(
   const familyComparisons = comparisons.map((comparison, index) => {
     const adjustedPValue = adjusted[index];
     const rejectedNull = adjustedPValue < alpha;
-    const correctedVerdict: Verdict = !comparison.noiseFloorPassed
+    const correctedVerdict: Verdict = comparison.noiseFloor > 0 && !comparison.noiseFloorPassed
       ? 'inconclusive-below-noise-floor'
       : rejectedNull
         ? comparison.meanDelta >= 0 ? 'improvement' : 'regression'

@@ -263,6 +263,25 @@ describe('wildClusterBootstrap', () => {
     expect(clustered.wildCluster!.pValue).toBeLessThan(0.05);
     expect(clustered.verdict).toBe('improvement');
   });
+
+  it('treats a constant non-zero delta as deterministic rather than pValue=1', () => {
+    const positive = clusteredSamples([0.5, 0.5, 0.5], 4, 0);
+    const posWild = wildClusterBootstrap(positive, 2000, 7, 0.05);
+    expect(posWild.tStatistic).toBe(Infinity);
+    expect(posWild.pValue).toBe(0);
+    expect(compareSamples(positive, { clusterByDataset: true }).verdict).toBe('improvement');
+
+    const negative = clusteredSamples([-0.5, -0.5, -0.5], 4, 0);
+    const negWild = wildClusterBootstrap(negative, 2000, 7, 0.05);
+    expect(negWild.tStatistic).toBe(-Infinity);
+    expect(negWild.pValue).toBe(0);
+    expect(compareSamples(negative, { clusterByDataset: true }).verdict).toBe('regression');
+
+    const zero = clusteredSamples([0, 0, 0], 4, 0);
+    const zeroWild = wildClusterBootstrap(zero, 2000, 7, 0.05);
+    expect(zeroWild.tStatistic).toBe(0);
+    expect(zeroWild.pValue).toBe(1);
+  });
 });
 
 describe('adjustPValues — multiple-comparison correction', () => {
@@ -356,6 +375,16 @@ describe('compareFamily', () => {
     const family = compareFamily([clustered], 'bonferroni', 0.05);
     // The cluster-aware p (0.4), not the naive 0.001, drives the verdict.
     expect(family.comparisons[0].adjustedPValue).toBeCloseTo(0.4, 12);
+    expect(family.comparisons[0].correctedVerdict).toBe('no-significant-change');
+  });
+
+  it('matches verdictFromResult when noiseFloor is 0 and noiseFloorPassed is false', () => {
+    const zeroDelta = compareSamples(samplesFromDeltas([0, 0, 0, 0]));
+    expect(zeroDelta.noiseFloor).toBe(0);
+    expect(zeroDelta.noiseFloorPassed).toBe(false);
+    expect(zeroDelta.verdict).toBe('no-significant-change');
+
+    const family = compareFamily([zeroDelta], 'holm', 0.05);
     expect(family.comparisons[0].correctedVerdict).toBe('no-significant-change');
   });
 });
