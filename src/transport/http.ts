@@ -164,12 +164,6 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       return 404;
     }
 
-    if (method === 'GET') {
-      res.once('close', () => {
-        void this.closeSession(sessionId);
-      });
-    }
-
     await entry.transport.handleRequest(req, res);
     if (method === 'DELETE') {
       await entry.mcp.close();
@@ -244,12 +238,6 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       }
       throw err;
     }
-  }
-
-  private async closeSession(sessionId: string): Promise<void> {
-    const entry = this.sessions.get(sessionId);
-    if (!entry) return;
-    await this.closeEntry(sessionId, entry);
   }
 }
 

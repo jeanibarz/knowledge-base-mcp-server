@@ -424,11 +424,12 @@ describe('StreamableHttpHost — endpoints', () => {
       },
     });
 
-    const { client } = await connectClient(started.port);
+    const { client, transport } = await connectClient(started.port);
     await expect(client.listTools()).resolves.toEqual(
       expect.objectContaining({ tools: expect.any(Array) }),
     );
     await waitFor(() => started.host.sessionCount === 1);
+    await transport.terminateSession();
     await client.close();
     await waitFor(() => started.host.sessionCount === 0, 20000);
 
@@ -568,15 +569,27 @@ describe('StreamableHttpHost — endpoints', () => {
     }
   });
 
-  it('cleans up the session map when a client disconnects without DELETE', async () => {
+  it('keeps the session alive on client.close() without DELETE and cleans up on terminateSession() (#1516)', async () => {
     const started = await startHost({});
     stop = started.stop;
-    const { client } = await connectClient(started.port);
+    const { client, transport } = await connectClient(started.port);
     await expect(client.listTools()).resolves.toEqual(
       expect.objectContaining({ tools: expect.any(Array) }),
     );
     await waitFor(() => started.host.sessionCount === 1);
+    const sessionId = transport.sessionId!;
     await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(started.host.sessionCount).toBe(1);
+    const del = await request(started.port, {
+      method: 'DELETE',
+      path: '/mcp',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Mcp-Session-Id': sessionId,
+      },
+    });
+    expect(del.statusCode).toBe(200);
     await waitFor(() => started.host.sessionCount === 0, 20000);
   });
 
@@ -794,6 +807,106 @@ describe('StreamableHttpHost — endpoints', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ status: 'ok' });
+  });
+
+  it('keeps an active session alive when the optional GET /mcp SSE stream disconnects (#1516)', async () => {
+    const started = await startHost({});
+    stop = started.stop;
+    const initRes = await request(started.port, {
+      method: 'POST',
+      path: '/mcp',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'sse-disconnect-test', version: '1' },
+        },
+      }),
+    });
+    expect(initRes.statusCode).toBe(200);
+    const sessionId = String(initRes.headers['mcp-session-id']);
+    expect(started.host.sessionCount).toBe(1);
+
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: started.port,
+          method: 'GET',
+          path: '/mcp',
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            Accept: 'text/event-stream',
+            'Mcp-Session-Id': sessionId,
+          },
+        },
+        (res) => {
+          expect(res.statusCode).toBe(200);
+          res.destroy();
+          resolve();
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(started.host.sessionCount).toBe(1);
+
+    const listRes = await request(started.port, {
+      method: 'POST',
+      path: '/mcp',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'Mcp-Session-Id': sessionId,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    expect(listRes.statusCode).toBe(200);
+  });
+
+  it('rejects non-canonical Origin headers and echoes normalized Origin (#1516)', async () => {
+    const started = await startHost({ allowedOrigins: ['https://allowed.example'] });
+    stop = started.stop;
+    for (const origin of [
+      'https://allowed.example/evil',
+      'https://user:pass@allowed.example',
+      'https://allowed.example?x=1',
+      'https://allowed.example#frag',
+      'https://allowed.example:443',
+      'https://allowed.example/',
+    ]) {
+      const res = await request(started.port, {
+        method: 'OPTIONS',
+        path: '/mcp',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'POST',
+        },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    }
+
+    const ok = await request(started.port, {
+      method: 'OPTIONS',
+      path: '/mcp',
+      headers: {
+        Origin: 'HTTPS://ALLOWED.EXAMPLE',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    expect(ok.statusCode).toBe(204);
+    expect(ok.headers['access-control-allow-origin']).toBe('https://allowed.example');
   });
 });
 

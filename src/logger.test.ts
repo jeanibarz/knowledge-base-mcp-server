@@ -265,4 +265,31 @@ describe('logger', () => {
     const current = await fsp.readFile(logFile, 'utf-8');
     expect(current.length).toBeLessThan(100);
   });
+
+  it('bounds text log file size when KB_LOG_MAX_BYTES is enabled (#1516)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-logger-text-rotate-'));
+    const logFile = path.join(tempDir, 'test.log');
+    process.env.LOG_FILE = logFile;
+    process.env.KB_LOG_FORMAT = 'text';
+    process.env.KB_LOG_MAX_BYTES = '200';
+    process.env.KB_LOG_MAX_FILES = '3';
+
+    await jest.isolateModulesAsync(async () => {
+      const { logger, closeLogFile } = await import('./logger.js');
+      try {
+        for (let i = 0; i < 40; i += 1) {
+          logger.info(`entry-${i}-${'x'.repeat(30)}`);
+        }
+      } finally {
+        await closeLogFile();
+      }
+    });
+
+    const stat = await fsp.stat(logFile);
+    expect(stat.size).toBeLessThan(350);
+    await expect(fsp.stat(`${logFile}.1`)).resolves.toBeDefined();
+    await expect(fsp.stat(`${logFile}.2`)).resolves.toBeDefined();
+    await expect(fsp.stat(`${logFile}.3`)).resolves.toBeDefined();
+    await expect(fsp.stat(`${logFile}.4`)).rejects.toThrow();
+  });
 });
