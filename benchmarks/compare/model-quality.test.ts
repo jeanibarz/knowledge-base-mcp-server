@@ -145,6 +145,30 @@ describe('golden model quality scoring', () => {
     expect(scored.model_b.alpha_ndcg_at_10).toBeLessThan(scored.model_a.alpha_ndcg_at_10 ?? 0);
   });
 
+  it('does not let duplicate retrieved sources inflate alpha_ndcg_at_10 above 1.0', () => {
+    const labels = parseGoldenLabels({
+      'dup alpha': [
+        { source: 'docA.md', relevance: 3, groups: ['overview', 'steps'] },
+      ],
+    });
+
+    const scored = scoreGoldenQuality(labels, [{
+      query: 'dup alpha',
+      topK_a: [
+        { doc: 'docA.md', score: 0.9 },
+        { doc: 'docA.md', score: 0.8 },
+        { doc: 'docA.md', score: 0.7 },
+      ],
+      topK_b: [
+        { doc: 'docA.md', score: 0.9 },
+      ],
+    }]);
+
+    expect(scored.model_a.alpha_ndcg_at_10).toBe(1);
+    expect(scored.model_b.alpha_ndcg_at_10).toBe(1);
+    expect(scored.model_a.duplicate_source_groups_at_10).toBe(1);
+  });
+
   it('fails invalid golden labels with a clear error', () => {
     expect(() => parseGoldenLabels({
       broken: [{ source: 'a.md', relevance: 4 }],
