@@ -288,4 +288,61 @@ describe('kb restore', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  // Issue #1505 — refuse symlinks in restore sources and symlinked --from aliasing $FAISS_INDEX_PATH.
+  it('refuses symlinked files inside the backup directory before modifying live state', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-restore-symlink-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const externalSecret = path.join(tmp, 'secret.txt');
+      const modelDir = path.join(faissDir, 'models', MODEL_ID);
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const { backup, restore } = await freshModules(faissDir);
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v1',
+        faissBytes: 'good-faiss',
+        docstoreBytes: 'good-docstore',
+        makeActive: true,
+      });
+      await backup.createBackup({ outputDir, modelId: MODEL_ID });
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v2',
+        faissBytes: 'live-faiss',
+        docstoreBytes: 'live-docstore',
+        makeActive: true,
+      });
+
+      const backupDocstore = path.join(outputDir, 'models', MODEL_ID, 'index.v1', 'docstore.json');
+      await fsp.writeFile(externalSecret, 'good-docstore', 'utf-8');
+      await fsp.rm(backupDocstore);
+      await fsp.symlink(externalSecret, backupDocstore);
+
+      await expect(restore.restoreBackup({ fromDir: outputDir }))
+        .rejects.toThrow(/unsafe backup: symlink rejected/);
+      expect(await fsp.readlink(path.join(modelDir, 'index'))).toBe('index.v2');
+      await expect(fsp.lstat(path.join(modelDir, 'index.v3'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a symlinked parent directory that aliases inside $FAISS_INDEX_PATH', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-restore-symlink-parent-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const insideBackup = path.join(faissDir, 'snapshots', 'inside');
+      const aliasDir = path.join(tmp, 'alias-snapshots');
+      await fsp.mkdir(insideBackup, { recursive: true });
+      await fsp.symlink(path.join(faissDir, 'snapshots'), aliasDir, 'dir');
+      const { restore } = await freshModules(faissDir);
+
+      await expect(restore.restoreBackup({ fromDir: path.join(aliasDir, 'inside') }))
+        .rejects.toThrow(/unsafe restore source/);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,9 +1,13 @@
 // `kb backup` — checksum-validated directory snapshots for one model index.
 
 import * as crypto from 'crypto';
+import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { assertSufficientDiskSpace, directorySizeBytes } from './disk-preflight.js';
+
+const OPEN_READ_NOFOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+const COPY_CHUNK_BYTES = 64 * 1024;
 
 export const BACKUP_MANIFEST_FILENAME = 'backup-manifest.json';
 export const BACKUP_MANIFEST_SCHEMA_VERSION = 'kb.backup.v1';
@@ -162,7 +166,7 @@ export async function createBackup(args: BackupArgs): Promise<BackupResult> {
       await copyPath(versionDir, path.join(tmpDir, ...modelRel.split('/'), activeVersion));
       for (const name of MODEL_ROOT_ARTIFACTS) {
         const source = path.join(modelDirPath, name);
-        if (await pathExists(source)) {
+        if (await pathExistsOrSymlink(source)) {
           await copyPath(source, path.join(tmpDir, ...modelRel.split('/'), name));
         }
       }
@@ -192,13 +196,94 @@ export async function createBackup(args: BackupArgs): Promise<BackupResult> {
   return { outputDir, manifest };
 }
 
-export async function readBackupManifest(backupDir: string): Promise<BackupManifest> {
-  const manifestPath = path.join(backupDir, BACKUP_MANIFEST_FILENAME);
-  let parsed: unknown;
+export async function assertSafeBackupRoot(backupDir: string): Promise<string> {
+  let st;
   try {
-    parsed = JSON.parse(await fsp.readFile(manifestPath, 'utf-8'));
+    st = await fsp.lstat(backupDir);
   } catch (err) {
-    throw new Error(`backup manifest is missing or unreadable: ${(err as Error).message}`);
+    throw new Error(`backup directory is missing or unreadable: ${(err as Error).message}`);
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`unsafe backup source: backup directory is a symlink: ${backupDir}`);
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`unsafe backup source: backup path is not a directory: ${backupDir}`);
+  }
+  return fsp.realpath(backupDir);
+}
+
+export async function assertNoSymlinkComponents(
+  rootDir: string,
+  rootReal: string,
+  relPosixPath: string,
+): Promise<string> {
+  const parts = relPosixPath.split('/');
+  let current = rootDir;
+  for (let i = 0; i < parts.length; i += 1) {
+    current = path.join(current, parts[i]);
+    let st;
+    try {
+      st = await fsp.lstat(current);
+    } catch (err) {
+      throw new Error(`partial backup: listed file is missing: ${relPosixPath} (${(err as Error).message})`);
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`unsafe backup: symlink rejected at ${parts.slice(0, i + 1).join('/')}`);
+    }
+    if (i < parts.length - 1 && !st.isDirectory()) {
+      throw new Error(`partial backup: parent path is not a directory: ${parts.slice(0, i + 1).join('/')}`);
+    }
+    if (i === parts.length - 1 && !st.isFile()) {
+      throw new Error(`partial backup: listed path is not a file: ${relPosixPath}`);
+    }
+  }
+  const real = await fsp.realpath(current);
+  if (!real.startsWith(`${rootReal}${path.sep}`)) {
+    throw new Error(`unsafe backup: resolved path escapes backup directory: ${relPosixPath}`);
+  }
+  return current;
+}
+
+export async function openRegularFileNoFollow(filePath: string, label: string): Promise<fsp.FileHandle> {
+  let handle: fsp.FileHandle;
+  try {
+    handle = await fsp.open(filePath, OPEN_READ_NOFOLLOW);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      throw new Error(`unsafe backup: symlink rejected at ${label}`);
+    }
+    throw err;
+  }
+  const st = await handle.stat();
+  if (!st.isFile()) {
+    await handle.close().catch(() => undefined);
+    throw new Error(`unsafe backup: ${label} is not a regular file`);
+  }
+  return handle;
+}
+
+export async function readBackupManifest(backupDir: string): Promise<BackupManifest> {
+  const backupRootReal = await assertSafeBackupRoot(backupDir);
+  let manifestPath: string;
+  try {
+    manifestPath = await assertNoSymlinkComponents(backupDir, backupRootReal, BACKUP_MANIFEST_FILENAME);
+  } catch (err) {
+    const message = (err as Error).message;
+    if (message.startsWith('unsafe backup')) throw err;
+    throw new Error(`backup manifest is missing or unreadable: ${message}`);
+  }
+  let parsed: unknown;
+  let handle: fsp.FileHandle | null = null;
+  try {
+    handle = await openRegularFileNoFollow(manifestPath, BACKUP_MANIFEST_FILENAME);
+    parsed = JSON.parse(await handle.readFile('utf-8'));
+  } catch (err) {
+    const message = (err as Error).message;
+    if (message.startsWith('unsafe backup')) throw err;
+    throw new Error(`backup manifest is missing or unreadable: ${message}`);
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
   if (!isBackupManifest(parsed)) {
     throw new Error('backup manifest JSON does not match kb.backup.v1');
@@ -208,25 +293,32 @@ export async function readBackupManifest(backupDir: string): Promise<BackupManif
 }
 
 export async function validateBackupDirectory(backupDir: string): Promise<BackupManifest> {
+  const backupRootReal = await assertSafeBackupRoot(backupDir);
   const manifest = await readBackupManifest(backupDir);
   const seen = new Set<string>();
   for (const file of manifest.files) {
     if (seen.has(file.path)) throw new Error(`backup manifest contains duplicate file path ${file.path}`);
     seen.add(file.path);
-    const filePath = path.join(backupDir, ...file.path.split('/'));
-    let st;
+    const filePath = await assertNoSymlinkComponents(backupDir, backupRootReal, file.path);
+    let handle: fsp.FileHandle;
     try {
-      st = await fsp.stat(filePath);
+      handle = await openRegularFileNoFollow(filePath, file.path);
     } catch (err) {
-      throw new Error(`partial backup: listed file is missing: ${file.path} (${(err as Error).message})`);
+      const message = (err as Error).message;
+      if (message.startsWith('unsafe backup')) throw err;
+      throw new Error(`partial backup: listed file is missing: ${file.path} (${message})`);
     }
-    if (!st.isFile()) throw new Error(`partial backup: listed path is not a file: ${file.path}`);
-    if (st.size !== file.bytes) {
-      throw new Error(`checksum validation failed for ${file.path}: size ${st.size} does not match manifest ${file.bytes}`);
-    }
-    const actual = await calculateSHA256(filePath);
-    if (actual !== file.sha256) {
-      throw new Error(`checksum validation failed for ${file.path}: SHA-256 ${actual} does not match manifest ${file.sha256}`);
+    try {
+      const st = await handle.stat();
+      if (st.size !== file.bytes) {
+        throw new Error(`checksum validation failed for ${file.path}: size ${st.size} does not match manifest ${file.bytes}`);
+      }
+      const actual = await calculateHandleSHA256(handle);
+      if (actual !== file.sha256) {
+        throw new Error(`checksum validation failed for ${file.path}: SHA-256 ${actual} does not match manifest ${file.sha256}`);
+      }
+    } finally {
+      await handle.close().catch(() => undefined);
     }
   }
   assertRequiredBackupFiles(manifest);
@@ -250,7 +342,7 @@ async function assertSafeNewOutputDir(outputDir: string, faissIndexPath: string)
   if (pathsOverlap(outputDir, faissRoot)) {
     throw new Error(`unsafe backup destination: --output must be outside $FAISS_INDEX_PATH (${faissRoot})`);
   }
-  if (await pathExists(outputDir)) {
+  if (await pathExistsOrSymlink(outputDir)) {
     throw new Error('unsafe backup destination: --output directory already exists; choose a new directory');
   }
 }
@@ -325,13 +417,57 @@ async function assertRequiredIndexFiles(versionDir: string): Promise<void> {
 }
 
 async function copyPath(source: string, destination: string): Promise<void> {
+  const st = await fsp.lstat(source);
+  if (st.isSymbolicLink()) {
+    throw new Error(`unsafe model store: refusing to snapshot symlink ${source}`);
+  }
+  if (st.isDirectory()) {
+    await fsp.mkdir(destination, { recursive: true });
+    const entries = await fsp.readdir(source, { withFileTypes: true });
+    for (const entry of entries) {
+      const childSource = path.join(source, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`unsafe model store: refusing to snapshot symlink ${childSource}`);
+      }
+      await copyPath(childSource, path.join(destination, entry.name));
+    }
+    return;
+  }
+  if (!st.isFile()) {
+    throw new Error(`unsafe model store: refusing to snapshot non-regular file ${source}`);
+  }
+  await copyRegularFileNoFollow(source, destination);
+}
+
+async function copyRegularFileNoFollow(source: string, destination: string): Promise<void> {
   await fsp.mkdir(path.dirname(destination), { recursive: true });
-  await fsp.cp(source, destination, {
-    recursive: true,
-    errorOnExist: true,
-    force: false,
-    dereference: true,
-  });
+  let srcHandle: fsp.FileHandle;
+  try {
+    srcHandle = await fsp.open(source, OPEN_READ_NOFOLLOW);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new Error(`unsafe model store: refusing to snapshot symlink ${source}`);
+    }
+    throw err;
+  }
+  try {
+    const srcStat = await srcHandle.stat();
+    if (!srcStat.isFile()) {
+      throw new Error(`unsafe model store: refusing to snapshot non-regular file ${source}`);
+    }
+    const dstHandle = await fsp.open(
+      destination,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      srcStat.mode & 0o777,
+    );
+    try {
+      await copyFileHandle(srcHandle, dstHandle);
+    } finally {
+      await dstHandle.close().catch(() => undefined);
+    }
+  } finally {
+    await srcHandle.close().catch(() => undefined);
+  }
 }
 
 async function checksumFiles(root: string): Promise<BackupManifestFile[]> {
@@ -427,6 +563,56 @@ async function pathExists(target: string): Promise<boolean> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw err;
   }
+}
+
+async function pathExistsOrSymlink(target: string): Promise<boolean> {
+  try {
+    await fsp.lstat(target);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+export async function copyFileHandle(
+  srcHandle: fsp.FileHandle,
+  dstHandle: fsp.FileHandle,
+): Promise<void> {
+  const buffer = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
+  let position = 0;
+  while (true) {
+    const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) break;
+    let written = 0;
+    while (written < bytesRead) {
+      const { bytesWritten } = await dstHandle.write(
+        buffer,
+        written,
+        bytesRead - written,
+        position + written,
+      );
+      if (bytesWritten === 0) {
+        throw new Error('short write while copying file handle');
+      }
+      written += bytesWritten;
+    }
+    position += bytesRead;
+  }
+}
+
+async function calculateHandleSHA256(handle: fsp.FileHandle): Promise<string> {
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
+  let position = 0;
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) break;
+    hash.update(buffer.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return hash.digest('hex');
 }
 
 async function calculateSHA256(filePath: string): Promise<string> {
