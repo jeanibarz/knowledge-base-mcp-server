@@ -147,7 +147,8 @@ function firstExistingConfigFile(dir: string, names: readonly string[]): string 
     try {
       if (fs.statSync(candidate).isFile()) return candidate;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
     }
   }
   return null;

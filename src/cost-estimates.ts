@@ -93,6 +93,14 @@ function isLocalHostname(host: string): boolean {
   if (host.startsWith('[') && host.endsWith(']')) {
     const v6 = host.slice(1, -1);
     if (v6 === '::1' || v6 === '::') return true;
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isPrivateIpv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    const mappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(v6);
+    if (mappedDotted) return isPrivateIpv4(mappedDotted[1]);
     if (/^f[cd][0-9a-f]{0,2}:/.test(v6)) return true; // fc00::/7 unique-local
     if (/^fe[89ab][0-9a-f]?:/.test(v6)) return true;  // fe80::/10 link-local
   }

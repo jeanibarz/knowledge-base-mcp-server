@@ -22,7 +22,8 @@ export function toError(x: unknown): Error {
   if (x instanceof Error) return x;
   if (typeof x === 'string') return new Error(x);
   try {
-    return new Error(JSON.stringify(x));
+    const json = JSON.stringify(x);
+    return new Error(json === undefined ? String(x) : json);
   } catch {
     return new Error(String(x));
   }
@@ -67,7 +68,13 @@ export function handleFsOperationError(
     logger.error(stack);
   }
   if (error instanceof Error) {
-    (error as Error & { __alreadyLogged?: boolean }).__alreadyLogged = true;
+    try {
+      if (Object.isExtensible(error) || Object.getOwnPropertyDescriptor(error, '__alreadyLogged')?.writable) {
+        (error as Error & { __alreadyLogged?: boolean }).__alreadyLogged = true;
+      }
+    } catch {
+      // Preserve the original Error even if it is frozen or non-writable.
+    }
     throw error;
   }
   const newError = new Error(`Failed to ${action} ${pathDescription}: ${String(error)}`) as Error & {

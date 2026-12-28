@@ -12,6 +12,7 @@ import { DEFAULT_MCP_BIND_ADDR, DEFAULT_MCP_PORT } from './transport-config.js';
 import { HealthStatus, EndpointReadinessEntry } from './cli-doctor-types.js';
 import { DOCTOR_LLM_CHAT_TIMEOUT_MS, DOCTOR_LLM_HEALTH_TIMEOUT_MS, formatLlmEndpointDetail } from './cli-doctor-llm.js';
 import type { LlmEndpointProbe } from './cli-doctor-llm.js';
+import { joinOllamaUrl } from './cli-doctor-provider.js';
 
 export interface EndpointReadinessReport {
   schema_version: 'kb.doctor.endpoints.v1';
@@ -193,7 +194,7 @@ async function readOllamaEndpointHealth(fetchImpl: typeof fetch): Promise<Endpoi
   }
   let target: string;
   try {
-    target = new URL('/api/tags', OLLAMA_BASE_URL).href;
+    target = joinOllamaUrl(OLLAMA_BASE_URL, '/api/tags');
   } catch (err) {
     return {
       name: 'embedding_ollama',

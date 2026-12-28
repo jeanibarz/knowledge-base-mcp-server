@@ -117,6 +117,13 @@ describe('TtyProgress when enabled', () => {
     expect(h.writes[1]).toMatch(/\(2s\)$/);
   });
 
+  it('clamps elapsed time to 0s when the clock steps backward (#1520)', () => {
+    const h = harness([10_000, 5_000]);
+    h.progress.start();
+    h.progress.tick();
+    expect(h.writes[1]).toMatch(/\(0s\)$/);
+  });
+
   it('animates via the scheduled timer callback', () => {
     const h = harness([0, 500]);
     h.progress.start();

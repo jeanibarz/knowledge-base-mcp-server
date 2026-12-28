@@ -234,15 +234,22 @@ async function statIndexSecurityEntry(
         warnings: [],
       };
     }
+    let exists = false;
+    try {
+      await fsp.lstat(candidate.path);
+      exists = true;
+    } catch {
+      exists = code === 'ELOOP';
+    }
     return {
       ...candidate,
-      exists: false,
-      kind: 'missing',
+      exists,
+      kind: 'other',
       mode_octal: null,
       uid: null,
       expected_uid: expectedUid,
       permission_status: 'skipped',
-      ownership_status: expectedUid === null ? 'skipped' : 'ok',
+      ownership_status: 'skipped',
       warnings: [`stat_failed: ${(err as Error).message}`],
     };
   }

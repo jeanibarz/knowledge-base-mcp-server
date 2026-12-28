@@ -126,16 +126,39 @@ export async function buildDoctorReport(
     checks.push({ name: 'active_model', status, detail: (err as Error).message });
   }
 
-  const index = await readIndexHealth(activeModelId);
-  const missingPointerDetail = index.binary_path === null && activeModelId !== null
+  let index: DoctorReport['index'];
+  let indexReadError: string | null = null;
+  try {
+    index = await readIndexHealth(activeModelId);
+  } catch (err) {
+    indexReadError = (err as Error).message;
+    index = {
+      path: process.env.FAISS_INDEX_PATH?.trim() || '',
+      binary_path: null,
+      version: null,
+      mtime: null,
+      type: null,
+      factory: null,
+      storage: {
+        active_version_bytes: null,
+        inactive_version_count: 0,
+        inactive_version_bytes: 0,
+        total_version_bytes: 0,
+        retention_previous_versions: 0,
+      },
+    };
+  }
+  const missingPointerDetail = indexReadError === null && index.binary_path === null && activeModelId !== null
     ? await describeMissingIndexPointer(activeModelId)
     : null;
   checks.push({
     name: 'index',
     status: index.binary_path === null ? 'error' : 'ok',
-    detail: index.binary_path === null
-      ? (missingPointerDetail ?? 'active model index is not built')
-      : `${index.version ?? 'unknown'} at ${index.mtime ?? 'unknown mtime'}`,
+    detail: indexReadError !== null
+      ? `index health probe failed: ${indexReadError}`
+      : index.binary_path === null
+        ? (missingPointerDetail ?? 'active model index is not built')
+        : `${index.version ?? 'unknown'} at ${index.mtime ?? 'unknown mtime'}`,
   });
   const indexSecurity = await readIndexSecurity(activeModelId, index.binary_path);
   const indexSecurityWarningCount = indexSecurity.entries
