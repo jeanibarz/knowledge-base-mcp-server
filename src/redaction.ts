@@ -51,7 +51,7 @@ const CHAIN_KEY_SOURCE =
   String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
 const CHAIN_KEY_FIND = new RegExp(CHAIN_KEY_SOURCE, 'gi');
 const CHAIN_KEY_NEXT = new RegExp(CHAIN_KEY_SOURCE, 'iy');
-const CHAIN_QUOTED_VALUE = /(['"])((?!\1)[^\r\n])+\1/y;
+const CHAIN_QUOTED_VALUE = /(["'])(?:\\.|(?!\1)[^\\\r\n])+\1/y;
 const CHAIN_BARE_VALUE = /[^\s'",}]+/y;
 // A collected value is redacted wherever it recurs, so it must look like a
 // credential: >= 8 characters with a letter and a digit (bare), or >= 8 inner
@@ -114,6 +114,21 @@ function collectChainValues(input: string): CollectedChainValues {
 
 const BARE_VALUE_TOKEN = /[^\s'",}]+/g;
 
+function findUnescapedQuote(input: string, quote: '"' | "'", start: number): number {
+  let pos = start;
+  while (pos < input.length) {
+    const idx = input.indexOf(quote, pos);
+    if (idx === -1) return -1;
+    let backslashes = 0;
+    for (let i = idx - 1; i >= start && input.charCodeAt(i) === 92; i--) {
+      backslashes++;
+    }
+    if (backslashes % 2 === 0) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
 function replaceQuotedChainValues(
   input: string,
   quote: '"' | "'",
@@ -128,7 +143,7 @@ function replaceQuotedChainValues(
   while (pos < input.length) {
     const open = input.indexOf(quote, pos);
     if (open === -1) break;
-    const close = input.indexOf(quote, open + 1);
+    const close = findUnescapedQuote(input, quote, open + 1);
     if (close === -1) break;
     const candidate = input.slice(open, close + 1);
     if (!candidate.includes('\n') && !candidate.includes('\r') && values.has(candidate)) {
@@ -196,7 +211,233 @@ const PEM_BEGIN_SOURCE = '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----';
 const PEM_END_SOURCE = '-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----';
 const PEM_BEGIN_RE = new RegExp(PEM_BEGIN_SOURCE);
 const PEM_TOKEN_RE = new RegExp(`(${PEM_BEGIN_SOURCE})|(${PEM_END_SOURCE})`, 'g');
-const PEM_TRUNCATED_BODY_RE = /(?:\r?\n[A-Za-z0-9+/=]{16,})+/y;
+// Support encrypted PEM headers (`Proc-Type:` / `DEK-Info:`) plus optional
+// indentation and markdown blockquote prefixes on truncated PEM bodies (#1501).
+const PEM_LINE_PREFIX = String.raw`[ \t]*(?:>[ \t]?)*`;
+const PEM_HEADER_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}(?:Proc-Type|DEK-Info)[ \t]*:[^\r\n]*`;
+const PEM_BASE64_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}[A-Za-z0-9+/=]{16,}`;
+const PEM_TRUNCATED_BODY_RE = new RegExp(
+  `[ \t]*(?:(?:${PEM_HEADER_LINE})+(?:\\r?\\n${PEM_LINE_PREFIX}(?=\\r?\\n|$))*(?:${PEM_BASE64_LINE})*|(?:${PEM_BASE64_LINE})+)`,
+  'y',
+);
+
+const SECRET_KEY_CORE =
+  String.raw`(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)`;
+const NESTED_JSON_SECRET_PREFIX_RE = new RegExp(
+  String.raw`((\\{7}|\\{3}|\\)"[A-Za-z0-9_-]{0,63}${SECRET_KEY_CORE}[A-Za-z0-9_-]{0,63}\2"\s*:\s*\2")`,
+  'gi',
+);
+const YAML_BLOCK_HEADER_RE = new RegExp(
+  String.raw`^([ \t]*(?:-[ \t]+)?)[A-Za-z0-9_.-]{0,63}${SECRET_KEY_CORE}[A-Za-z0-9_.-]{0,63}[ \t]*:[ \t]*([|>](?:[+-][1-9]?|[1-9][+-]?)?)[ \t]*(?:#[^\r\n]*)?$`,
+  'i',
+);
+const YAML_INDICATOR_RE = /^[|>](?:[+-][1-9]?|[1-9][+-]?)?$/;
+const MULTILINE_QUOTED_KV_RE = new RegExp(
+  String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(["'])`,
+  'gi',
+);
+
+// Scan JSON-escaped secret payloads (`{\"api_key\":\"...\"}`) linearly at
+// escaping depths 1, 2, and 3 (backslash runs of length 1, 3, or 7).
+function redactNestedJsonSecrets(
+  input: string,
+  preserveSentinel: (match: string, replacement: string) => string,
+): { text: string; count: number } {
+  NESTED_JSON_SECRET_PREFIX_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let out = '';
+  let lastCopied = 0;
+  let count = 0;
+  while ((match = NESTED_JSON_SECRET_PREFIX_RE.exec(input)) !== null) {
+    const prefix = match[1];
+    const bs = match[2].length;
+    const valStart = match.index + prefix.length;
+    let idx = valStart;
+    let closeQuoteStart = -1;
+    let closeQuoteEnd = -1;
+    while (idx < input.length) {
+      const ch = input.charCodeAt(idx);
+      if (ch === 10 || ch === 13) break;
+      if (ch === 34 /* '"' */) {
+        let backslashes = 0;
+        for (let b = idx - 1; b >= valStart && input.charCodeAt(b) === 92; b--) {
+          backslashes++;
+        }
+        if (backslashes < bs) break;
+        if ((backslashes - bs) % (2 * (bs + 1)) === 0) {
+          closeQuoteStart = idx - bs;
+          closeQuoteEnd = idx + 1;
+          break;
+        }
+      }
+      idx++;
+    }
+    if (closeQuoteStart <= valStart) continue;
+    const value = input.slice(valStart, closeQuoteStart);
+    if (value === REDACTION_PLACEHOLDER) {
+      NESTED_JSON_SECRET_PREFIX_RE.lastIndex = closeQuoteEnd;
+      continue;
+    }
+    const closeQuote = input.slice(closeQuoteStart, closeQuoteEnd);
+    const fullMatch = input.slice(match.index, closeQuoteEnd);
+    const rawReplacement = `${prefix}${REDACTION_PLACEHOLDER}${closeQuote}`;
+    out += input.slice(lastCopied, match.index);
+    out += preserveSentinel(fullMatch, rawReplacement);
+    lastCopied = closeQuoteEnd;
+    count++;
+    NESTED_JSON_SECRET_PREFIX_RE.lastIndex = closeQuoteEnd;
+  }
+  if (count === 0) return { text: input, count: 0 };
+  return { text: out + input.slice(lastCopied), count };
+}
+
+function lineIndentLength(line: string): number {
+  let i = 0;
+  while (i < line.length) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 32 && ch !== 9) break;
+    i++;
+  }
+  return i;
+}
+
+function isYamlBlockScalarHeader(fullText: string, valueOffset: number, bareValue: string): boolean {
+  if (!YAML_INDICATOR_RE.test(bareValue)) return false;
+  const lineStart = fullText.lastIndexOf('\n', Math.max(0, valueOffset - 1)) + 1;
+  const lineEndRaw = fullText.indexOf('\n', valueOffset);
+  if (lineEndRaw === -1) return false;
+  const lineEnd = lineEndRaw > lineStart && fullText.charCodeAt(lineEndRaw - 1) === 13
+    ? lineEndRaw - 1
+    : lineEndRaw;
+  const headerLine = fullText.slice(lineStart, lineEnd);
+  if (!YAML_BLOCK_HEADER_RE.test(headerLine)) return false;
+  const baseIndent = lineIndentLength(headerLine);
+  let pos = lineEndRaw + 1;
+  while (pos < fullText.length) {
+    const nextEndRaw = fullText.indexOf('\n', pos);
+    const nextEnd = nextEndRaw === -1 ? fullText.length : nextEndRaw;
+    const contentEnd = nextEnd > pos && fullText.charCodeAt(nextEnd - 1) === 13 ? nextEnd - 1 : nextEnd;
+    const line = fullText.slice(pos, contentEnd);
+    if (line.trim() !== '') {
+      return lineIndentLength(line) > baseIndent;
+    }
+    if (nextEndRaw === -1) break;
+    pos = nextEndRaw + 1;
+  }
+  return false;
+}
+
+// Collapse YAML literal/folded block scalars (`password: |` / `password: >`)
+// and their indented continuation lines into `[REDACTED]` (#1501). Runs after
+// PEM_BLOCK_RE so single-line rules keep line counts intact for #1456.
+function redactYamlBlockScalars(input: string): { text: string; count: number } {
+  if (!input.includes('|') && !input.includes('>')) return { text: input, count: 0 };
+  const rawLines = input.split('\n');
+  const out: string[] = [];
+  let count = 0;
+  let i = 0;
+  while (i < rawLines.length) {
+    const rawLine = rawLines[i];
+    const hasCr = rawLine.endsWith('\r');
+    const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+    const headerMatch = YAML_BLOCK_HEADER_RE.exec(line);
+    if (headerMatch === null) {
+      out.push(rawLine);
+      i++;
+      continue;
+    }
+    const baseIndent = lineIndentLength(line);
+    let lastContentIdx = -1;
+    let j = i + 1;
+    while (j < rawLines.length) {
+      const nextRaw = rawLines[j];
+      const nextLine = nextRaw.endsWith('\r') ? nextRaw.slice(0, -1) : nextRaw;
+      if (nextLine.trim() === '') {
+        j++;
+        continue;
+      }
+      if (lineIndentLength(nextLine) > baseIndent) {
+        lastContentIdx = j;
+        j++;
+        continue;
+      }
+      break;
+    }
+    if (lastContentIdx === -1) {
+      out.push(rawLine);
+      i++;
+      continue;
+    }
+    const indicatorIdx = line.indexOf(headerMatch[2], line.indexOf(':'));
+    const prefix = line.slice(0, indicatorIdx);
+    const tailCr = rawLines[lastContentIdx].endsWith('\r') ? '\r' : '';
+    out.push(`${prefix}${REDACTION_PLACEHOLDER}${tailCr}`);
+    count++;
+    i = lastContentIdx + 1;
+  }
+  if (count === 0) return { text: input, count: 0 };
+  return { text: out.join('\n'), count };
+}
+
+// Redact unclosed or multiline quoted `key_value_secret` assignments
+// (e.g. `password: "line1\nSECRET"`), stopping at an unescaped closing quote,
+// a blank line, or EOF (#1501). Runs after single-line rules and PEM_BLOCK_RE.
+function redactMultilineQuotedKeyValues(input: string): { text: string; count: number } {
+  MULTILINE_QUOTED_KV_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let out = '';
+  let lastCopied = 0;
+  let count = 0;
+  while ((match = MULTILINE_QUOTED_KV_RE.exec(input)) !== null) {
+    const prefix = match[1];
+    const quote = match[2];
+    const valStart = match.index + match[0].length;
+    if (valStart >= input.length || input[valStart] === quote) continue;
+    let idx = valStart;
+    let sawNewline = false;
+    let valEnd = input.length;
+    let closingQuote = '';
+    while (idx < input.length) {
+      const ch = input[idx];
+      if (ch === '\\') {
+        idx += idx + 1 < input.length ? 2 : 1;
+        continue;
+      }
+      if (ch === quote) {
+        valEnd = idx;
+        closingQuote = quote;
+        break;
+      }
+      if (ch === '\n' || ch === '\r') {
+        const afterEol = ch === '\r' && input[idx + 1] === '\n' ? idx + 2 : idx + 1;
+        let probe = afterEol;
+        while (probe < input.length && (input[probe] === ' ' || input[probe] === '\t')) probe++;
+        if (probe < input.length && (input[probe] === '\n' || input[probe] === '\r')) {
+          valEnd = idx;
+          break;
+        }
+        sawNewline = true;
+        idx = afterEol;
+        continue;
+      }
+      idx++;
+    }
+    const value = input.slice(valStart, valEnd);
+    const isUnclosedSingleLine = closingQuote === '' && !sawNewline && value.length > 0;
+    if (!sawNewline && !isUnclosedSingleLine) continue;
+    if (value === '' || value === REDACTION_PLACEHOLDER) {
+      MULTILINE_QUOTED_KV_RE.lastIndex = valEnd + closingQuote.length;
+      continue;
+    }
+    out += input.slice(lastCopied, match.index);
+    out += `${prefix}${quote}${REDACTION_PLACEHOLDER}${closingQuote}`;
+    lastCopied = valEnd + closingQuote.length;
+    count++;
+    MULTILINE_QUOTED_KV_RE.lastIndex = lastCopied;
+  }
+  if (count === 0) return { text: input, count: 0 };
+  return { text: out + input.slice(lastCopied), count };
+}
 
 // Linear-time PEM block scanner (#1500). Replaces the backtracking
 // `BEGIN(?:[\s\S]*?END|(?:\r?\n[A-Za-z0-9+/=]{16,})+)` regex, which degenerated
@@ -591,30 +832,36 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'json_secret',
-    /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")([^"]+)(")/gi,
+    /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")((?:\\.|[^"\\\r\n])+)(")/gi,
     (_match, prefix, _value, suffix) => `${prefix}${REDACTION_PLACEHOLDER}${suffix}`,
   );
+  const nestedJson = redactNestedJsonSecrets(text, preserveSentinel);
+  text = nestedJson.text;
+  if (nestedJson.count > 0) byType.json_secret = (byType.json_secret ?? 0) + nestedJson.count;
   apply(
     'dotenv_secret',
     // The identifier prefix stays mandatory so `api_key=…`-style bare names
     // keep the narrower key_value_secret whitespace-stop rather than eating
     // a whole line. The value keeps the original quote-aware, line-anchored
-    // semantics: an optional quote, then a run to end-of-line (or the
-    // matching quote), so an unquoted multi-word value like `correct horse
-    // battery staple` is fully covered — stopping at whitespace here would
-    // leak the tail.
-    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)([^\r\n'"]+)(\2)/gim,
-    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
+    // semantics while handling escaped quotes and unquoted values that
+    // contain quote characters (#1501).
+    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gim,
+    (_match, prefix, quote) =>
+      quote ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}` : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'dotenv_secret',
-    // Issue #1348 — `token`/`pwd` join the keyword list with an *optional*
+    // Issue #1348/#1501 — `token`/`pwd` join the keyword list with an *optional*
     // identifier prefix so bare `TOKEN=…`/`PWD=…` lines are scrubbed too.
     // Because both words are common prose (`MAX_TOKENS=512`, `PWD=/home/x`),
-    // the value is gated on a credential shape — ≥8 chars with a letter and
-    // a digit — before the same line-anchored EOL span applies.
-    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(['"]?)(?=[^\r\n'"]{8,})(?=[^\r\n'"]*[A-Za-z])(?=[^\r\n'"]*[0-9])([^\r\n'"]+)(\2)/gim,
-    (_match, prefix, quote, _value, suffix) => `${prefix}${quote}${REDACTION_PLACEHOLDER}${suffix}`,
+    // the credential-shape gate (≥8 chars with a letter and a digit) MUST stay
+    // in the regex so a non-credential line like `token=\n  token=` fails
+    // without consuming the next line's `token=` assignment.
+    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])(?=(?:\\.|(?!\2)[^\\\r\n]){8,})(?=(?:\\.|(?!\2)[^\\\r\n])*[A-Za-z])(?=(?:\\.|(?!\2)[^\\\r\n])*[0-9])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))(?=[^\r\n]{8,})(?=[^\r\n]*[A-Za-z])(?=[^\r\n]*[0-9])([^\r\n]+))/gim,
+    (_match, prefix, quote) =>
+      quote
+        ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}`
+        : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'key_value_secret',
@@ -622,28 +869,31 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // (`password=…`, `secret: …`), not just prefixed ones (`db_password=…`),
     // are scrubbed — matching the shapes the ingest scanner flags. The
     // leading `\b` still anchors the match to a word boundary.
-    // Issue #1348 — the value alternation first tries a quote-delimited run so
-    // `password="correct horse battery staple"` redacts the whole phrase, not
-    // just the first word; group 2 is the quote so the inner class can use
-    // the backreference to stop at the matching delimiter.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
-    (_match, prefix, quote) => `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`,
+    // Issue #1348/#1501 — the quoted branch is escape-aware so `\"` / `\'`
+    // inside a value does not cut off redaction; YAML block scalar indicators
+    // with indented continuations are left intact for `redactYamlBlockScalars`
+    // after `PEM_BLOCK_RE` runs.
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    (match, prefix, quote, _quotedValue, bare, offsetStr) => {
+      const offset = Number(offsetStr);
+      if (
+        bare !== undefined &&
+        isYamlBlockScalarHeader(text, offset + prefix.length, bare)
+      ) {
+        return match;
+      }
+      return `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`;
+    },
   );
   apply(
     'key_value_secret',
-    // Issue #1348 — bare `token`/`pwd` keywords, in any identifier position
+    // Issue #1348/#1501 — bare `token`/`pwd` keywords, in any identifier position
     // (`token=…`, `max_tokens=…`). These two words are common prose, so the
     // bare value uses a stricter shape than the other keywords: at least 8
-    // characters with a letter and a digit — `max_tokens=512`,
-    // `input tokens: 1200` and `pwd: /home/x` stay unredacted while real
-    // credential-shaped values are still caught. Quoted values keep the
-    // permissive span (a quoted assignment is an intentional secret shape).
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?!\2)[^\r\n])+\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    // characters with a letter and a digit. Quoted values are escape-aware.
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare) => {
-      if (
-        bare !== undefined &&
-        !(bare.length >= 8 && /[A-Za-z]/.test(bare) && /\d/.test(bare))
-      ) {
+      if (bare !== undefined && !hasCredentialShape(bare)) {
         return match;
       }
       return `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`;
@@ -689,6 +939,16 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   for (const marker of pemCont.continuations.keys()) {
     text = text.split(marker).join('');
   }
+
+  // Collapse YAML block scalars and unclosed/multiline quoted key-value
+  // secrets after PEM_BLOCK_RE so #1456 line-count alignment stays intact.
+  const yamlBlocks = redactYamlBlockScalars(text);
+  text = yamlBlocks.text;
+  if (yamlBlocks.count > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + yamlBlocks.count;
+
+  const multilineKv = redactMultilineQuotedKeyValues(text);
+  text = multilineKv.text;
+  if (multilineKv.count > 0) byType.key_value_secret = (byType.key_value_secret ?? 0) + multilineKv.count;
 
   // JSON Web Tokens: match the full three-segment header.payload.signature shape
   // (not just the `eyJ` header) to avoid over-redacting arbitrary base64 text.

@@ -909,4 +909,91 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       innerEndMain.text.includes('TRAILING_AFTER_INNER_END_1234567890'),
     );
   });
+
+  it('redacts escaped quotes, nested JSON secrets, multiline/YAML scalars, dotenv quotes, and encrypted/indented truncated PEMs (#1501)', () => {
+    // 1. Escaped quotes in json_secret, key_value_secret, and chained values.
+    const jsonEscaped = '{"api_key":"abc\\"FAKE_JSON_TAIL_12345"}';
+    expect(redactSecrets(jsonEscaped).text).toBe('{"api_key":"[REDACTED]"}');
+
+    const chainedEscaped = 'token: pwd: "abc\\"FAKE_CHAIN_TAIL_12345"';
+    expect(redactSecrets(chainedEscaped).text).not.toContain('FAKE_CHAIN_TAIL_12345');
+
+    const singleEscaped = "password: 'abc\\'FAKE_SINGLE_TAIL_12345'";
+    expect(redactSecrets(singleEscaped).text).toBe("password: '[REDACTED]'");
+
+    // 2. Nested JSON-escaped payloads (depth 1 and depth 2).
+    const nested1 = JSON.stringify({ payload: JSON.stringify({ api_key: 'NESTED_SECRET_12345' }) });
+    expect(redactSecrets(nested1).text).not.toContain('NESTED_SECRET_12345');
+    expect(redactSecrets(nested1).text).toContain('[REDACTED]');
+
+    const nestedWithEscapedQuote = JSON.stringify({
+      payload: JSON.stringify({ api_key: 'abc"NESTED_QUOTE_TAIL_67890' }),
+    });
+    expect(redactSecrets(nestedWithEscapedQuote).text).not.toContain('NESTED_QUOTE_TAIL_67890');
+
+    const nested2 = JSON.stringify({
+      outer: JSON.stringify({ inner: JSON.stringify({ api_key: 'DEEP_NESTED_SECRET_99' }) }),
+    });
+    expect(redactSecrets(nested2).text).not.toContain('DEEP_NESTED_SECRET_99');
+
+    // 3. Unclosed/multiline quoted key_value_secret.
+    const multilineUnclosed = 'password: "line1\nMULTILINE_SECRET_BODY"';
+    expect(redactSecrets(multilineUnclosed).text).not.toContain('MULTILINE_SECRET_BODY');
+    const multilineTrulyUnclosed = 'password: "line1\nUNCLOSED_SECRET_BODY\n\nkeep paragraph';
+    const multilineRes = redactSecrets(multilineTrulyUnclosed).text;
+    expect(multilineRes).not.toContain('UNCLOSED_SECRET_BODY');
+    expect(multilineRes).toContain('keep paragraph');
+
+    // 4. YAML literal and folded block scalars.
+    const yamlLiteral = 'password: |\n  YAML_LINE_ONE\n  YAML_LINE_TWO\nother: safe';
+    const yamlLiteralRes = redactSecrets(yamlLiteral).text;
+    expect(yamlLiteralRes).not.toContain('YAML_LINE_ONE');
+    expect(yamlLiteralRes).not.toContain('YAML_LINE_TWO');
+    expect(yamlLiteralRes).toContain('other: safe');
+
+    const yamlFolded = 'secret: >-\n  FOLDED_ONE\n\n  FOLDED_TWO\n\nnext: ok';
+    const yamlFoldedRes = redactSecrets(yamlFolded).text;
+    expect(yamlFoldedRes).not.toContain('FOLDED_ONE');
+    expect(yamlFoldedRes).not.toContain('FOLDED_TWO');
+    expect(yamlFoldedRes).toContain('next: ok');
+
+    // 5. Dotenv escaped quotes and unquoted values with quote chars.
+    expect(redactSecrets('FOO_SECRET="abc\\"DOTENV_TAIL_123"').text).toBe('FOO_SECRET="[REDACTED]"');
+    expect(redactSecrets('FOO_SECRET=abc"DOTENV_UNQUOTED_123').text).toBe('FOO_SECRET=[REDACTED]');
+    expect(redactSecrets('FOO_SECRET=""DOTENV_EMPTY_PREFIX_123').text).toBe('FOO_SECRET=[REDACTED]');
+    expect(redactSecrets('TOKEN=abc"12345678').text).toBe('TOKEN=[REDACTED]');
+
+    // 6. Encrypted and indented/blockquoted truncated PEM blocks.
+    const encPem = [
+      '-----BEGIN RSA PRIVATE KEY-----', // pragma: allowlist secret gitleaks:allow
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+      '',
+      'MIIEpAIBAAKCAQEA7uJ0j9mFq3Lr8sVt',
+    ].join('\n');
+    const encRes = redactSecrets(encPem).text;
+    expect(encRes).not.toContain('DEK-Info');
+    expect(encRes).not.toContain('MIIEpAIBAAKCAQEA');
+
+    const indentedPem = [
+      'key: |',
+      '  -----BEGIN RSA PRIVATE KEY-----', // pragma: allowlist secret gitleaks:allow
+      '  MIIEpAIBAAKCAQEA7uJ0j9mFq3Lr8sVt',
+      '  c2gtZWQyNTUxOQAAACD7uJ0j9mFq3Lr8',
+    ].join('\n');
+    const indentedRes = redactSecrets(indentedPem).text;
+    expect(indentedRes).not.toContain('MIIEpAIBAAKCAQEA');
+    expect(indentedRes).not.toContain('c2gtZWQyNTUxOQ');
+
+    const quotedPem = [
+      '> -----BEGIN RSA PRIVATE KEY-----', // pragma: allowlist secret gitleaks:allow
+      '> Proc-Type: 4,ENCRYPTED',
+      '> DEK-Info: AES-256-CBC,AABBCCDD',
+      '>',
+      '> MIIEpAIBAAKCAQEA7uJ0j9mFq3Lr8sVt',
+    ].join('\n');
+    const quotedRes = redactSecrets(quotedPem).text;
+    expect(quotedRes).not.toContain('DEK-Info');
+    expect(quotedRes).not.toContain('MIIEpAIBAAKCAQEA');
+  });
 });
