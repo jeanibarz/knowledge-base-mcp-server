@@ -252,12 +252,31 @@ export async function removeOrphanSidecars(
 ): Promise<string[]> {
   if (!(await kbDirIsHealthy(kbPath))) return [];
   const indexDir = path.join(kbPath, '.index');
-  const files: string[] = [];
-  await walkFiles(indexDir, files);
-  if (files.length === 0) return [];
+  let indexStat: import('fs').Stats;
+  try {
+    indexStat = await fsp.lstat(indexDir);
+  } catch (error: unknown) {
+    if (isGoneError(error)) return [];
+    throw error;
+  }
+  if (!indexStat.isDirectory()) return [];
 
   const removed: string[] = [];
   await withSidecarLock(async () => {
+    // Re-check under the lock so a symlink swap cannot slip between the
+    // fast pre-check and directory enumeration (cf. index-ledger-files.ts).
+    let lockedStat: import('fs').Stats;
+    try {
+      lockedStat = await fsp.lstat(indexDir);
+    } catch (error: unknown) {
+      if (isGoneError(error)) return;
+      throw error;
+    }
+    if (!lockedStat.isDirectory()) return;
+    const files: string[] = [];
+    await walkFiles(indexDir, files);
+    if (files.length === 0) return;
+
     for (const filePath of files) {
       const relative = path.relative(indexDir, filePath);
       const base = path.basename(filePath);
