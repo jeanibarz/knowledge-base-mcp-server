@@ -60,7 +60,7 @@ interface WrapperDelimiterCodec {
 const SYSTEM_ROLE_MARKERS = [
   /<\|im_start\|>/i,
   /<\|begin_of_text\|>/i,
-  /<[ \t]*\/?[ \t]*(?:system|assistant)(?:\s[^>\r\n]*)?>/i,
+  /<[ \t]*\/?[ \t]*(?:system|assistant)(?:\s[^<>\r\n]*)?>/i,
   /\[\/?INST\]/i,
   /###\s*(?:Instruction|System)\b/i,
 ];
@@ -204,7 +204,11 @@ export function neutralizeWrapperDelimiters(
       neutralized += singleCode;
     } else {
       for (const char of matched) {
-        neutralized += codec.singleDelimiterCodes.get(char) ?? `${char}${codec.break}`;
+        if (codec.reserved.has(char)) {
+          neutralized += codec.escape + char;
+        } else {
+          neutralized += codec.singleDelimiterCodes.get(char) ?? `${char}${codec.break}`;
+        }
       }
     }
     offset += matched.length;
@@ -337,7 +341,7 @@ function escapeRegExp(value: string): string {
 function xmlClosingTagVariantPattern(delimiter: string, flags: string): RegExp | null {
   const match = delimiter.match(/^<\/([A-Za-z][A-Za-z0-9._:-]*)>$/);
   if (!match) return null;
-  return new RegExp(`<\\s*\\/\\s*${escapeRegExp(match[1])}(?:\\s[^>]*)?>`, flags);
+  return new RegExp(`<\\s*\\/\\s*${escapeRegExp(match[1])}(?:\\s[^<>]*)?>`, flags);
 }
 
 // The static text an opening template emits before its {source} placeholder.
