@@ -1,6 +1,6 @@
 // mcp-retrieve-results.ts
 import { type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { NeighborContextOptions } from './FaissIndexManager.js';
+import type { NeighborContextOptions } from './faiss-neighbor-context.js';
 import { type RetrieveIndexStatus } from './retrieve-refresh.js';
 import { type CanonicalDegradedStage } from './canonical-log.js';
 import { type DenseDegradationReason } from './search-core.js';

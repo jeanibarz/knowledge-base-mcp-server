@@ -1,7 +1,7 @@
 // Last-index-update summary status and detail formatting.
 // Split out of cli-doctor.ts (issue #1356); behaviour is unchanged.
 
-import { type IndexUpdateSummary } from './FaissIndexManager.js';
+import { type IndexUpdateSummary } from './faiss-index-update-summary.js';
 import { HealthStatus } from './cli-doctor-types.js';
 
 export function indexUpdateCheckStatus(summary: IndexUpdateSummary): HealthStatus {

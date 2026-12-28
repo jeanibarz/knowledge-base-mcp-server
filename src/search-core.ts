@@ -12,7 +12,7 @@ import * as path from 'path';
 import { resolveFaissIndexBinaryPath } from './model-storage-layout.js';
 import { mapBounded, resolveFsConcurrency } from './bounded-concurrency.js';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './config/paths.js';
-import type { SearchResultDocument } from './FaissIndexManager.js';
+import type { SearchResultDocument } from './faiss-neighbor-context.js';
 import type { DenseDegradationReason } from './search-types.js';
 import type {
   FreshnessScanScope,

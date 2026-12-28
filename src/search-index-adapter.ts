@@ -11,6 +11,24 @@ export interface FaissSearchTimingSink {
   query_search_ms?: number;
 }
 
+export interface SimilaritySearchTiming extends FaissSearchTimingSink {
+  post_filter_ms?: number;
+  post_filter_kept?: number;
+  total_ms?: number;
+  fetch_k?: number;
+  /**
+   * Issue #283 — outcome of the metadata-sidecar predicate-pushdown
+   * fast-path. `unused` means the active filter did not benefit from the
+   * sidecar; `missing`/`stale` mean the sidecar did not exist or did not
+   * match `ntotal` (post-filter ladder ran). `hit` means the fast-path
+   * served the query without falling back. `miss_underflow` means we
+   * tried the fast-path but the targeted fetchK did not yield enough
+   * filtered hits and we fell through to the ladder.
+   */
+  sidecar_fast_path?: 'hit' | 'unused' | 'missing' | 'stale' | 'miss_underflow' | 'short_circuit';
+  sidecar_candidates?: number;
+}
+
 export interface QueryEmbeddingLookup {
   embedding: number[];
   status: QueryCacheLookupStatus;

@@ -2,7 +2,7 @@
 
 import {
   type SimilaritySearchTiming,
-} from './FaissIndexManager.js';
+} from './search-index-adapter.js';
 import {
   type ScoredDocument,
 } from './formatter.js';

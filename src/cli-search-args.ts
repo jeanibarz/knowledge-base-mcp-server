@@ -4,7 +4,7 @@ import * as path from 'path';
 import {
   MAX_NEIGHBOR_CONTEXT_WINDOW,
   type NeighborContextOptions,
-} from './FaissIndexManager.js';
+} from './faiss-neighbor-context.js';
 import {
   parseHybridRrfWeight,
   type HybridRrfWeights,

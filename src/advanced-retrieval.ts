@@ -1,4 +1,4 @@
-import type { SearchResultDocument } from './FaissIndexManager.js';
+import type { SearchResultDocument } from './faiss-neighbor-context.js';
 import { chunkIdFromMetadata } from './rrf.js';
 
 export const ADVANCED_RETRIEVAL_SCHEMA_VERSION = 'kb.search.advanced-retrieval.v1';

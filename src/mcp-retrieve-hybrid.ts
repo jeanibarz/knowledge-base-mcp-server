@@ -1,6 +1,7 @@
 // mcp-retrieve-hybrid.ts
 import { type CallToolResult, type TextContent } from '@modelcontextprotocol/sdk/types.js';
-import type { NeighborContextOptions, SimilaritySearchTiming } from './FaissIndexManager.js';
+import type { NeighborContextOptions } from './faiss-neighbor-context.js';
+import type { SimilaritySearchTiming } from './search-index-adapter.js';
 import { ActiveModelResolutionError, resolveActiveModel } from './model-resolution.js';
 import {
   FRONTMATTER_EXTRAS_WIRE_VISIBLE,
