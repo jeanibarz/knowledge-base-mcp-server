@@ -128,6 +128,14 @@ class MockFaissStore {
     return addDocumentsMock(...args);
   }
 
+  async delete({ ids }: { ids: string[] }) {
+    for (const id of ids) {
+      if (this.docstore._docs.delete(id)) {
+        this.index._n -= 1;
+      }
+    }
+  }
+
   async save(...args: unknown[]) {
     const [directory] = args as [string];
     const result = await saveMock(...args);
@@ -6841,5 +6849,199 @@ describe('FaissIndexManager RFC 023 — semantic content hash', () => {
     await t.manager.updateIndex('default');
     expect(t.manager.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
     expect(t.embeddedTexts().length).toBeGreaterThan(0);
+  });
+});
+
+describe('RFC 024 P4 regression guards', () => {
+  let prevQuiesce: string | undefined;
+
+  beforeEach(() => {
+    prevQuiesce = process.env.KB_REFRESH_QUIESCE_MS;
+    delete process.env.KB_REFRESH_QUIESCE_MS;
+    embedDocumentsMock.mockReset();
+    embedDocumentsMock.mockImplementation(async (texts: string[]) => texts.map(mockVectorForText));
+    embedQueryMock.mockReset();
+    embedQueryMock.mockImplementation(async (text: string) => mockVectorForText(text));
+    saveMock.mockReset();
+    addVectorsMock.mockReset();
+    loadMock.mockReset();
+  });
+
+  afterEach(() => {
+    if (prevQuiesce === undefined) delete process.env.KB_REFRESH_QUIESCE_MS;
+    else process.env.KB_REFRESH_QUIESCE_MS = prevQuiesce;
+    jest.resetModules();
+  });
+
+  it('preserves skipFreshnessManifestWrite asymmetry between freshnessMismatchRebuild and forceReindex deferrals', async () => {
+    const tempDir = await makeTempDir('kb-faiss-defer-asym-');
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    await fsp.writeFile(path.join(defaultKb, 'initial.md'), '# Initial\n\nStable document.\n');
+    const faissDir = path.join(tempDir, '.faiss');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    const freshnessFile = path.join(modelDirIn(faissDir), 'freshness.json');
+    const originalManifest = JSON.parse(await fsp.readFile(freshnessFile, 'utf-8')) as Record<string, unknown>;
+    const sentinelHash = '0'.repeat(64);
+    await fsp.writeFile(
+      freshnessFile,
+      JSON.stringify({ ...originalManifest, filter_hash: sentinelHash }, null, 2),
+      'utf-8',
+    );
+
+    // Add a freshly written file so quiescence defers both rebuilds.
+    process.env.KB_REFRESH_QUIESCE_MS = '60000';
+    await fsp.writeFile(path.join(defaultKb, 'fresh.md'), '# Fresh\n\nNot quiescent yet.\n');
+
+    // freshnessMismatchRebuild deferral sets skipFreshnessManifestWrite = true.
+    await manager.updateIndex();
+    const afterMismatchDefer = JSON.parse(await fsp.readFile(freshnessFile, 'utf-8')) as {
+      filter_hash: string;
+    };
+    expect(afterMismatchDefer.filter_hash).toBe(sentinelHash);
+
+    // forceReindex deferral leaves skipFreshnessManifestWrite = false.
+    await manager.updateIndex(undefined, { force: true });
+    const afterForceDefer = JSON.parse(await fsp.readFile(freshnessFile, 'utf-8')) as {
+      filter_hash: string;
+    };
+    expect(afterForceDefer.filter_hash).not.toBe(sentinelHash);
+  });
+
+  it('does not overwrite nested global failed summary when delegatedToGlobal throws (#1229)', async () => {
+    const tempDir = await makeTempDir('kb-faiss-delegated-throw-');
+    const kbDir = path.join(tempDir, 'kb');
+    const alphaKb = path.join(kbDir, 'alpha');
+    const betaKb = path.join(kbDir, 'beta');
+    await fsp.mkdir(alphaKb, { recursive: true });
+    await fsp.mkdir(betaKb, { recursive: true });
+    const alphaDoc = path.join(alphaKb, 'doc.md');
+    await fsp.writeFile(alphaDoc, '# Alpha\n\nOriginal paragraph.\n');
+    await fsp.writeFile(path.join(betaKb, 'other.md'), '# Beta\n\nOther content.\n');
+    const faissDir = path.join(tempDir, '.faiss');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    // Modify alphaDoc so scoped updateIndex('alpha') detects requiresFullRebuild
+    // and delegates to updateIndex(undefined, opts). Fail the nested embed call.
+    await fsp.writeFile(alphaDoc, '# Alpha\n\nUpdated paragraph triggering full rebuild.\n');
+    embedDocumentsMock.mockRejectedValue(new Error('global embed boom'));
+
+    await expect(manager.updateIndex('alpha')).rejects.toThrow('global embed boom');
+
+    const persisted = JSON.parse(
+      await fsp.readFile(lastIndexUpdatePathIn(faissDir), 'utf-8'),
+    ) as {
+      schema_version: string;
+      summary: { scope: string; status: string; failures: Array<{ phase: string; message: string }> };
+    };
+    expect(persisted.summary.scope).toBe('global');
+    expect(persisted.summary.status).toBe('failed');
+    expect(persisted.summary.failures[0]).toMatchObject({
+      phase: 'indexing',
+      message: expect.stringContaining('global embed boom'),
+    });
+  });
+
+  it('scopes embed/insert quarantine to the failing model on both primary and fallback insert paths (#1261)', async () => {
+    // Primary insert path (changedFileDocuments non-empty).
+    {
+      const tempDir = await makeTempDir('kb-faiss-model-scoped-primary-');
+      const kbDir = path.join(tempDir, 'kb');
+      const defaultKb = path.join(kbDir, 'default');
+      await fsp.mkdir(defaultKb, { recursive: true });
+      await fsp.writeFile(path.join(defaultKb, 'note.md'), '# Primary\n\nModel scoped primary.\n');
+
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+      process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+      process.env.EMBEDDING_PROVIDER = 'huggingface';
+      process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+      jest.resetModules();
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const { listIngestQuarantine, shouldRetryIngest } = await import('./ingest-quarantine.js');
+      const managerA = new FaissIndexManager();
+      const managerB = new FaissIndexManager({ provider: 'ollama', modelName: 'fallback-test-model' });
+      await managerA.initialize();
+      await managerB.initialize();
+
+      embedDocumentsMock.mockRejectedValueOnce(new Error('primary insert boom'));
+      await expect(managerB.updateIndex('default')).rejects.toThrow('primary insert boom');
+      expect(managerB.getLastIndexUpdateSummary()).toMatchObject({ files_changed: 1 });
+      expect(await listIngestQuarantine(defaultKb)).toEqual([
+        expect.objectContaining({ relative_path: 'note.md', model_id: managerB.modelId }),
+      ]);
+      await expect(shouldRetryIngest(defaultKb, 'note.md', { modelId: managerA.modelId }))
+        .resolves.toMatchObject({ retry: true, reason: 'no_record' });
+    }
+
+    // Fallback insert path (Loop 3: index starts loaded with deleted.md so
+    // rebuildFromEmptyIndex is false; deleting deleted.md empties the index in
+    // purgeDeletedSourceVectors, forcing Loop 3 on unchanged note.md).
+    {
+      const tempDir = await makeTempDir('kb-faiss-model-scoped-fallback-');
+      const kbDir = path.join(tempDir, 'kb');
+      const defaultKb = path.join(kbDir, 'default');
+      await fsp.mkdir(defaultKb, { recursive: true });
+      const deletedDoc = path.join(defaultKb, 'deleted.md');
+      await fsp.writeFile(deletedDoc, '# Deleted\n\nOnly initial vector.\n');
+
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+      process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+      process.env.EMBEDDING_PROVIDER = 'huggingface';
+      process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+      jest.resetModules();
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const { listIngestQuarantine, shouldRetryIngest } = await import('./ingest-quarantine.js');
+      const managerA = new FaissIndexManager();
+      const managerB = new FaissIndexManager({ provider: 'ollama', modelName: 'fallback-test-model' });
+      await managerA.initialize();
+      await managerB.initialize();
+      await managerB.updateIndex('default');
+
+      // Remove deleted.md so purgeDeletedSourceVectors empties the live store,
+      // and seed note.md with a matching hash sidecar (no chunk manifest) so
+      // Loop 1 marks it unchanged and Loop 3 performs the failing insert.
+      const content = '# Fallback\n\nModel scoped fallback.\n';
+      await fsp.rm(deletedDoc);
+      await fsp.writeFile(path.join(defaultKb, 'note.md'), content);
+      await fsp.mkdir(path.join(defaultKb, '.index'), { recursive: true });
+      await fsp.writeFile(path.join(defaultKb, '.index', 'note.md'), sha256Hex(content), 'utf-8');
+
+      embedDocumentsMock.mockRejectedValueOnce(new Error('fallback insert boom'));
+      await expect(managerB.updateIndex('default')).rejects.toThrow('fallback insert boom');
+      expect(managerB.getLastIndexUpdateSummary()).toMatchObject({
+        files_changed: 0,
+        files_unchanged: 1,
+        files_skipped: 0,
+      });
+      expect(await listIngestQuarantine(defaultKb)).toEqual([
+        expect.objectContaining({ relative_path: 'note.md', model_id: managerB.modelId }),
+      ]);
+      await expect(shouldRetryIngest(defaultKb, 'note.md', { modelId: managerA.modelId }))
+        .resolves.toMatchObject({ retry: true, reason: 'no_record' });
+    }
   });
 });

@@ -164,6 +164,23 @@ export async function withWriteLock<T>(
 }
 
 /**
+ * Return true when the current async execution flow holds `withWriteLock(resource)`.
+ */
+export function isWriteLockHeld(resource: string): boolean {
+  const currentLocks = heldWriteLocks.getStore();
+  return currentLocks?.has(path.resolve(resource)) === true;
+}
+
+/**
+ * Throw if the current async execution flow does not hold `withWriteLock(resource)`.
+ */
+export function assertWriteLockHeld(resource: string): void {
+  if (!isWriteLockHeld(resource)) {
+    throw new Error(`Expected write lock to be held for ${path.resolve(resource)}`);
+  }
+}
+
+/**
  * Test-only helper: the lockfile path that `withWriteLock(resource, ...)`
  * would create. Tests assert on its existence/non-existence to verify
  * acquire/release behavior.
