@@ -154,6 +154,35 @@ describe('budget diff rows', () => {
       '/repo/benchmarks/results/baseline-stub-node24-linux-x64.json',
     );
   });
+
+  it('flags regressions against a zero baseline using the absolute threshold', () => {
+    const zeroBaseline = reportWith({
+      coldIndexMs: 0,
+      indexStorage: {
+        bytes_per_vector: 0,
+        docstore_bytes: 0,
+        total_bytes: 0,
+        vector_binary_bytes: 0,
+        vectors: 600,
+      },
+    });
+    const current = reportWith({
+      coldIndexMs: 5_000,
+      indexStorage: {
+        bytes_per_vector: 100,
+        docstore_bytes: 50 * 1024 * 1024,
+        total_bytes: 100 * 1024 * 1024,
+        vector_binary_bytes: 50 * 1024 * 1024,
+        vectors: 600,
+      },
+    });
+
+    const rows = buildBudgetRows(zeroBaseline, current);
+
+    expect(row(rows, 'cold-index-ms')).toMatchObject({ status: 'fail' });
+    expect(row(rows, 'index-storage-total-bytes')).toMatchObject({ status: 'fail' });
+    expect(row(rows, 'index-storage-bytes-per-vector')).toMatchObject({ status: 'fail' });
+  });
 });
 
 function reportWith(overrides: {
@@ -199,8 +228,8 @@ function reportWith(overrides: {
               },
             ],
           },
-      index_storage: overrides.indexStorage === undefined && 'indexStorage' in overrides
-        ? undefined
+      index_storage: 'indexStorage' in overrides
+        ? overrides.indexStorage
         : baseReport.scenarios.index_storage,
     },
   };

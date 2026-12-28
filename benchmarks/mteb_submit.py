@@ -235,7 +235,7 @@ def extract_main_score(scores: dict[str, Any]) -> tuple[str, float]:
         if isinstance(entries, list) and entries:
             first = entries[0]
             value = first.get("main_score") if isinstance(first, dict) else None
-            if isinstance(value, (int, float)):
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
                 return split, float(value)
     return "unknown", 0.0
 

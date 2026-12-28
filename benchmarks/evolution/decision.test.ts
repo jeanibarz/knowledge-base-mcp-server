@@ -95,6 +95,24 @@ describe('kb evolution promotion decision', () => {
     });
     expect(delta?.improvement).toBeCloseTo(0.02);
   });
+
+  it('does not promote an exact zero-improvement tie when thresholds are omitted or zero', () => {
+    const decision = decideEvolutionPromotion({
+      champion: { arm: { id: 'champion' }, report: championReport },
+      candidates: [{ arm: { id: 'tied-candidate' }, report: championReport }],
+      generatedAt: new Date('2026-06-20T00:00:00.000Z'),
+      objective: {
+        metric_path: 'scenarios.warm_query.p95_ms',
+        direction: 'lower',
+      },
+      runId: 'iter-tie',
+    });
+
+    expect(decision.promoted).toBe(false);
+    expect(decision.winner).toBe('champion');
+    expect(decision.candidates[0].qualifies).toBe(false);
+    expect(decision.candidates[0].objective?.passed).toBe(false);
+  });
 });
 
 function reportWith(overrides: {

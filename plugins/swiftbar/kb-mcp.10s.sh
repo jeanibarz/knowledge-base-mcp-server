@@ -36,7 +36,14 @@ UPDATER="$REPO/plugins/swiftbar/update.sh"
 # wrapped in quotes: bash="/a b/x.sh" param1="/c d". Pick the quote char the
 # value does not contain.
 sbq() {
-  if [[ $1 == *\"* && $1 != *\'* ]]; then printf "'%s'" "$1"; else printf '"%s"' "$1"; fi
+  if [[ $1 == *\"* && $1 != *\'* ]]; then
+    printf "'%s'" "$1"
+  else
+    local v="$1"
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    printf '"%s"' "$v"
+  fi
 }
 
 # Remote version check — tracks the highest vetted swiftbar/v* release tag,
@@ -169,8 +176,8 @@ fi
 if [[ -f $BACKFILL_HELPER ]]; then
   echo "Context backfill${CTX_PENDING} | bash=$(sbq "$BACKFILL_HELPER") terminal=true refresh=true"
 fi
-echo "Restart | bash=/bin/launchctl param1=kickstart param2=-k param3=$DOMAIN terminal=false refresh=true"
-echo "Stop | bash=/bin/launchctl param1=bootout param2=$DOMAIN terminal=false refresh=true"
+echo "Restart | bash=/bin/launchctl param1=kickstart param2=-k param3=$(sbq "$DOMAIN") terminal=false refresh=true"
+echo "Stop | bash=/bin/launchctl param1=bootout param2=$(sbq "$DOMAIN") terminal=false refresh=true"
 echo "Start | bash=/bin/launchctl param1=bootstrap param2=gui/$(id -u) param3=$(sbq "$PLIST") terminal=false refresh=true"
 echo "---"
 echo "Open error log | bash=/usr/bin/open param1=-a param2=Console param3=$(sbq "$LOG_ERR") terminal=false"

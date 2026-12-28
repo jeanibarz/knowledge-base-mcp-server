@@ -105,7 +105,9 @@ export function readObjectiveDelta(
   const relativeImprovement = baselineValue === 0 ? null : improvement / Math.abs(baselineValue);
   const minAbsolute = objective.min_absolute_improvement ?? 0;
   const minRelative = objective.min_relative_improvement ?? 0;
-  const absolutePassed = improvement >= minAbsolute;
+  const absolutePassed = minAbsolute === 0 && minRelative === 0
+    ? improvement > 0
+    : improvement >= minAbsolute;
   const relativePassed = minRelative === 0 || (relativeImprovement !== null && relativeImprovement >= minRelative);
 
   return {

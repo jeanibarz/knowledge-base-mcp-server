@@ -115,17 +115,16 @@ out.INDEX = process.env.KB_FAISS_INDEX_PATH || out.INDEX || "";
 out.KBROOT = process.env.KB_KB_ROOT || out.KBROOT || "";
 out.NODE = process.env.KB_MCP_NODE || out.NODE || "node";
 
-for (const [k, v] of Object.entries(out)) {
-  console.log(`${k}=${JSON.stringify(v)}`);
+const shQuote = (v) => "\x27" + String(v).replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+for (const k of ["PORT", "BIND", "REPO", "INDEX", "KBROOT", "NODE"]) {
+  if (Object.prototype.hasOwnProperty.call(out, k)) {
+    console.log(`${k}=${shQuote(out[k])}`);
+  }
 }
 ' "$KBYAML")"
 
-PORT="$(echo "$RESOLVED" | sed -n 's/^PORT="\(.*\)"$/\1/p')"
-BIND="$(echo "$RESOLVED" | sed -n 's/^BIND="\(.*\)"$/\1/p')"
-REPO="$(echo "$RESOLVED" | sed -n 's/^REPO="\(.*\)"$/\1/p')"
-INDEX="$(echo "$RESOLVED" | sed -n 's/^INDEX="\(.*\)"$/\1/p')"
-KBROOT="$(echo "$RESOLVED" | sed -n 's/^KBROOT="\(.*\)"$/\1/p')"
-NODE="$(echo "$RESOLVED" | sed -n 's/^NODE="\(.*\)"$/\1/p')"
+PORT="" BIND="" REPO="" INDEX="" KBROOT="" NODE=""
+eval "$RESOLVED"
 # `.git` is a directory in a normal clone but a FILE in a git worktree, so test
 # with -e. When the plist/config gave no usable checkout, fall back to the
 # repo this installer is being run from (plugins/swiftbar/../..).

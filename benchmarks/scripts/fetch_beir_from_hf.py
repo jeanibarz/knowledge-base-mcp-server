@@ -157,6 +157,15 @@ def _read_parquet_shards(repo: str, files: list[str], revision: str = "main") ->
     return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
 
 
+def _is_missing(value: object) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, (str, bytes, list, dict, tuple, set)):
+        return False
+    missing = pd.isna(value)
+    return bool(missing) if not hasattr(missing, "__len__") else False
+
+
 def _write_jsonl(df: pd.DataFrame, fields: list[str], dest: str) -> int:
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     # NOTE: do not use df.itertuples() — it renames leading-underscore columns
@@ -167,11 +176,11 @@ def _write_jsonl(df: pd.DataFrame, fields: list[str], dest: str) -> int:
             obj = {}
             for k in fields:
                 v = d.get(k, "")
-                if v is None:
+                if _is_missing(v):
                     v = ""
                 obj[k] = v
             obj["_id"] = str(obj["_id"])
-            f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            f.write(json.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n")
             n += 1
     return n
 

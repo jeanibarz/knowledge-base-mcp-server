@@ -576,6 +576,17 @@ check "space in repo -> backfill bash= quoted" "echo \"\$out\" | grep -qF 'bash=
 check "space in plist path -> Start param3 quoted" "echo \"\$out\" | grep '^Start' | grep -qF 'param3=\"$TMP/home sp/x.plist\" terminal'"
 check "space in HOME -> log param3 quoted" "echo \"\$out\" | grep '^Open error log' | grep -qF 'param3=\"$TMP/home sp/Library/Logs/knowledge-base-mcp.err.log\"'"
 
+# Label with spaces and plist with both quote chars must stay valid SwiftBar params.
+QENV="$TMP/qenv"
+cat > "$QENV" <<'EOF'
+KB_MCP_LABEL='ai.kb.my service'
+KB_MCP_PLIST='a'\''b"c.plist'
+EOF
+out=$(env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" KB_MENUBAR_ENV="$QENV" "$TMP/fakerepo/plugins/swiftbar/kb-mcp.10s.sh" 2>/dev/null)
+check "Restart quotes DOMAIN" "echo \"\$out\" | grep '^Restart' | grep -qF 'param3=\"gui/$(id -u)/ai.kb.my service\" terminal'"
+check "Stop quotes DOMAIN" "echo \"\$out\" | grep '^Stop' | grep -qF 'param2=\"gui/$(id -u)/ai.kb.my service\" terminal'"
+check "sbq escapes inner double quote when both quotes present" "echo \"\$out\" | grep '^Start' | grep -qF 'param3=\"a'\''b\\\"c.plist\" terminal'"
+
 echo "== update.sh: fetched file with bad syntax aborts =="
 cat > "$TMP/bin/curl" <<STUB
 #!/bin/sh
@@ -668,6 +679,26 @@ env -i HOME="$HOME2" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
   "$HERE/install.sh" >/dev/null 2>&1
 check "KB_MCP_PORT env override wins over plist" "grep -q '^KB_MCP_PORT=9876' \"$TMP/env3\""
 
+# Backslash in FAISS_INDEX_PATH must not acquire JSON-escape doubling.
+HOME_BS="$TMP/home_bs"; mkdir -p "$HOME_BS/Library/LaunchAgents"
+cat > "$HOME_BS/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<PLIST
+<?xml version="1.0"?>
+<plist version="1.0"><dict>
+  <key>EnvironmentVariables</key><dict>
+    <key>FAISS_INDEX_PATH</key><string>$TMP/faiss\\idx</string>
+  </dict>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>$REPOA/build/index.js</string>
+  </array>
+</dict></plist>
+PLIST
+env -i HOME="$HOME_BS" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
+  KB_PLUGIN_DST="$TMP/dst_bs" KB_MENUBAR_ENV="$TMP/env_bs" KB_SWIFTBAR_APP="$FAKE_APP" \
+  "$HERE/install.sh" >/dev/null 2>&1
+check "backslash in FAISS_INDEX_PATH round-trips without JSON escape doubling" \
+  "source \"$TMP/env_bs\" && [[ \"\$KB_FAISS_INDEX_PATH\" == '$TMP/faiss\\idx' ]]"
+
 # No resolvable repo anywhere -> clear error, nonzero exit, nothing written.
 HOME3="$TMP/home3"; mkdir -p "$HOME3/Library/LaunchAgents"
 cat > "$HOME3/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<'PLIST'
@@ -738,6 +769,15 @@ check "legacy helpers/ + stale helper copies removed" \
 ln -s "$DST/dead-target" "$DST/kb-mcp.10s.sh"
 env KB_PLUGIN_DST="$DST" KB_MENUBAR_ENV="$TMP/env-gone" "$HERE/uninstall.sh" >/dev/null 2>&1 || true
 check "dangling plugin symlink removed" "[[ ! -L \"$DST/kb-mcp.10s.sh\" ]]"
+
+# Custom KB_PLUGIN_DST and KB_MCP_PLIST recorded in menubar.env must be honoured.
+DST_CUSTOM="$TMP/custom-plugins"; mkdir -p "$DST_CUSTOM"
+ln -sf "$HERE/kb-mcp.10s.sh" "$DST_CUSTOM/kb-mcp.10s.sh"
+ENV_CUSTOM="$TMP/env-custom"
+printf 'KB_PLUGIN_DST=%q\nKB_MCP_PLIST=%q\n' "$DST_CUSTOM" "/custom/path/custom.plist" > "$ENV_CUSTOM"
+out=$(env KB_MENUBAR_ENV="$ENV_CUSTOM" "$HERE/uninstall.sh" 2>&1)
+check "uninstall sources custom KB_PLUGIN_DST from menubar.env" "[[ ! -L \"$DST_CUSTOM/kb-mcp.10s.sh\" && ! -f \"$ENV_CUSTOM\" ]]"
+check "uninstall prints custom KB_MCP_PLIST from menubar.env" "echo \"\$out\" | grep -qF '/custom/path/custom.plist'"
 
 echo "== kb-mcp-uninstall.sh (stubbed osascript) =="
 cat > "$TMP/bin/osascript" <<'STUB'

@@ -17,6 +17,11 @@ class ExtractMainScoreTests(unittest.TestCase):
         self.assertEqual(split, "unknown")
         self.assertEqual(score, 0.0)
 
+    def test_ignores_boolean_main_score(self) -> None:
+        split, score = mteb_submit.extract_main_score({"test": [{"main_score": True}]})
+        self.assertEqual(split, "unknown")
+        self.assertEqual(score, 0.0)
+
 
 class BuildRecordTests(unittest.TestCase):
     def test_folds_per_task_json_into_one_record(self) -> None:

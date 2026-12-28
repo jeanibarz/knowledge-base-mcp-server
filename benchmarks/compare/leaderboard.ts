@@ -180,13 +180,13 @@ export async function renderLeaderboard(input: LeaderboardInput): Promise<string
   }).join('');
 
   return template
-    .replace(/\{\{TITLE\}\}/g, escHtml('BEIR retrieval leaderboard (local reproductions)'))
-    .replace('{{META}}', `Generated ${escHtml(input.generatedAt)} • ${input.runs.length} run(s) • ${modes.length} mode(s)`)
-    .replace('{{HEADLINE_HEAD}}', headHtml)
-    .replace('{{HEADLINE_ROWS}}', headlineRows || '<tr><td colspan="99" class="note">no runs</td></tr>')
-    .replace('{{DELTAG_HEAD}}', headHtml)
-    .replace('{{DELTAG_ROWS}}', deltaGRows || '<tr><td colspan="99" class="note">no runs</td></tr>')
-    .replace('{{PROVENANCE_ROWS}}', provenanceRows || '<tr><td colspan="8" class="note">no runs</td></tr>');
+    .replace(/\{\{TITLE\}\}/g, () => escHtml('BEIR retrieval leaderboard (local reproductions)'))
+    .replace('{{META}}', () => `Generated ${escHtml(input.generatedAt)} • ${input.runs.length} run(s) • ${modes.length} mode(s)`)
+    .replace('{{HEADLINE_HEAD}}', () => headHtml)
+    .replace('{{HEADLINE_ROWS}}', () => headlineRows || '<tr><td colspan="99" class="note">no runs</td></tr>')
+    .replace('{{DELTAG_HEAD}}', () => headHtml)
+    .replace('{{DELTAG_ROWS}}', () => deltaGRows || '<tr><td colspan="99" class="note">no runs</td></tr>')
+    .replace('{{PROVENANCE_ROWS}}', () => provenanceRows || '<tr><td colspan="8" class="note">no runs</td></tr>');
 }
 
 async function loadTemplate(): Promise<string> {

@@ -83,6 +83,12 @@ class ReplayConfigTests(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertEqual(json.loads(output_path.read_text(encoding="utf-8")), {"chunk": "768"})
 
+    def test_read_metric_rejects_boolean_values(self) -> None:
+        with self.assertRaises(TypeError):
+            optuna_tune.read_metric({"metrics": {"score": True}}, "metrics.score")
+        with self.assertRaises(TypeError):
+            optuna_tune.read_metric({"metrics": {"score": False}}, "metrics.score")
+
 
 if __name__ == "__main__":
     unittest.main()
