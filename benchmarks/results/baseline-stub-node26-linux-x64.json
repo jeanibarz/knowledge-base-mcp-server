@@ -131,9 +131,9 @@
     },
     "index_storage": {
       "vector_binary_bytes": 153645,
-      "docstore_bytes": 634987,
-      "total_bytes": 788632,
-      "bytes_per_vector": 1314.39,
+      "docstore_bytes": 657187,
+      "total_bytes": 810832,
+      "bytes_per_vector": 1351.39,
       "vectors": 600
     }
   },
