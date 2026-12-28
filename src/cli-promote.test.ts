@@ -124,6 +124,21 @@ describe('parsePromoteArgs', () => {
     ])).toThrow(/expected YYYY-MM-DD/);
   });
 
+  it.each(['2026-99-99', '2026-02-31', '2026-02-29', '2026-00-10'])(
+    'rejects impossible calendar date %s for --last-verified-at (#1519)',
+    (date) => {
+      expect(() => parsePromoteArgs([
+        '--kb=ops', '--path=a.md', '--tier=working', `--last-verified-at=${date}`,
+      ])).toThrow(/invalid --last-verified-at/);
+    },
+  );
+
+  it('accepts leap day 2024-02-29 for --last-verified-at (#1519)', () => {
+    expect(parsePromoteArgs([
+      '--kb=ops', '--path=a.md', '--tier=working', '--last-verified-at=2024-02-29',
+    ]).lastVerifiedAt).toBe('2024-02-29');
+  });
+
   it('rejects unknown flags and stray positional args', () => {
     expect(() => parsePromoteArgs(['--kb=ops', '--query=x', '--zzz'])).toThrow('unknown flag');
     expect(() => parsePromoteArgs(['--kb=ops', '--query=x', 'positional'])).toThrow('unexpected argument');

@@ -95,7 +95,11 @@ _kb() {
   value_prefix=""
 
   _kb_compgen() {
+    local had_noglob=0
+    [[ $- == *f* ]] && had_noglob=1
+    set -f
     COMPREPLY=( $(compgen -W "$1" -- "$cur") )
+    (( had_noglob )) || set +f
     if [[ -n "$value_prefix" ]]; then
       local i
       for i in "\${!COMPREPLY[@]}"; do
@@ -118,7 +122,7 @@ ${dynamicCases}      *)
         command kb list 2>/dev/null
         ;;
       model)
-        command kb models list 2>/dev/null | awk '/^\\*/ { print $2; next } /^[^([]/ { print $1 }'
+        command kb models list 2>/dev/null | awk 'NF == 0 { exit } /^\\*/ { print $2; next } /^[^([]/ { print $1 }'
         ;;
       llm_profile)
         command kb llm status 2>/dev/null | awk '/^[A-Za-z0-9_.-]+[[:space:]]/ { print $1 }'
@@ -148,11 +152,14 @@ ${dynamicCases}      *)
     [[ -n "$values" ]] || return 1
     original_cur="$cur"
     cur="$value_cur"
-    if [[ -n "$value_prefix" ]]; then
-      values="$(printf '%s\\n' $values | sed "s#^#$value_prefix#")"
-      cur="$value_prefix$value_cur"
-    fi
-    _kb_compgen "$values"
+    COMPREPLY=()
+    local line
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      if [[ "$line" == "$value_cur"* ]]; then
+        COMPREPLY+=("$line")
+      fi
+    done <<< "$values"
     cur="$original_cur"
     return 0
   }
@@ -221,7 +228,7 @@ ${dynamicCases}      *)
         command kb list 2>/dev/null
         ;;
       model)
-        command kb models list 2>/dev/null | awk '/^\\*/ { print $2; next } /^[^([]/ { print $1 }'
+        command kb models list 2>/dev/null | awk 'NF == 0 { exit } /^\\*/ { print $2; next } /^[^([]/ { print $1 }'
         ;;
       llm_profile)
         command kb llm status 2>/dev/null | awk '/^[A-Za-z0-9_.-]+[[:space:]]/ { print $1 }'
@@ -470,7 +477,7 @@ function dynamicFishCommand(commandName: string, option: CompletionOption): stri
   const kind = dynamicCompletionKind(commandName, option);
   if (kind === 'kb') return "'(kb list 2>/dev/null)'";
   if (kind === 'model') {
-    return "'(kb models list 2>/dev/null | awk '\\''/^\\\\*/ { print $2; next } /^[^([]/ { print $1 }'\\'')'";
+    return "'(kb models list 2>/dev/null | awk '\\''NF == 0 { exit } /^\\\\*/ { print $2; next } /^[^([]/ { print $1 }'\\'')'";
   }
   if (kind === 'llm_profile') {
     return "'(kb llm status 2>/dev/null | awk '\\''/^[A-Za-z0-9_.-]+[[:space:]]/ { print $1 }'\\'')'";

@@ -66,4 +66,25 @@ describe('kb llm probe', () => {
     expect(output.detail).toContain("expected provider 'openrouter', resolved 'fake'");
     expect(output.detail).toContain("expected model 'deepseek/deepseek-v4-flash', resolved 'kb-fake-llm'");
   });
+
+  it('exits 2 on invalid flags and rejects empty status --profile= (#1519)', async () => {
+    await expect(runLlm(['status', '--bogus'])).resolves.toBe(2);
+    expect(stderr).toContain('unknown flag: --bogus');
+
+    stderr = '';
+    await expect(runLlm(['status', '--profile='])).resolves.toBe(2);
+    expect(stderr).toContain('empty --profile value');
+
+    stderr = '';
+    await expect(runLlm(['probe', '--expect-provider'])).resolves.toBe(2);
+    expect(stderr).toContain('--expect-provider requires a value');
+
+    stderr = '';
+    await expect(runLlm(['install', '--profile=a', '--runner=llama-server', '--bin=/x', '--model=/m', '--port=0'])).resolves.toBe(2);
+    expect(stderr).toContain('invalid --port');
+
+    stderr = '';
+    await expect(runLlm(['reap', 'extra'])).resolves.toBe(2);
+    expect(stderr).toContain('unexpected argument: extra');
+  });
 });

@@ -60,4 +60,14 @@ describe('kb capture write policy', () => {
     expect(r2.code).toBe(2);
     expect(r2.stderr).toContain('--note requires a value');
   });
+
+  it('rejects --language values containing newlines or backticks (#1519)', () => {
+    const r1 = runCli(['capture', '--kb=project', '--append=a.md', '--language=js\n```\nINJECTED', '--', 'echo', 'hi'], {});
+    expect(r1.code).toBe(2);
+    expect(r1.stderr).toContain('invalid --language');
+
+    const r2 = runCli(['capture', '--kb=project', '--append=a.md', '--language=ts`bad', '--', 'echo', 'hi'], {});
+    expect(r2.code).toBe(2);
+    expect(r2.stderr).toContain('invalid --language');
+  });
 });

@@ -50,6 +50,7 @@ interface CommandResult {
 }
 
 const DEFAULT_MAX_BYTES = 64 * 1024;
+const LANGUAGE_HINT_RE = /^[A-Za-z0-9_+.-]+$/;
 
 const LANGUAGE_BY_EXT: Record<string, string> = {
   json: 'json',
@@ -314,6 +315,11 @@ function validateCaptureArgs(args: CaptureArgs): void {
   }
   if (args.command.length === 0) {
     throw new Error('missing command after "--"');
+  }
+  if (args.language !== undefined && !LANGUAGE_HINT_RE.test(args.language)) {
+    throw new Error(
+      `invalid --language: ${JSON.stringify(args.language)} (allowed characters: A-Za-z0-9_+.-)`,
+    );
   }
 }
 

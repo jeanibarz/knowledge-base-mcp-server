@@ -292,12 +292,12 @@ export function parseSearchArgs(rest: string[]): SearchArgs {
     }
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = n; continue;
     }
     if (raw.startsWith('--candidate-pool-k=')) {
       const n = Number(raw.slice('--candidate-pool-k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --candidate-pool-k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidate-pool-k: ${raw}`);
       out.candidatePoolK = n; continue;
     }
     if (raw.startsWith('--format=')) {

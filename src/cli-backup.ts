@@ -4,7 +4,10 @@ import * as crypto from 'crypto';
 import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { backendForIndexType, resolveIndexType, type SearchIndexType } from './config/indexing.js';
 import { assertSufficientDiskSpace, directorySizeBytes } from './disk-preflight.js';
+import { FAISS_INDEX_FILENAME } from './faiss-store-layout.js';
+import { HNSW_INDEX_FILENAME } from './hnsw-index-adapter.js';
 
 const OPEN_READ_NOFOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 const COPY_CHUNK_BYTES = 64 * 1024;
@@ -128,7 +131,7 @@ export function parseBackupArgs(rest: readonly string[]): BackupArgs {
 
 export async function createBackup(args: BackupArgs): Promise<BackupResult> {
   const { FAISS_INDEX_PATH } = await import('./config/paths.js');
-  const { modelDir } = await import('./model-storage-layout.js');
+  const { modelDir, readStoredIndexType } = await import('./model-storage-layout.js');
   const { resolveActiveModel } = await import('./model-resolution.js');
   const { withWriteLock } = await import('./write-lock.js');
   const outputDir = path.resolve(args.outputDir);
@@ -147,7 +150,9 @@ export async function createBackup(args: BackupArgs): Promise<BackupResult> {
       await assertRequiredModelFiles(modelId);
       const activeVersion = await readActiveIndexTarget(modelDirPath);
       const versionDir = path.join(modelDirPath, activeVersion);
-      await assertRequiredIndexFiles(versionDir);
+      const indexType = await readStoredIndexType(modelId);
+      const indexFilename = await resolveVersionIndexFilename(versionDir, indexType);
+      await assertRequiredIndexFiles(versionDir, indexFilename);
 
       // #908 — disk-space preflight. Backup copies the active version and
       // model-root sidecars into a sibling tmp dir before rename; refuse
@@ -321,7 +326,7 @@ export async function validateBackupDirectory(backupDir: string): Promise<Backup
       await handle.close().catch(() => undefined);
     }
   }
-  assertRequiredBackupFiles(manifest);
+  await assertRequiredBackupFiles(manifest, backupDir);
   return manifest;
 }
 
@@ -376,7 +381,7 @@ async function assertNoIncompleteModelState(modelId: string): Promise<void> {
 }
 
 async function assertRequiredModelFiles(modelId: string): Promise<void> {
-  const { modelDir } = await import('./model-storage-layout.js');
+  const { modelDir, readStoredIndexType } = await import('./model-storage-layout.js');
   const filePath = path.join(modelDir(modelId), 'model_name.txt');
   try {
     const st = await fsp.stat(filePath);
@@ -404,8 +409,8 @@ export async function readActiveIndexTarget(modelDirPath: string): Promise<strin
   return target;
 }
 
-async function assertRequiredIndexFiles(versionDir: string): Promise<void> {
-  for (const name of ['faiss.index', 'docstore.json', INDEX_INTEGRITY_MANIFEST_FILENAME]) {
+async function assertRequiredIndexFiles(versionDir: string, indexFilename: string): Promise<void> {
+  for (const name of [indexFilename, 'docstore.json', INDEX_INTEGRITY_MANIFEST_FILENAME]) {
     const filePath = path.join(versionDir, name);
     try {
       const st = await fsp.stat(filePath);
@@ -414,6 +419,41 @@ async function assertRequiredIndexFiles(versionDir: string): Promise<void> {
       throw new Error(`active index is incomplete: ${name} is missing from ${versionDir}: ${(err as Error).message}`);
     }
   }
+}
+
+function indexFilenameForBackend(backend: 'faiss' | 'hnsw'): string {
+  return backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
+}
+
+function indexFilenameFromManifestValue(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  if (value.backend === 'hnsw' || value.backend === 'faiss') {
+    return indexFilenameForBackend(value.backend);
+  }
+  if (value.index_type === 'hnsw' || value.index_type === 'flat' || value.index_type === 'sq8') {
+    return indexFilenameForBackend(backendForIndexType(value.index_type));
+  }
+  return null;
+}
+
+async function resolveVersionIndexFilename(
+  versionDir: string,
+  fallbackIndexType: SearchIndexType,
+): Promise<string> {
+  const integrityPath = path.join(versionDir, INDEX_INTEGRITY_MANIFEST_FILENAME);
+  try {
+    const handle = await openRegularFileNoFollow(integrityPath, INDEX_INTEGRITY_MANIFEST_FILENAME);
+    try {
+      const parsed: unknown = JSON.parse(await handle.readFile('utf-8'));
+      const resolved = indexFilenameFromManifestValue(parsed);
+      if (resolved !== null) return resolved;
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  } catch {
+    // Missing, unreadable, or malformed integrity.json falls back to index-type.txt.
+  }
+  return indexFilenameForBackend(backendForIndexType(fallbackIndexType));
 }
 
 async function copyPath(source: string, destination: string): Promise<void> {
@@ -495,14 +535,50 @@ async function checksumFiles(root: string): Promise<BackupManifestFile[]> {
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function assertRequiredBackupFiles(manifest: BackupManifest): void {
+async function assertRequiredBackupFiles(manifest: BackupManifest, backupDir: string): Promise<void> {
   const paths = new Set(manifest.files.map((file) => file.path));
   const versionRel = manifestVersionRel(manifest.model_id, manifest.active_version);
+  const integrityRel = path.posix.join(versionRel, INDEX_INTEGRITY_MANIFEST_FILENAME);
+  const indexTypeRel = manifestFileRel(manifest.model_id, 'index-type.txt');
+  let indexFilename: string | null = null;
+  if (paths.has(integrityRel)) {
+    try {
+      const handle = await openRegularFileNoFollow(
+        path.join(backupDir, ...integrityRel.split('/')),
+        integrityRel,
+      );
+      try {
+        indexFilename = indexFilenameFromManifestValue(JSON.parse(await handle.readFile('utf-8')));
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    } catch {
+      // Fall through to index-type.txt / faiss.index default.
+    }
+  }
+  if (indexFilename === null && paths.has(indexTypeRel)) {
+    try {
+      const handle = await openRegularFileNoFollow(
+        path.join(backupDir, ...indexTypeRel.split('/')),
+        indexTypeRel,
+      );
+      try {
+        indexFilename = indexFilenameForBackend(
+          backendForIndexType(resolveIndexType(await handle.readFile('utf-8'))),
+        );
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    } catch {
+      // Fall through to faiss.index default.
+    }
+  }
+  const requiredIndexFilename = indexFilename ?? FAISS_INDEX_FILENAME;
   for (const rel of [
     manifestFileRel(manifest.model_id, 'model_name.txt'),
-    path.posix.join(versionRel, 'faiss.index'),
+    path.posix.join(versionRel, requiredIndexFilename),
     path.posix.join(versionRel, 'docstore.json'),
-    path.posix.join(versionRel, INDEX_INTEGRITY_MANIFEST_FILENAME),
+    integrityRel,
   ]) {
     if (!paths.has(rel)) throw new Error(`partial backup: required file is missing from manifest: ${rel}`);
   }

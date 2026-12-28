@@ -284,4 +284,45 @@ describe('kb backup', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  // Issue #1519 — HNSW indexes use hnsw.index instead of faiss.index.
+  it('creates and validates backups for HNSW index stores', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-backup-hnsw-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const { modelDir, versionDir } = await seedModel(faissDir);
+      const hnswBytes = 'hnsw-index.v3';
+      const docstoreBytes = await fsp.readFile(path.join(versionDir, 'docstore.json'), 'utf-8');
+      await fsp.rm(path.join(versionDir, 'faiss.index'));
+      await fsp.writeFile(path.join(versionDir, 'hnsw.index'), hnswBytes, 'utf-8');
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      await fsp.writeFile(
+        path.join(versionDir, 'integrity.json'),
+        `${JSON.stringify({
+          schema_version: 'kb.index-integrity.v1',
+          written_at: '2026-06-12T00:00:00.000Z',
+          model_id: MODEL_ID,
+          backend: 'hnsw',
+          index_type: 'hnsw',
+          files: {
+            'hnsw.index': { sha256: sha256(hnswBytes) },
+            'docstore.json': { sha256: sha256(docstoreBytes) },
+          },
+        }, null, 2)}\n`,
+        'utf-8',
+      );
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const backup = await freshBackupModule(faissDir);
+
+      const result = await backup.createBackup({ outputDir, modelId: MODEL_ID });
+      expect(result.manifest.files.map((file) => file.path)).toContain(
+        `models/${MODEL_ID}/index.v3/hnsw.index`,
+      );
+      const validated = await backup.validateBackupDirectory(outputDir);
+      expect(validated.model_id).toBe(MODEL_ID);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

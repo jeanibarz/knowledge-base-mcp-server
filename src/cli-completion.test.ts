@@ -222,6 +222,69 @@ complete -c kb -n '__fish_seen_subcommand_from completion' -l 'help' -s 'h' -d '
     expect(runBashCompletion(dynamicCommands, 'COMP_WORDS=(kb ask --llm-profile loc)', 'kb ask --llm-profile=loc')).toContain('local-research-agent');
     expect(runBashCompletion(dynamicCommands, 'COMP_WORDS=(kb llm --profile qw)', 'kb llm --profile=qw')).toContain('qwen');
   });
+
+  // Issue #1519 — stop model awk at blank line and avoid globbing dynamic values.
+  it('does not leak downgrade-hazard prose or expand globs in bash dynamic completions', () => {
+    const dynamicCommands: CompletionCommand[] = [
+      {
+        name: 'ask',
+        summary: 'Ask a question',
+        usage: ['kb ask <query> [options]'],
+        options: [
+          { flags: ['--kb'], value: '<name>', description: 'Scope retrieval to one knowledge base.' },
+          { flags: ['--model'], value: '<id>', description: 'Override the active embedding model.' },
+        ],
+      },
+    ];
+    const result = spawnSync('bash', ['-c', [
+      'tmpbin="$(mktemp -d)"',
+      'workdir="$(mktemp -d)"',
+      'trap \'rm -rf "$tmpbin" "$workdir"\' EXIT',
+      'touch "$workdir/LEAKED_FILE_A" "$workdir/LEAKED_FILE_B"',
+      'cat > "$tmpbin/kb" <<\'EOS\'',
+      '#!/usr/bin/env bash',
+      'if [[ "$1" == "list" ]]; then',
+      '  printf "%s\\n" "notes" "*"',
+      'elif [[ "$1 $2" == "models list" ]]; then',
+      '  printf "%s\\n" "* ollama__nomic-embed-text  ollama  nomic-embed-text  [downgrade-hazard]" "" "[downgrade-hazard] models have BOTH the RFC-014 versioned layout and the legacy" "faiss.index/ directory. Downgrading will silently ignore any embeddings added" "since the upgrade. Run rm -rf to" "reclaim disk and clear the hazard."',
+      'fi',
+      'EOS',
+      'chmod +x "$tmpbin/kb"',
+      'cd "$workdir"',
+      'export PATH="$tmpbin:$PATH"',
+      'eval "$KB_COMPLETION_SCRIPT"',
+      'COMP_WORDS=(kb ask --model "")',
+      'COMP_CWORD=3',
+      "COMP_LINE='kb ask --model='",
+      'COMP_POINT=${#COMP_LINE}',
+      '_kb',
+      'printf "MODEL:%s\\n" "${COMPREPLY[@]}"',
+      'COMP_WORDS=(kb ask --kb "")',
+      'COMP_CWORD=3',
+      "COMP_LINE='kb ask --kb='",
+      'COMP_POINT=${#COMP_LINE}',
+      '_kb',
+      'printf "KB:%s\\n" "${COMPREPLY[@]}"',
+    ].join('\n')], {
+      env: {
+        PATH: process.env.PATH ?? '',
+        KB_COMPLETION_SCRIPT: generateCompletionScript('bash', dynamicCommands),
+      },
+      encoding: 'utf-8',
+    });
+
+    if (result.error) throw result.error;
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('MODEL:ollama__nomic-embed-text');
+    expect(result.stdout).not.toContain('faiss.index/');
+    expect(result.stdout).not.toContain('since');
+    expect(result.stdout).not.toContain('reclaim');
+    expect(result.stdout).toContain('KB:notes');
+    expect(result.stdout).toContain('KB:*');
+    expect(result.stdout).not.toContain('LEAKED_FILE_A');
+    expect(result.stdout).not.toContain('LEAKED_FILE_B');
+  });
 });
 
 function runBashCompletion(commands: CompletionCommand[], compWordsAssignment: string, compLine: string): string[] {

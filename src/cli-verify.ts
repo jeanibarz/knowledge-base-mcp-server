@@ -4,20 +4,20 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { resolveActiveModel } from './model-resolution.js';
 import {
-  modelDir,
-  modelsRoot,
-  readModelIndexStorage,
-} from './model-storage-layout.js';
-import {
   FAISS_INDEX_PATH,
   KNOWLEDGE_BASES_ROOT_DIR,
 } from './config/paths.js';
+import {
+  backendForIndexType,
+  type SearchIndexType,
+} from './config/indexing.js';
 import {
   INGEST_EXCLUDE_PATHS,
   INGEST_EXTRA_EXTENSIONS,
 } from './config/ingest.js';
 import { calculateSHA256, pathExists } from './file-utils.js';
 import {
+  FAISS_INDEX_FILENAME,
   INDEX_INTEGRITY_MANIFEST_FILENAME,
   INDEX_INTEGRITY_MANIFEST_SCHEMA_VERSION,
   parseIndexVersionDirName,
@@ -25,6 +25,13 @@ import {
   resolveIndexVersionRetention,
   type IndexIntegrityManifest,
 } from './faiss-store-layout.js';
+import { HNSW_INDEX_FILENAME } from './hnsw-index-adapter.js';
+import {
+  modelDir,
+  modelsRoot,
+  readModelIndexStorage,
+  readStoredIndexType,
+} from './model-storage-layout.js';
 import { readChunkManifest } from './file-ingest.js';
 import { KNOWN_INDEX_LEDGER_FILES } from './index-ledger-files.js';
 import { enumerateIngestableKbFiles, listKnowledgeBases } from './kb-fs.js';
@@ -269,8 +276,10 @@ async function verifyModelVersions(args: {
   denseChunksByKb: Record<string, number>;
 }): Promise<void> {
   let storage;
+  let modelIndexType: SearchIndexType;
   try {
     storage = await readModelIndexStorage(args.modelId);
+    modelIndexType = await readStoredIndexType(args.modelId);
   } catch (err) {
     args.findings.push({
       severity: 'corruption',
@@ -294,7 +303,14 @@ async function verifyModelVersions(args: {
 
   for (const version of selected) {
     const versionPath = path.join(args.modelPath, version.version);
-    const result = await verifyVersionDir(args.modelId, version.version, version.active, versionPath, args.findings);
+    const result = await verifyVersionDir(
+      args.modelId,
+      version.version,
+      version.active,
+      versionPath,
+      modelIndexType,
+      args.findings,
+    );
     args.checkedVersions.push(result);
     if (version.active && result.dense_chunks !== null) {
       const docstore = await readDocstore(path.join(versionPath, 'docstore.json'));
@@ -310,9 +326,9 @@ async function verifyVersionDir(
   version: string,
   active: boolean,
   versionPath: string,
+  modelIndexType: SearchIndexType,
   findings: IntegrityFinding[],
 ): Promise<IntegrityVersionReport> {
-  const faissPath = path.join(versionPath, 'faiss.index');
   const docstorePath = path.join(versionPath, 'docstore.json');
   const manifestPath = path.join(versionPath, INDEX_INTEGRITY_MANIFEST_FILENAME);
   const report: IntegrityVersionReport = {
@@ -324,15 +340,16 @@ async function verifyVersionDir(
     dense_chunks: null,
   };
 
-  const manifest = await readIntegrityManifest(manifestPath, findings);
-  if (manifest === null) {
+  const manifestResult = await readIntegrityManifest(manifestPath, findings);
+  const manifest = manifestResult.status === 'ok' ? manifestResult.manifest : null;
+  if (manifestResult.status === 'missing') {
     findings.push({
       severity: 'drift',
       code: 'INTEGRITY_MANIFEST_MISSING',
       path: manifestPath,
       detail: 'index version has no integrity manifest; rebuild or resave the index to persist cryptographic hashes',
     });
-  } else if (manifest.model_id !== modelId) {
+  } else if (manifest !== null && manifest.model_id !== modelId) {
     findings.push({
       severity: 'corruption',
       code: 'INTEGRITY_MANIFEST_MODEL_MISMATCH',
@@ -341,10 +358,15 @@ async function verifyVersionDir(
     });
   }
 
+  const indexFilename = manifest !== null
+    ? indexFilenameForManifest(manifest)
+    : indexFilenameForBackend(backendForIndexType(modelIndexType));
+  const indexPath = path.join(versionPath, indexFilename);
+
   report.faiss_sha256 = await verifyHashedFile({
-    label: 'faiss.index',
-    filePath: faissPath,
-    expected: manifest?.files['faiss.index'].sha256 ?? null,
+    label: indexFilename,
+    filePath: indexPath,
+    expected: manifest?.files[indexFilename]?.sha256 ?? null,
     findings,
   });
   report.docstore_sha256 = await verifyHashedFile({
@@ -359,23 +381,29 @@ async function verifyVersionDir(
   return report;
 }
 
+type IntegrityManifestReadResult =
+  | { status: 'ok'; manifest: IndexIntegrityManifest }
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+  | { status: 'malformed' };
+
 async function readIntegrityManifest(
   manifestPath: string,
   findings: IntegrityFinding[],
-): Promise<IndexIntegrityManifest | null> {
+): Promise<IntegrityManifestReadResult> {
   let raw: string;
   try {
     raw = await fsp.readFile(manifestPath, 'utf-8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' };
     findings.push({
       severity: 'corruption',
       code: 'INTEGRITY_MANIFEST_UNREADABLE',
       path: manifestPath,
       detail: (err as Error).message,
     });
-    return null;
+    return { status: 'unreadable' };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -386,9 +414,9 @@ async function readIntegrityManifest(
         path: manifestPath,
         detail: 'manifest JSON does not match kb.index-integrity.v1',
       });
-      return null;
+      return { status: 'malformed' };
     }
-    return parsed;
+    return { status: 'ok', manifest: parsed };
   } catch (err) {
     findings.push({
       severity: 'corruption',
@@ -396,21 +424,36 @@ async function readIntegrityManifest(
       path: manifestPath,
       detail: `manifest is not valid JSON: ${(err as Error).message}`,
     });
-    return null;
+    return { status: 'malformed' };
   }
+}
+
+function indexFilenameForBackend(backend: 'faiss' | 'hnsw'): string {
+  return backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
+}
+
+function indexFilenameForManifest(value: { backend?: unknown; index_type?: unknown }): string {
+  if (value.backend === 'hnsw' || value.backend === 'faiss') {
+    return indexFilenameForBackend(value.backend);
+  }
+  if (value.index_type === 'hnsw' || value.index_type === 'flat' || value.index_type === 'sq8') {
+    return indexFilenameForBackend(backendForIndexType(value.index_type));
+  }
+  return FAISS_INDEX_FILENAME;
 }
 
 function isIntegrityManifest(value: unknown): value is IndexIntegrityManifest {
   if (!isRecord(value)) return false;
   const files = value.files;
+  const indexFilename = indexFilenameForManifest(value);
   return (
     value.schema_version === INDEX_INTEGRITY_MANIFEST_SCHEMA_VERSION &&
     typeof value.written_at === 'string' &&
     typeof value.model_id === 'string' &&
     isRecord(files) &&
-    isRecord(files['faiss.index']) &&
-    typeof files['faiss.index'].sha256 === 'string' &&
-    isSha256(files['faiss.index'].sha256) &&
+    isRecord(files[indexFilename]) &&
+    typeof files[indexFilename].sha256 === 'string' &&
+    isSha256(files[indexFilename].sha256) &&
     isRecord(files['docstore.json']) &&
     typeof files['docstore.json'].sha256 === 'string' &&
     isSha256(files['docstore.json'].sha256)

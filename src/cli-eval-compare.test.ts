@@ -225,6 +225,43 @@ describe('runCompareEval', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  // Issue #1519 — HNSW version dirs are valid for --compare-index.
+  it('accepts HNSW version dirs identified by integrity.json or sibling index-type.txt', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-eval-compare-hnsw-'));
+    try {
+      const beforeDir = path.join(tmp, 'index.v1');
+      const afterDir = path.join(tmp, 'index.v2');
+      await fsp.mkdir(beforeDir, { recursive: true });
+      await fsp.mkdir(afterDir, { recursive: true });
+      await fsp.writeFile(path.join(beforeDir, 'hnsw.index'), 'fake-hnsw-1');
+      await fsp.writeFile(path.join(beforeDir, 'docstore.json'), '{}');
+      await fsp.writeFile(
+        path.join(beforeDir, 'integrity.json'),
+        JSON.stringify({ backend: 'hnsw', index_type: 'hnsw', files: {} }),
+      );
+      await fsp.writeFile(path.join(tmp, 'index-type.txt'), 'hnsw\n');
+      await fsp.writeFile(path.join(afterDir, 'hnsw.index'), 'fake-hnsw-2');
+      await fsp.writeFile(path.join(afterDir, 'docstore.json'), '{}');
+
+      const manager = fakeManager({
+        [beforeDir]: [doc('a.md', 0.1)],
+        [afterDir]: [doc('b.md', 0.2)],
+      });
+      const report = await runCompareEval({
+        manager,
+        fixture: fixture(),
+        before: beforeDir,
+        after: afterDir,
+        defaultK: 10,
+        defaultThreshold: 2,
+        defaultMode: 'dense',
+      });
+      expect(report.case_count).toBe(1);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('formatCompareReportMarkdown', () => {

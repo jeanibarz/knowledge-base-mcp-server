@@ -49,6 +49,7 @@ describe('parseCompareArgs', () => {
 
   it('rejects invalid --k', () => {
     expect(() => parseCompareArgs(['q', 'a', 'b', '--k=0'])).toThrow('invalid --k');
+    expect(() => parseCompareArgs(['q', 'a', 'b', '--k=1e308'])).toThrow('invalid --k');
   });
 
   it('rejects missing positionals', () => {
