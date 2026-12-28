@@ -4225,6 +4225,66 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(result.isError).toBeUndefined();
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain('LEXICAL_PARTIAL_QUERY');
+    expect(text).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((result as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+    expect((result as { structuredContent?: Record<string, unknown> }).structuredContent?.degraded).toBeUndefined();
+
+    // Zero-hit partial failure (#1459): caller must still see that scope coverage was incomplete.
+    // Avoid overlapping tokens like "lexical" or "query" with the surviving document text.
+    const emptyPartial = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1459',
+      search_mode: 'lexical',
+    });
+    expect(emptyPartial.isError).toBeUndefined();
+    const emptyPartialText = (emptyPartial.content[0] as { text: string }).text;
+    expect(emptyPartialText).toContain('_No similar results found._');
+    expect(emptyPartialText).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((emptyPartial as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+    expect((emptyPartial as { structuredContent?: Record<string, unknown> }).structuredContent?.degraded).toBeUndefined();
+
+    // Repair the broken index and repeat the same absent query: no notice or coverage metadata.
+    await fsp.rm(path.join(lexicalDir, 'index.json'), { force: true });
+    const healthyEmpty = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1459',
+      search_mode: 'lexical',
+    });
+    expect(healthyEmpty.isError).toBeUndefined();
+    const healthyEmptyText = (healthyEmpty.content[0] as { text: string }).text;
+    expect(healthyEmptyText).toContain('_No similar results found._');
+    expect(healthyEmptyText).not.toContain('Partial lexical coverage');
+    expect((healthyEmpty as { structuredContent?: Record<string, unknown> }).structuredContent?.lexical_coverage).toBeUndefined();
+  });
+
+  it('handleRetrieveKnowledge reports partial lexical coverage when the second scoped KB fails with zero hits (#1459)', async () => {
+    const tempDir = await setRetrieveEnv();
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'healthy index lives here.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'broken index lives here.\n');
+    const lexicalDir = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'beta');
+    await fsp.mkdir(lexicalDir, { recursive: true });
+    await fsp.writeFile(path.join(lexicalDir, 'index.json'), '{not-json', 'utf-8');
+
+    const server = await freshServer();
+    const result = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1459',
+      search_mode: 'lexical',
+    });
+
+    expect(result.isError).toBeUndefined();
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('_No similar results found._');
+    expect(text).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((result as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+    expect((result as { structuredContent?: Record<string, unknown> }).structuredContent?.degraded).toBeUndefined();
   });
 
   it('handleRetrieveKnowledge resolves search_mode "auto" to hybrid for a code-token query (#973)', async () => {

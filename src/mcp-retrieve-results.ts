@@ -69,6 +69,29 @@ export function withDegradationSummary<T extends CallToolResult>(
   } as T;
 }
 
+/**
+ * Issue #1459 — count-only coverage metadata attached when a scoped lexical
+ * fan-out succeeds for at least one KB and fails for at least one other KB.
+ */
+export interface LexicalCoverage {
+  scoped: number;
+  failed: number;
+}
+
+export function withLexicalCoverage<T extends CallToolResult>(
+  result: T,
+  coverage: LexicalCoverage | undefined,
+): T {
+  if (coverage === undefined) return result;
+  return {
+    ...result,
+    structuredContent: {
+      ...((result as { structuredContent?: Record<string, unknown> }).structuredContent ?? {}),
+      lexical_coverage: coverage,
+    },
+  } as T;
+}
+
 export function withIndexStatus<T extends CallToolResult>(
   result: T,
   status: RetrieveIndexStatus | undefined,
