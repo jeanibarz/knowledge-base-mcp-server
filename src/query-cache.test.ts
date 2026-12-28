@@ -808,4 +808,39 @@ describe('global queryEmbeddingCache single-flight wiring (#1027)', () => {
       await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
     }
   });
+
+  it('returns distinct array copies across singleFlight callers and does not cache empty/NaN vectors (#1511)', async () => {
+    const indexPath = await tempIndexPath('kb-query-cache-sf-nan-');
+    try {
+      const cache = new QueryEmbeddingCache({ indexPath, enabled: true, singleFlight: true });
+      let release!: (embedding: number[]) => void;
+      const pending = new Promise<number[]>((resolve) => { release = resolve; });
+      const embedValid = jest.fn(async () => pending);
+
+      const firstP = cache.getOrCompute({ modelId: 'fake__one', query: 'shared', embed: embedValid });
+      const secondP = cache.getOrCompute({ modelId: 'fake__one', query: 'shared', embed: embedValid });
+      release([1, 2, 3]);
+      const [first, second] = await Promise.all([firstP, secondP]);
+      expect(embedValid).toHaveBeenCalledTimes(1);
+      expect(first.embedding).not.toBe(second.embedding);
+      first.embedding[0] = 999;
+      expect(second.embedding[0]).toBe(1);
+
+      const nanEmbed = jest.fn(async () => [NaN, 1]);
+      const nanFirst = await cache.getOrCompute({ modelId: 'fake__one', query: 'nan-vec', embed: nanEmbed });
+      const nanSecond = await cache.getOrCompute({ modelId: 'fake__one', query: 'nan-vec', embed: nanEmbed });
+      expect(nanFirst.status).toBe('miss');
+      expect(nanSecond.status).toBe('miss');
+      expect(nanEmbed).toHaveBeenCalledTimes(2);
+
+      const emptyEmbed = jest.fn(async () => []);
+      const emptyFirst = await cache.getOrCompute({ modelId: 'fake__one', query: 'empty-vec', embed: emptyEmbed });
+      const emptySecond = await cache.getOrCompute({ modelId: 'fake__one', query: 'empty-vec', embed: emptyEmbed });
+      expect(emptyFirst.status).toBe('miss');
+      expect(emptySecond.status).toBe('miss');
+      expect(emptyEmbed).toHaveBeenCalledTimes(2);
+    } finally {
+      await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
+    }
+  });
 });

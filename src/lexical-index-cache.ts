@@ -3,8 +3,10 @@ import { LexicalIndex, lexicalIndexFilePath } from './lexical-index.js';
 
 interface LexicalIndexMetadata {
   exists: boolean;
-  mtimeMs: number;
-  size: number;
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  size: bigint;
 }
 
 interface CacheEntry {
@@ -131,12 +133,18 @@ export class LexicalIndexCache {
 
   private async readMetadata(kbName: string): Promise<LexicalIndexMetadata> {
     try {
-      const stat = await fsp.stat(lexicalIndexFilePath(kbName));
-      return { exists: true, mtimeMs: stat.mtimeMs, size: stat.size };
+      const stat = await fsp.stat(lexicalIndexFilePath(kbName), { bigint: true });
+      return {
+        exists: true,
+        dev: stat.dev,
+        ino: stat.ino,
+        mtimeNs: stat.mtimeNs,
+        size: stat.size,
+      };
     } catch (error) {
       const code = (error as FsError | undefined)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {
-        return { exists: false, mtimeMs: 0, size: 0 };
+        return { exists: false, dev: 0n, ino: 0n, mtimeNs: 0n, size: 0n };
       }
       throw error;
     }
@@ -148,5 +156,11 @@ export class LexicalIndexCache {
 }
 
 function sameMetadata(a: LexicalIndexMetadata, b: LexicalIndexMetadata): boolean {
-  return a.exists === b.exists && a.mtimeMs === b.mtimeMs && a.size === b.size;
+  return (
+    a.exists === b.exists &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.mtimeNs === b.mtimeNs &&
+    a.size === b.size
+  );
 }
