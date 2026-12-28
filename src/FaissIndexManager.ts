@@ -96,7 +96,7 @@ import {
   type MetadataSidecar,
   type MetadataSidecarRow,
 } from './metadata-sidecar.js';
-import { queryEmbeddingCache, type QueryCacheLookupStatus, type QueryCacheTelemetry } from './query-cache.js';
+import { queryEmbeddingCache } from './query-cache.js';
 import { withSidecarLock, withWriteLock } from './write-lock.js';
 import { FaissStoreAdapter, type EmbeddedDocumentsBatch } from './faiss-store-adapter.js';
 import { HnswIndexAdapter } from './hnsw-index-adapter.js';
@@ -105,7 +105,7 @@ import {
   isCheckableSource,
   removeOrphanSidecars,
 } from './deleted-sources.js';
-import type { SearchIndexAdapter } from './search-index-adapter.js';
+import type { SearchIndexAdapter, SimilaritySearchTiming } from './search-index-adapter.js';
 import {
   IngestQuarantineSnapshot,
   recordIngestFailure,
@@ -177,6 +177,7 @@ export {
   type SearchResultDocument,
 } from './faiss-neighbor-context.js';
 export { progressiveFetchSizes } from './faiss-search-windows.js';
+export type { SimilaritySearchTiming } from './search-index-adapter.js';
 
 /**
  * RFC 013 §4.7 — atomic write for `model_name.txt`. Per-model file:
@@ -265,29 +266,6 @@ export interface InitializeOptions {
    * this; every other writer gets a typed error instead of a silent rebuild.
    */
   allowRebuild?: boolean;
-}
-
-export interface SimilaritySearchTiming {
-  embed_query_ms?: number;
-  faiss_search_ms?: number;
-  query_search_ms?: number;
-  post_filter_ms?: number;
-  post_filter_kept?: number;
-  total_ms?: number;
-  fetch_k?: number;
-  query_cache?: QueryCacheLookupStatus | 'unavailable';
-  query_cache_telemetry?: QueryCacheTelemetry;
-  /**
-   * Issue #283 — outcome of the metadata-sidecar predicate-pushdown
-   * fast-path. `unused` means the active filter did not benefit from the
-   * sidecar; `missing`/`stale` mean the sidecar did not exist or did not
-   * match `ntotal` (post-filter ladder ran). `hit` means the fast-path
-   * served the query without falling back. `miss_underflow` means we
-   * tried the fast-path but the targeted fetchK did not yield enough
-   * filtered hits and we fell through to the ladder.
-   */
-  sidecar_fast_path?: 'hit' | 'unused' | 'missing' | 'stale' | 'miss_underflow' | 'short_circuit';
-  sidecar_candidates?: number;
 }
 
 export interface SimilaritySearchOptions {

@@ -8,7 +8,7 @@
 
 import type { ExtractionCacheInventory } from './extraction-cache.js';
 import type { KbFilesystemEnumerationDiagnostics } from './kb-fs.js';
-import type { IndexUpdateSummary } from './FaissIndexManager.js';
+import type { IndexUpdateSummary } from './faiss-index-update-summary.js';
 import type { KbStatsDenseSearchLatencySummary } from './kb-stats.js';
 import type { AnswerCacheStats } from './ask-answer-cache.js';
 import type { LlmCallMetricsSnapshot, ProviderCallSnapshot } from './metrics-recording.js';

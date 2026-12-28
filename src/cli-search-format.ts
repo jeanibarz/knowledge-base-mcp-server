@@ -2,7 +2,7 @@
 
 import {
   type SimilaritySearchTiming,
-} from './FaissIndexManager.js';
+} from './search-index-adapter.js';
 import {
   FRONTMATTER_EXTRAS_WIRE_VISIBLE,
   KB_EDITOR_URI,
