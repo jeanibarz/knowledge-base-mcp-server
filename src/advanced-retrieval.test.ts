@@ -139,4 +139,27 @@ describe('advanced retrieval operators', () => {
       'ops/keep.md',
     ]);
   });
+
+  it('deduplicates repeated chunk IDs within a single positive pool keeping the best rank (#1513)', () => {
+    const best = doc('1', 'ops/best.md', 'unique best hit', 0.1);
+    const dup = doc('2', 'ops/dup.md', 'repeated lower hit', 0.2);
+    const out = applyAdvancedRetrieval([
+      { role: 'primary', query: 'candidate', results: [best, dup, dup, dup] },
+    ], {
+      k: 2,
+      candidateK: 20,
+      diverse: false,
+      plusQueries: [],
+      antiQueries: [],
+      minusQueries: [],
+    });
+
+    expect(out.results.map((entry) => entry.metadata.relativePath)).toEqual([
+      'ops/best.md',
+      'ops/dup.md',
+    ]);
+    const dupSignal = out.metadata.result_signals.find((s) => s.source === 'ops/dup.md');
+    expect(dupSignal?.component_ranks['primary:candidate']).toBe(2);
+    expect(dupSignal?.positive_support).toBeCloseTo(0.5, 6);
+  });
 });

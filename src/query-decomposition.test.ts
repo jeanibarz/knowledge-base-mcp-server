@@ -481,4 +481,32 @@ describe('LLM query decomposition — outbound redaction (issue #1348)', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('does not inflate retrieverQueryCount for duplicate chunk IDs in one subquery (#1513)', async () => {
+    const result = await runQueryDecomposition({
+      query: 'single query test',
+      k: 2,
+      budget: defaultQueryDecompositionBudget({ maxSubqueries: 1, maxIterations: 1, maxTotalCandidates: 10 }),
+      provider: {
+        name: 'stub',
+        async decompose() {
+          return [];
+        },
+        async judgeSufficiency() {
+          return { sufficient: true, missingAspects: [] };
+        },
+      },
+      retrieveSubquery: async () => [
+        chunk('dup.md', 0, 'duplicate chunk'),
+        chunk('dup.md', 0, 'duplicate chunk'),
+        chunk('dup.md', 0, 'duplicate chunk'),
+        chunk('uniq.md', 0, 'unique chunk'),
+      ],
+    });
+
+    const dupEvidence = result.trace.evidence.find((e) => e.source === 'dup.md');
+    expect(dupEvidence?.retrieverQueryCount).toBe(1);
+    expect(result.trace.subqueries[0]?.redundantEvidenceCount).toBe(0);
+    expect(result.trace.subqueries[0]?.evidenceIds).toEqual(['dup.md#0', 'uniq.md#0']);
+  });
 });

@@ -912,4 +912,34 @@ describe('resolveJudgeRedactionEnabled — remote endpoint detection (issue #134
       } as NodeJS.ProcessEnv),
     ).toBe(true);
   });
+
+  it('supports non-ASCII overlap terms when validating drop reasons (#1513)', () => {
+    const cjk = candidate('cjk#0', 'このドキュメントは東京の天気を説明します。');
+    const cyrillic = candidate('cyr#0', 'Этот документ описывает миграцию базы данных.');
+    const content = JSON.stringify({
+      overall: 'partial',
+      verdicts: [
+        { id: 'cjk#0', decision: 'drop', reason: '東京 のみ' },
+        { id: 'cyr#0', decision: 'drop', reason: 'миграцию нерелевантно' },
+      ],
+    });
+
+    const result = normalizeJudgeResponse(response(content), [cjk, cyrillic]);
+
+    expect(result.verdicts).toEqual([
+      { id: 'cjk#0', decision: 'drop', reason: '東京 のみ' },
+      { id: 'cyr#0', decision: 'drop', reason: 'миграцию нерелевантно' },
+    ]);
+
+    const unrelated = normalizeJudgeResponse(
+      response(JSON.stringify({
+        overall: 'partial',
+        verdicts: [{ id: 'cjk#0', decision: 'drop', reason: '猫が走る' }],
+      })),
+      [cjk],
+    );
+    expect(unrelated.verdicts).toEqual([
+      { id: 'cjk#0', decision: 'keep', reason: '猫が走る', downgraded: true },
+    ]);
+  });
 });
