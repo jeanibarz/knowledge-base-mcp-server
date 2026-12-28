@@ -91,7 +91,7 @@ describe('ingest secret scanner', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(IngestSecretDetectedError);
       const secretError = error as IngestSecretDetectedError;
-      expect(secretError.categories).toEqual(['aws_access_key']);
+      expect(secretError.categories).toEqual(['aws_access_key', 'key_value_secret']);
       expect(secretError.chunkIndexes).toEqual([]);
       expect(secretError.locations).toEqual(['frontmatter']);
     }
@@ -235,5 +235,59 @@ describe('ingest secret scanner', () => {
       expect(secretError.locations).toEqual(['chunk', 'frontmatter']);
       expect(secretError.chunkIndexes).toEqual([1]);
     }
+  });
+
+  it('detects JSON-formatted, prefixed, and provider/header/URL secrets (#1502)', () => {
+    const kvCases = [
+      `{"password": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `{"api_key": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `{"token": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `{"secret": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `{"client_secret": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `{"private_key": "${MID_ENTROPY_KEY_VALUE}"}`,
+      `db_password=${MID_ENTROPY_KEY_VALUE}`,
+      `DB_PASSWORD=${MID_ENTROPY_KEY_VALUE}`,
+      `my_api_key=${MID_ENTROPY_KEY_VALUE}`,
+      `access_token: ${MID_ENTROPY_KEY_VALUE}`,
+      `client_secret: ${MID_ENTROPY_KEY_VALUE}`,
+    ];
+    for (const sample of kvCases) {
+      expect(detectSecretsInText(sample)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ category: 'key_value_secret' })]),
+      );
+    }
+
+    const providerCases = [
+      'sk-proj-abcdefghijklmnopqrstuvwx', // pragma: allowlist secret gitleaks:allow
+      'sk-abcdefghijklmnopqrstuvwx', // pragma: allowlist secret gitleaks:allow
+      'xoxb-1234567890-token', // pragma: allowlist secret gitleaks:allow
+      'ghr_1234567890abcdefghij', // pragma: allowlist secret gitleaks:allow
+      'github_pat_1234567890abcdefghij', // pragma: allowlist secret gitleaks:allow
+    ];
+    for (const sample of providerCases) {
+      expect(detectSecretsInText(sample)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ category: 'provider_token' })]),
+      );
+    }
+
+    expect(detectSecretsInText('OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx')).toEqual( // pragma: allowlist secret gitleaks:allow
+      expect.arrayContaining([
+        expect.objectContaining({ category: 'key_value_secret' }),
+        expect.objectContaining({ category: 'provider_token' }),
+      ]),
+    );
+    expect(detectSecretsInText('https://user:pass@host.example/path')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
+    expect(detectSecretsInText('Cookie: sessionid=abc123def456')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'cookie_header' })]),
+    );
+    expect(detectSecretsInText('Authorization: Basic dXNlcjpwYXNzd29yZA')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'authorization_header' })]),
+    );
+    // Low-entropy values still bypass key_value_secret.
+    expect(detectSecretsInText('{"password": "aaaaaaaaaaaa"}')).toEqual([]);
+    // Mid-line Cookie prose is not treated as a Cookie header.
+    expect(detectSecretsInText('see Cookie: session=abc')).toEqual([]);
   });
 });

@@ -328,6 +328,11 @@ const CATEGORY_PARITY: Record<SecretFindingCategory, ParityCase> = {
     sample: `ghp_${'a'.repeat(36)}`, // pragma: allowlist secret
     secret: `ghp_${'a'.repeat(36)}`, // pragma: allowlist secret
   },
+  provider_token: {
+    mirrored: true,
+    sample: `sk-proj-${'a'.repeat(24)}`, // pragma: allowlist secret
+    secret: `sk-proj-${'a'.repeat(24)}`, // pragma: allowlist secret
+  },
   jwt: {
     mirrored: true,
     sample:
@@ -348,6 +353,21 @@ const CATEGORY_PARITY: Record<SecretFindingCategory, ParityCase> = {
     mirrored: true,
     sample: 'Bearer aB3xY9zK1mNpQ2rS4tU6vW8dE0fG',
     secret: 'aB3xY9zK1mNpQ2rS4tU6vW8dE0fG',
+  },
+  authorization_header: {
+    mirrored: true,
+    sample: `Authorization: Basic ${Buffer.from('user:password').toString('base64').replace(/=+$/, '')}`,
+    secret: Buffer.from('user:password').toString('base64').replace(/=+$/, ''),
+  },
+  cookie_header: {
+    mirrored: true,
+    sample: 'Cookie: sessionid=abc123def456',
+    secret: 'sessionid=abc123def456',
+  },
+  credential_url: {
+    mirrored: true,
+    sample: `https://${['alice', 's3cretpass'].join(':')}@example.com/repo.git`,
+    secret: ['alice', 's3cretpass'].join(':'),
   },
   azure_storage_key: {
     mirrored: true,
