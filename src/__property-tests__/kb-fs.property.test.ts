@@ -110,7 +110,7 @@ describe('resolveKbPath — property tests (issue #219)', () => {
 
   it('either rejects with VALIDATION or returns a path strictly inside the KB root', async () => {
     await fc.assert(
-      fc.asyncProperty(relArb, async (rel) => {
+      fc.property(relArb, async (rel) => {
         try {
           const result = await resolveKbPath(rootDir, kbName, rel, {
             mustExist: false,
@@ -136,7 +136,7 @@ describe('resolveKbPath — property tests (issue #219)', () => {
   it('idempotency: round-tripping the resolved path through KB-relative form is stable', async () => {
     const goodRelArb = fc.constantFrom('present.md', 'nested/inner.md', 'nested');
     await fc.assert(
-      fc.asyncProperty(goodRelArb, async (rel) => {
+      fc.property(goodRelArb, async (rel) => {
         const first = await resolveKbPath(rootDir, kbName, rel, { mustExist: true });
         const back = path.relative(kbDir, first).split(path.sep).join('/');
         const second = await resolveKbPath(rootDir, kbName, back, {

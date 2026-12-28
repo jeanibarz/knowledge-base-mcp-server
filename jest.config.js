@@ -47,6 +47,7 @@ const serialTestMatch = serialTestPathPatterns.map(serialTestMatchFromPath);
 
 const babelTransformPackagePattern = [
   '@langchain/community',
+  'fast-check',
   'mdast-util-[^/]+',
   'micromark[^/]*',
   'unist-util-[^/]+',
@@ -78,9 +79,10 @@ const baseConfig = {
   transform: {
     // Issue #984 / #1355 — @langchain/community's dist .cjs keeps lazy
     // `await import('faiss-node')` calls, and mdast-util-from-markdown (+ its
-    // micromark/unist graph) is pure ESM; jest's CJS runtime cannot service
-    // either without --experimental-vm-modules (which breaks 153 other tests
-    // process-wide). Transform just these allowlisted packages via babel-jest.
+    // micromark/unist graph) and fast-check@5 are pure ESM; jest's CJS runtime
+    // cannot service them without --experimental-vm-modules (which breaks 153
+    // other tests process-wide). Transform just these allowlisted packages via
+    // babel-jest.
     [`node_modules/(?:${babelTransformPackagePattern})/.+\\.[cm]?js$`]: [
       'babel-jest',
       {

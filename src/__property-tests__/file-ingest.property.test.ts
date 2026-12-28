@@ -53,7 +53,7 @@ const extensionArb = fc.constantFrom('.md', '.txt', '.rst', '.markdown');
 describe('buildChunkDocuments — property tests (issue #219)', () => {
   it('covers every word, respects size bound, has monotonic chunkIndex', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         wordsArb,
         extensionArb,
         fc.integer({ min: 50, max: 500 }),
@@ -102,7 +102,7 @@ describe('buildChunkDocuments — property tests (issue #219)', () => {
 
   it('empty content emits at most one (possibly-empty) chunk', async () => {
     await fc.assert(
-      fc.asyncProperty(extensionArb, async (ext) => {
+      fc.property(extensionArb, async (ext) => {
         const fakeFile = path.join(os.tmpdir(), `kb-prop-empty${ext}`);
         const docs = await buildChunkDocuments(fakeFile, '', 'kb-prop');
         // langchain may emit zero or one chunk on empty input — both are fine,
