@@ -24,6 +24,7 @@ const EXTRACTED_MODULES = [
   'faiss-sidecar-recovery',
   'faiss-update-ingest',
   'faiss-update-reporter',
+  'faiss-update-scan',
   'search-index-adapter',
 ];
 
