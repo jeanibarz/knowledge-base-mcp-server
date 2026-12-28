@@ -4,6 +4,7 @@
 import { parseModelId } from './model-id.js';
 import { listRegisteredModels, resolveActiveModel } from './model-resolution.js';
 import { listIncompleteModelStates } from './model-storage-layout.js';
+import { FAISS_INDEX_PATH } from './config/paths.js';
 import { createNeverRunIndexUpdateSummary, FaissIndexManager, type IndexUpdateSummary } from './FaissIndexManager.js';
 import { formatAgeHours } from './age-budget.js';
 import { summarizeDenseSearchLatency, type KbStatsPayload } from './kb-stats.js';
@@ -133,7 +134,7 @@ export async function buildDoctorReport(
   } catch (err) {
     indexReadError = (err as Error).message;
     index = {
-      path: process.env.FAISS_INDEX_PATH?.trim() || '',
+      path: FAISS_INDEX_PATH,
       binary_path: null,
       version: null,
       mtime: null,

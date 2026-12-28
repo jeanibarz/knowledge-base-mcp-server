@@ -4084,9 +4084,11 @@ describe('kb doctor', () => {
         expect(exitCode).toBe(1);
         const parsed = JSON.parse(stdoutChunks.join('')) as {
           status: string;
+          index: { path: string };
           checks: Array<{ name: string; status: string; detail: string }>;
         };
         expect(parsed.status).toBe('error');
+        expect(parsed.index.path).toBe(faissDir);
         expect(parsed.checks.find((check) => check.name === 'index')).toEqual(
           expect.objectContaining({
             status: 'error',

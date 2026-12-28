@@ -381,7 +381,7 @@ async function assertNoIncompleteModelState(modelId: string): Promise<void> {
 }
 
 async function assertRequiredModelFiles(modelId: string): Promise<void> {
-  const { modelDir, readStoredIndexType } = await import('./model-storage-layout.js');
+  const { modelDir } = await import('./model-storage-layout.js');
   const filePath = path.join(modelDir(modelId), 'model_name.txt');
   try {
     const st = await fsp.stat(filePath);
