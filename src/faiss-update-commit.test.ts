@@ -690,7 +690,106 @@ describe('faiss-update-commit', () => {
       );
     });
 
-    it('respects backfill guards, skipFreshnessManifestWrite, failureCount, and empty-store purge reason', async () => {
+    it.each([
+      [
+        'semanticBackfillIncomplete is true',
+        {
+          hasIndex: true,
+          semanticBackfillKbs: new Set(['alpha']),
+          semanticFlagMatches: true,
+          semanticBackfillIncomplete: true,
+          deferredNonQuiescentCount: 0,
+        },
+      ],
+      [
+        'deferredNonQuiescentCount is non-zero',
+        {
+          hasIndex: true,
+          semanticBackfillKbs: new Set(['alpha']),
+          semanticFlagMatches: true,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 1,
+        },
+      ],
+      [
+        'hasIndex is false (even with semanticFlagMatches false)',
+        {
+          hasIndex: false,
+          semanticBackfillKbs: new Set(['alpha']),
+          semanticFlagMatches: false,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 0,
+        },
+      ],
+      [
+        'no backfill KBs and semanticFlagMatches is true',
+        {
+          hasIndex: true,
+          semanticBackfillKbs: new Set<string>(),
+          semanticFlagMatches: true,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 0,
+        },
+      ],
+    ])('skips semantic backfill write when %s', async (_label, overrides) => {
+      const { commit } = await loadIsolatedCommitModule(kbRoot, faissDir);
+      await commit.finalizeFreshnessAndBackfill(
+        {
+          modelDir,
+          modelId: 'test-model',
+          shouldPurgePersistedIndexIfEmpty: false,
+          forceReindex: false,
+          rebuildReason: 'ingest_filter_changed',
+          skipFreshnessManifestWrite: true,
+          failureCount: 0,
+          semanticBackfillDone: new Set(),
+          processedFiles: 1,
+          totalFiles: 1,
+          ...overrides,
+        },
+        {
+          resolveActiveIndexFilePath: async () => null,
+          purgePersistedIndexStore: async () => undefined,
+          emitProgress: async () => undefined,
+        },
+      );
+      await expect(fsp.stat(path.join(modelDir, 'semantic-backfill.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('writes semantic backfill when semanticFlagMatches is false even with empty semanticBackfillKbs', async () => {
+      const { commit } = await loadIsolatedCommitModule(kbRoot, faissDir);
+      await commit.finalizeFreshnessAndBackfill(
+        {
+          modelDir,
+          modelId: 'test-model',
+          hasIndex: true,
+          shouldPurgePersistedIndexIfEmpty: false,
+          forceReindex: false,
+          rebuildReason: 'ingest_filter_changed',
+          skipFreshnessManifestWrite: true,
+          failureCount: 0,
+          semanticBackfillDone: new Set(['prior']),
+          semanticBackfillKbs: new Set(),
+          semanticFlagMatches: false,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 0,
+          processedFiles: 1,
+          totalFiles: 1,
+        },
+        {
+          resolveActiveIndexFilePath: async () => null,
+          purgePersistedIndexStore: async () => undefined,
+          emitProgress: async () => undefined,
+        },
+      );
+      const record = await readSemanticBackfillRecord(modelDir);
+      expect([...record.kbs]).toEqual(['prior']);
+      expect(record.extrasWireVisible).toBe(FRONTMATTER_EXTRAS_WIRE_VISIBLE);
+    });
+
+    it('respects skipFreshnessManifestWrite, failureCount, and empty-store purge reason', async () => {
       const activeIndexPath = path.join(modelDir, 'faiss.index');
       await fsp.writeFile(activeIndexPath, 'index-bytes', 'utf-8');
       const { commit } = await loadIsolatedCommitModule(kbRoot, faissDir);
@@ -698,7 +797,7 @@ describe('faiss-update-commit', () => {
         (reason: PersistedStorePurgeReason) => Promise<void>
       >(async () => undefined);
 
-      // Guard blocked: incomplete backfill, deferred non-quiescent file, and skipFreshnessManifestWrite=true.
+      // skipFreshnessManifestWrite=true leaves freshness.json absent.
       await commit.finalizeFreshnessAndBackfill(
         {
           modelDir,
@@ -730,7 +829,7 @@ describe('faiss-update-commit', () => {
         code: 'ENOENT',
       });
 
-      // Empty index purge chooses 'force_reindex' when forceReindex=true.
+      // Empty index purge chooses 'force_reindex' when forceReindex=true and skips backfill write.
       await commit.finalizeFreshnessAndBackfill(
         {
           modelDir,
@@ -756,6 +855,9 @@ describe('faiss-update-commit', () => {
         },
       );
       expect(purgePersistedIndexStore).toHaveBeenLastCalledWith('force_reindex');
+      await expect(fsp.stat(path.join(modelDir, 'semantic-backfill.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
 
       // Empty index purge chooses rebuildReason when forceReindex=false.
       await commit.finalizeFreshnessAndBackfill(
