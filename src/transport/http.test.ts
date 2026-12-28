@@ -44,6 +44,7 @@ async function startHost(opts: {
   allowedHosts?: string[];
   authBackoff?: AuthBackoffConfig;
   maxSessions?: number;
+  sessionIdleTimeoutMs?: number;
   createMcpServer?: () => McpServer;
   metricsExporter?: () => Promise<string>;
   readinessProbe?: () => Promise<ReadinessPayload>;
@@ -64,6 +65,7 @@ async function startHost(opts: {
     metricsExporter: opts.metricsExporter,
     readinessProbe: opts.readinessProbe,
     readinessTimeoutMs: opts.readinessTimeoutMs,
+    sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs,
   });
   const server = await host.start();
   const addr = server.address() as AddressInfo;
@@ -872,6 +874,48 @@ describe('StreamableHttpHost — endpoints', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
     });
     expect(listRes.statusCode).toBe(200);
+  });
+
+  it('reclaims sessions abandoned without DELETE /mcp once the idle TTL elapses (#1516)', async () => {
+    const started = await startHost({ maxSessions: 1, sessionIdleTimeoutMs: 120 });
+    stop = started.stop;
+    const { client } = await connectClient(started.port);
+    await expect(client.listTools()).resolves.toEqual(
+      expect.objectContaining({ tools: expect.any(Array) }),
+    );
+    await waitFor(() => started.host.sessionCount === 1);
+    await client.close();
+
+    // Still alive right after GET /mcp disconnects...
+    expect(started.host.sessionCount).toBe(1);
+    // ...and reclaimed once idle TTL expires, freeing the maxSessions=1 slot.
+    await waitFor(() => started.host.sessionCount === 0, 2000);
+    const second = await connectClient(started.port);
+    try {
+      await waitFor(() => started.host.sessionCount === 1);
+      await second.transport.terminateSession();
+      await waitFor(() => started.host.sessionCount === 0, 2000);
+    } finally {
+      await second.client.close();
+    }
+  });
+
+  it('keeps an active session alive past the idle TTL while POST requests keep resetting it (#1516)', async () => {
+    const started = await startHost({ sessionIdleTimeoutMs: 180 });
+    stop = started.stop;
+    const { client } = await connectClient(started.port);
+    try {
+      await waitFor(() => started.host.sessionCount === 1);
+      for (let i = 0; i < 3; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        await expect(client.listTools()).resolves.toEqual(
+          expect.objectContaining({ tools: expect.any(Array) }),
+        );
+      }
+      expect(started.host.sessionCount).toBe(1);
+    } finally {
+      await client.close();
+    }
   });
 
   it('rejects non-canonical Origin headers and echoes normalized Origin (#1516)', async () => {
