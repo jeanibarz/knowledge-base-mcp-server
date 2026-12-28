@@ -82,8 +82,8 @@ const roundTripPathArb = fc
   .map((segments) => segments.join('/'));
 
 describe('kb:// URI round-trip — property tests (issue #693)', () => {
-  it('parse(build(kbName, relPath)) recovers the original components', () => {
-    fc.assert(
+  it('parse(build(kbName, relPath)) recovers the original components', async () => {
+    await fc.assert(
       fc.property(kbNameArb, roundTripPathArb, (kbName, relativePath) => {
         const uri = buildResourceUri(kbName, relativePath);
         expect(uri.startsWith(`kb://${kbName}/`)).toBe(true);
@@ -93,11 +93,11 @@ describe('kb:// URI round-trip — property tests (issue #693)', () => {
     );
   });
 
-  it('percent-encodes reserved characters so they survive build→parse', () => {
+  it('percent-encodes reserved characters so they survive build→parse', async () => {
     const reservedChar = fc.constantFrom(
       ' ', '#', '?', '&', '=', '+', '%', ':', '@', '"', "'", '<', '>', '|', '^',
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         kbNameArb,
         fc.array(reservedChar, { minLength: 1, maxLength: 8 }),
@@ -118,11 +118,11 @@ describe('kb:// URI round-trip — property tests (issue #693)', () => {
 });
 
 describe('kb:// URI rejection — property tests (issue #693)', () => {
-  it('rejects non-kb:// schemes', () => {
+  it('rejects non-kb:// schemes', async () => {
     const otherScheme = fc.constantFrom(
       'http', 'https', 'ftp', 'file', 'data', 'ws', 'wss', 'foo', 'kbx',
     );
-    fc.assert(
+    await fc.assert(
       fc.property(otherScheme, kbNameArb, safeSegArb, (scheme, host, seg) => {
         expect(() => parseKnowledgeBaseResourceUri(`${scheme}://${host}/${seg}`)).toThrow(
           /kb:\/\/ scheme|unsupported resource URI scheme/,
@@ -132,8 +132,8 @@ describe('kb:// URI rejection — property tests (issue #693)', () => {
     );
   });
 
-  it('rejects an empty KB authority', () => {
-    fc.assert(
+  it('rejects an empty KB authority', async () => {
+    await fc.assert(
       fc.property(safeSegArb, (seg) => {
         expect(() => parseKnowledgeBaseResourceUri(`kb:///${seg}`)).toThrow(/authority/i);
       }),
@@ -141,12 +141,12 @@ describe('kb:// URI rejection — property tests (issue #693)', () => {
     );
   });
 
-  it('rejects invalid KB names', () => {
+  it('rejects invalid KB names', async () => {
     // Uppercase-led hosts are valid opaque URL hosts but violate the
     // lowercase-only KB-name grammar, so `new URL` succeeds and the parser's
     // own `isValidKbName` guard rejects them.
     const invalidHost = fc.stringMatching(/^[A-Z][A-Za-z0-9._~-]{0,10}$/);
-    fc.assert(
+    await fc.assert(
       fc.property(invalidHost, safeSegArb, (host, seg) => {
         expect(() => parseKnowledgeBaseResourceUri(`kb://${host}/${seg}`)).toThrow(
           /invalid KB name/,
@@ -156,8 +156,8 @@ describe('kb:// URI rejection — property tests (issue #693)', () => {
     );
   });
 
-  it('rejects `..` path traversal', () => {
-    fc.assert(
+  it('rejects `..` path traversal', async () => {
+    await fc.assert(
       fc.property(
         kbNameArb,
         fc.array(safeSegArb, { maxLength: 3 }),
@@ -173,9 +173,9 @@ describe('kb:// URI rejection — property tests (issue #693)', () => {
     );
   });
 
-  it('rejects encoded path separators (%2f, %5c)', () => {
+  it('rejects encoded path separators (%2f, %5c)', async () => {
     const encodedSep = fc.constantFrom('%2f', '%2F', '%5c', '%5C');
-    fc.assert(
+    await fc.assert(
       fc.property(kbNameArb, safeSegArb, encodedSep, safeSegArb, (host, a, sep, b) => {
         expect(() => parseKnowledgeBaseResourceUri(`kb://${host}/${a}${sep}${b}`)).toThrow(
           /escapes KB root/,
@@ -185,8 +185,8 @@ describe('kb:// URI rejection — property tests (issue #693)', () => {
     );
   });
 
-  it('rejects an empty resource path', () => {
-    fc.assert(
+  it('rejects an empty resource path', async () => {
+    await fc.assert(
       fc.property(kbNameArb, (host) => {
         expect(() => parseKnowledgeBaseResourceUri(`kb://${host}`)).toThrow(
           /non-empty resource path/,
@@ -213,8 +213,8 @@ describe('mimeTypeForResource — property tests (issue #693)', () => {
   // Base filename: starts with an alnum so the only extension is the suffix.
   const baseArb = fc.stringMatching(/^[a-z0-9][a-z0-9._-]{0,11}$/);
 
-  it('maps known extensions to their MIME type', () => {
-    fc.assert(
+  it('maps known extensions to their MIME type', async () => {
+    await fc.assert(
       fc.property(baseArb, knownExt, (base, ext) => {
         expect(mimeTypeForResource(`${base}${ext}`)).toBe(KNOWN[ext]);
       }),
@@ -222,8 +222,8 @@ describe('mimeTypeForResource — property tests (issue #693)', () => {
     );
   });
 
-  it('is case-insensitive on the extension', () => {
-    fc.assert(
+  it('is case-insensitive on the extension', async () => {
+    await fc.assert(
       fc.property(baseArb, knownExt, (base, ext) => {
         expect(mimeTypeForResource(`${base}${ext.toUpperCase()}`)).toBe(KNOWN[ext]);
       }),
@@ -231,9 +231,9 @@ describe('mimeTypeForResource — property tests (issue #693)', () => {
     );
   });
 
-  it('is total: every input maps to a known MIME type', () => {
+  it('is total: every input maps to a known MIME type', async () => {
     const allMimes = new Set(Object.values(KNOWN));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit: 'grapheme', maxLength: 30 }), (filePath) => {
         const mime = mimeTypeForResource(filePath);
         expect(typeof mime).toBe('string');

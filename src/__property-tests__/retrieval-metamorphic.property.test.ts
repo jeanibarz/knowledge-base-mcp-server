@@ -140,8 +140,8 @@ interface ControlledLexicalIndex {
 }
 
 describe('retrieval metamorphic invariants — property tests (issue #495)', () => {
-  it('filter narrowing never introduces out-of-filter results', () => {
-    fc.assert(
+  it('filter narrowing never introduces out-of-filter results', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(corpusDocArb, {
           minLength: 0,
@@ -181,8 +181,8 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
     );
   });
 
-  it('scoped path globs are equivalent with and without an explicit KB prefix', () => {
-    fc.assert(
+  it('scoped path globs are equivalent with and without an explicit KB prefix', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(corpusDocArb, {
           minLength: 0,
@@ -212,7 +212,7 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
     );
   });
 
-  it('auto mode remains hybrid when a code-shaped token is surrounded by prose', () => {
+  it('auto mode remains hybrid when a code-shaped token is surrounded by prose', async () => {
     const lowercaseProseArb = fc
       .array(fc.stringMatching(/^[a-z]{2,8}$/), { minLength: 1, maxLength: 8 })
       .map((words) => words.join(' '));
@@ -224,7 +224,7 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
       'FaissIndexManager',
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(lowercaseProseArb, codeTokenArb, (prose, token) => {
         expect(resolveAutoSearchMode(prose).mode).toBe('dense');
         expect(resolveAutoSearchMode(`${prose} ${token} ${prose}`).mode).toBe('hybrid');
@@ -233,8 +233,8 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
     );
   });
 
-  it('hybrid top result is stable when k increases over the same fused corpus', () => {
-    fc.assert(
+  it('hybrid top result is stable when k increases over the same fused corpus', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(hybridIdArb, { minLength: 1, maxLength: 16 }),
         fc.integer({ min: 1, max: 16 }),
@@ -261,8 +261,8 @@ describe('retrieval metamorphic invariants — property tests (issue #495)', () 
     );
   });
 
-  it('hybrid fusion includes lexical-only candidates when k covers the controlled corpus', () => {
-    fc.assert(
+  it('hybrid fusion includes lexical-only candidates when k covers the controlled corpus', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(hybridIdArb, { minLength: 2, maxLength: 12 }),
         (rawIds) => {

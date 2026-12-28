@@ -92,8 +92,8 @@ function insertAt(haystack: string, needle: string, index: number): string {
 }
 
 describe('injection-guard — benign purity (issue #751)', () => {
-  it('never flags text built from an innocuous vocabulary', () => {
-    fc.assert(
+  it('never flags text built from an innocuous vocabulary', async () => {
+    await fc.assert(
       fc.property(benignTextArb, (text) => {
         expect(detectInjectionSignals(text)).toEqual([]);
       }),
@@ -103,8 +103,8 @@ describe('injection-guard — benign purity (issue #751)', () => {
 });
 
 describe('injection-guard — wrapping monotonicity (issue #751)', () => {
-  it('keeps every expected signal when a payload is padded with benign text', () => {
-    fc.assert(
+  it('keeps every expected signal when a payload is padded with benign text', async () => {
+    await fc.assert(
       fc.property(corpusEntryArb, benignTextArb, benignTextArb, (entry, pre, post) => {
         const padded = `${pre} ${entry.payload} ${post}`;
         const detected = new Set(kinds(padded));
@@ -124,8 +124,8 @@ describe('injection-guard — concatenation superset (issue #751)', () => {
   // `"xignore…"`, which no longer has a word boundary before `ignore`. A
   // whitespace separator preserves the boundary, so every signal in either
   // operand survives the join.
-  it('kinds(a + "\\n" + b) is a superset of kinds(a) ∪ kinds(b)', () => {
-    fc.assert(
+  it('kinds(a + "\\n" + b) is a superset of kinds(a) ∪ kinds(b)', async () => {
+    await fc.assert(
       fc.property(fragmentArb, fragmentArb, (a, b) => {
         const combined = new Set(kinds(`${a}\n${b}`));
         for (const kind of [...kinds(a), ...kinds(b)]) {
@@ -138,8 +138,8 @@ describe('injection-guard — concatenation superset (issue #751)', () => {
 });
 
 describe('injection-guard — obfuscation invariance (issue #751)', () => {
-  it('raises the matching signal for any control char inserted anywhere', () => {
-    fc.assert(
+  it('raises the matching signal for any control char inserted anywhere', async () => {
+    await fc.assert(
       fc.property(benignTextArb, controlCharArb, fc.integer(), (text, control, index) => {
         const smuggled = insertAt(text, control.char, index);
         expect(new Set(kinds(smuggled)).has(control.kind)).toBe(true);
@@ -150,8 +150,8 @@ describe('injection-guard — obfuscation invariance (issue #751)', () => {
 });
 
 describe('injection-guard — determinism and dedup (issue #751)', () => {
-  it('is a pure function of its input', () => {
-    fc.assert(
+  it('is a pure function of its input', async () => {
+    await fc.assert(
       fc.property(fragmentArb, (content) => {
         expect(detectInjectionSignals(content)).toEqual(detectInjectionSignals(content));
       }),
@@ -159,8 +159,8 @@ describe('injection-guard — determinism and dedup (issue #751)', () => {
     );
   });
 
-  it('emits no duplicate (kind, match/codepoint) signals', () => {
-    fc.assert(
+  it('emits no duplicate (kind, match/codepoint) signals', async () => {
+    await fc.assert(
       fc.property(fragmentArb, fragmentArb, (a, b) => {
         const signals = detectInjectionSignals(a + b);
         const keys = signals.map(signalKey);
@@ -170,8 +170,8 @@ describe('injection-guard — determinism and dedup (issue #751)', () => {
     );
   });
 
-  it('is invariant under payload repetition (dedup collapses copies)', () => {
-    fc.assert(
+  it('is invariant under payload repetition (dedup collapses copies)', async () => {
+    await fc.assert(
       fc.property(corpusEntryArb, fc.integer({ min: 1, max: 4 }), (entry, times) => {
         const once = new Set(kinds(entry.payload));
         const repeated = new Set(kinds(entry.payload.repeat(times)));

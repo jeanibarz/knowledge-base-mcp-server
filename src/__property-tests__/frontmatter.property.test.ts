@@ -16,8 +16,8 @@ import { parseFrontmatter } from '../frontmatter.js';
 const NUM_RUNS = process.env.KB_PROPERTY_DEEP === '1' ? 1000 : 50;
 
 describe('parseFrontmatter — property tests (issue #219)', () => {
-  it('body === content when input does not begin with --- fence', () => {
-    fc.assert(
+  it('body === content when input does not begin with --- fence', async () => {
+    await fc.assert(
       fc.property(
         fc
           .string({ minLength: 0, maxLength: 4096 })
@@ -33,8 +33,8 @@ describe('parseFrontmatter — property tests (issue #219)', () => {
     );
   });
 
-  it('never throws on arbitrary input; always returns the expected shape', () => {
-    fc.assert(
+  it('never throws on arbitrary input; always returns the expected shape', async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 0, maxLength: 4096 }), (content) => {
         const result = parseFrontmatter(content);
         expect(Array.isArray(result.tags)).toBe(true);
@@ -47,7 +47,7 @@ describe('parseFrontmatter — property tests (issue #219)', () => {
     );
   });
 
-  it('round-trip body preservation: serialize → parse → identical body', () => {
+  it('round-trip body preservation: serialize → parse → identical body', async () => {
     // Build a well-formed frontmatter block from random keys + string scalars
     // and assert that the body that follows is preserved verbatim.
     const keyArb = fc.stringMatching(/^[A-Za-z][A-Za-z0-9_]{0,8}$/);
@@ -68,7 +68,7 @@ describe('parseFrontmatter — property tests (issue #219)', () => {
       // does not see further fences past the first close, so this is fine
       // for `body`, but exclude it to keep the property statement simple.
       .filter((s: string) => !s.startsWith('---'));
-    fc.assert(
+    await fc.assert(
       fc.property(fmArb, bodyArb, (pairs, body) => {
         const yamlLines = pairs.map(([k, v]) => `${k}: ${v}`).join('\n');
         const content = pairs.length === 0
