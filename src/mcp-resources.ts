@@ -109,6 +109,20 @@ export function parseKnowledgeBaseResourceUri(uri: string): { kbName: string; re
   if (!rawMatch) {
     throw new Error('resource URI must use the kb:// scheme');
   }
+  const rawAuthority = rawMatch[1] ?? '';
+  const rawRemainder = uri.slice(rawMatch[0].length);
+  if (rawRemainder.startsWith('?')) {
+    throw new Error('kb:// URI must not include a query string');
+  }
+  if (rawRemainder.startsWith('#')) {
+    throw new Error('kb:// URI must not include a fragment');
+  }
+  if (rawAuthority.includes('@')) {
+    throw new Error('kb:// URI must not include userinfo');
+  }
+  if (rawAuthority.includes(':')) {
+    throw new Error('kb:// URI must not include a port');
+  }
 
   let url: URL;
   try {
@@ -119,6 +133,18 @@ export function parseKnowledgeBaseResourceUri(uri: string): { kbName: string; re
 
   if (url.protocol !== 'kb:') {
     throw new Error(`unsupported resource URI scheme: ${url.protocol}`);
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error('kb:// URI must not include userinfo');
+  }
+  if (url.port !== '') {
+    throw new Error('kb:// URI must not include a port');
+  }
+  if (url.search !== '') {
+    throw new Error('kb:// URI must not include a query string');
+  }
+  if (url.hash !== '') {
+    throw new Error('kb:// URI must not include a fragment');
   }
 
   const kbName = url.hostname;
@@ -160,6 +186,9 @@ export function parseKnowledgeBaseResourceUri(uri: string): { kbName: string; re
     throw new Error(`invalid kb:// URI path encoding: ${toError(error).message}`);
   }
 
+  if (relativePath.includes('\0')) {
+    throw new Error('kb:// URI path must not contain null byte');
+  }
   if (relativePath.split('/').some((segment) => segment === '..')) {
     throw new Error(`path escapes KB root: ${JSON.stringify(relativePath)}`);
   }

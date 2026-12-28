@@ -423,4 +423,13 @@ describe('KB_EXTERNAL_SHELF_ROOTS (#1088)', () => {
       await expect(resolveKnowledgeBaseDir(rootDir, 'good')).rejects.toMatchObject({ code: 'VALIDATION' });
     });
   });
+
+  it('rejects paths ending with a path separator (#1515)', async () => {
+    await withLayout(async ({ rootDir }) => {
+      await expect(resolveKbPath(rootDir, 'local', 'note.md/', { mustExist: false }))
+        .rejects.toMatchObject({ code: 'VALIDATION' });
+      await expect(resolveKbPath(rootDir, 'local', 'note.md\\', { mustExist: false }))
+        .rejects.toMatchObject({ code: 'VALIDATION' });
+    });
+  });
 });

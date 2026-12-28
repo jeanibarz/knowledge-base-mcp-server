@@ -120,6 +120,20 @@ describe('parseKnowledgeBaseResourceUri', () => {
     const parsed = parseKnowledgeBaseResourceUri(uri);
     expect(parsed.relativePath).toBe(`issues/${filename}`);
   });
+
+  it.each([
+    ['query string', 'kb://mykb/note.md?foo=bar', /query string/],
+    ['empty query', 'kb://mykb/note.md?', /query string/],
+    ['fragment', 'kb://mykb/note.md#section', /fragment/],
+    ['empty fragment', 'kb://mykb/note.md#', /fragment/],
+    ['userinfo', 'kb://user:pass@mykb/note.md', /userinfo/],
+    ['empty userinfo', 'kb://@mykb/note.md', /userinfo/],
+    ['port', 'kb://mykb:8080/note.md', /port/],
+    ['empty port', 'kb://mykb:/note.md', /port/],
+    ['encoded null byte', 'kb://mykb/note%00.md', /null byte/],
+  ])('rejects %s in kb:// URI (#1515)', (_label, uri, pattern) => {
+    expect(() => parseKnowledgeBaseResourceUri(uri)).toThrow(pattern);
+  });
 });
 
 describe('listResourceTemplates', () => {

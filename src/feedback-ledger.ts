@@ -111,7 +111,10 @@ export function summarizeFeedbackEntries(
   entries: readonly FeedbackLedgerEntry[],
   options: { top?: number } = {},
 ): FeedbackSummary {
-  const top = options.top ?? DEFAULT_FEEDBACK_SUMMARY_TOP;
+  const rawTop = options.top ?? DEFAULT_FEEDBACK_SUMMARY_TOP;
+  const top = Number.isFinite(rawTop)
+    ? Math.max(0, Math.floor(rawTop))
+    : DEFAULT_FEEDBACK_SUMMARY_TOP;
   const verdictCounts = emptyVerdictCounts();
   const queries = new Set<string>();
   const groups = new Map<string, number>();

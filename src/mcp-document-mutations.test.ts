@@ -135,6 +135,31 @@ describe('mcp-document-mutations', () => {
     });
   });
 
+  it('handleAddDocument rejects trailing-slash paths with VALIDATION (#1515)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-trailing-slash-'));
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const { manager, updateIndex } = createManager(tempDir);
+    const { context } = createContext(tempDir, manager);
+
+    try {
+      for (const badPath of ['note.md/', 'note.md\\']) {
+        const result = await handleAddDocument({
+          knowledge_base_name: 'alpha',
+          path: badPath,
+          content: 'nope',
+        }, context);
+        expect(result.isError).toBe(true);
+        expect(parseTextPayload(result)).toMatchObject({
+          error: { code: 'VALIDATION' },
+        });
+      }
+      await expect(exists(path.join(tempDir, 'alpha', 'note.md'))).resolves.toBe(false);
+      expect(updateIndex).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   const itSymlink = process.platform === 'win32' ? it.skip : it;
 
   itSymlink('handleAddDocument refuses a dangling in-KB symlink and creates nothing outside the KB (#1191)', async () => {

@@ -134,6 +134,19 @@ describe('ManagerRegistry', () => {
     expect(created.get('model-2')!.dispose).not.toHaveBeenCalled();
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])('falls back to the default cap when maxEntries is %s (#1515)', async (badCap) => {
+    const { registry, created } = registryWith(badCap);
+
+    for (let i = 1; i <= 10; i += 1) {
+      await registry.getOrCreate(`model-${i}`);
+    }
+
+    // Default cap is 8, so inserting 10 distinct models evicts the 2 oldest.
+    expect(created.get('model-1')!.dispose).toHaveBeenCalledTimes(1);
+    expect(created.get('model-2')!.dispose).toHaveBeenCalledTimes(1);
+    expect(created.get('model-10')!.dispose).not.toHaveBeenCalled();
+  });
+
   it('evicts and tolerates managers that do not expose a dispose hook', async () => {
     const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
     let createCount = 0;

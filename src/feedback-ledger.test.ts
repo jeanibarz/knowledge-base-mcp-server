@@ -315,6 +315,15 @@ describe('summarizeFeedbackEntries', () => {
     expect(summary.top_flagged_sources).toEqual([]);
   });
 
+  it('returns no flagged sources for negative top instead of slicing from the end (#1515)', () => {
+    const rows = ['a.md', 'b.md', 'c.md'].map((source) =>
+      buildFeedbackEntry({ kb: 'work', query: 'q', source, verdict: 'irrelevant', relevance: 0 }),
+    );
+    expect(summarizeFeedbackEntries(rows, { top: -1 }).top_flagged_sources).toEqual([]);
+    expect(summarizeFeedbackEntries(rows, { top: -100 }).top_flagged_sources).toEqual([]);
+    expect(summarizeFeedbackEntries(rows, { top: Number.NaN }).top_flagged_sources).toHaveLength(3);
+  });
+
   it('returns a zero summary with null share and mean for no rows', () => {
     expect(summarizeFeedbackEntries([])).toEqual({
       total_entries: 0,
