@@ -145,7 +145,7 @@
     }
   },
   "devDependencies": {
-    "@babel/core": "^8.1.5",
+    "@babel/core": "^8.1.9",
     "@babel/plugin-transform-dynamic-import": "^8.1.5",
     "@babel/plugin-transform-modules-commonjs": "^8.1.5",
     "@commitlint/cli": "^21.3.0",
