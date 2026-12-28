@@ -4287,6 +4287,87 @@ describe('KnowledgeBaseServer handlers', () => {
     expect((result as { structuredContent?: Record<string, unknown> }).structuredContent?.degraded).toBeUndefined();
   });
 
+  it('handleRetrieveKnowledge reports partial lexical coverage in hybrid mode and omits it when all KBs succeed (#1477)', async () => {
+    const tempDir = await setRetrieveEnv();
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'broken hybrid lexical index lives here.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'HYBRID_PARTIAL_QUERY appears in the surviving lexical index.\n');
+    const lexicalDir = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha');
+    await fsp.mkdir(lexicalDir, { recursive: true });
+    await fsp.writeFile(path.join(lexicalDir, 'index.json'), '{not-json', 'utf-8');
+    updateIndexMock.mockResolvedValue(undefined);
+    similaritySearchMock.mockResolvedValue([
+      { pageContent: 'Dense hit from healthy vector leg', metadata: { source: path.join(betaDir, 'dense.md'), chunkIndex: 0 }, score: 0.1 },
+    ]);
+
+    const server = await freshServer();
+    const partial = await server['handleRetrieveKnowledge']({
+      query: 'HYBRID_PARTIAL_QUERY',
+      search_mode: 'hybrid',
+    });
+
+    expect(partial.isError).toBeUndefined();
+    const partialText = (partial.content[0] as { text: string }).text;
+    expect(partialText).toContain('Mode: hybrid');
+    expect(partialText).toContain('HYBRID_PARTIAL_QUERY');
+    expect(partialText).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((partial as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+    expect((partial as { structuredContent?: Record<string, unknown> }).structuredContent?.degraded).toBeUndefined();
+
+    // Repair the broken lexical index and repeat: coverage metadata and notice are omitted.
+    await fsp.rm(path.join(lexicalDir, 'index.json'), { force: true });
+    const healthy = await server['handleRetrieveKnowledge']({
+      query: 'HYBRID_PARTIAL_QUERY',
+      search_mode: 'hybrid',
+    });
+
+    expect(healthy.isError).toBeUndefined();
+    const healthyText = (healthy.content[0] as { text: string }).text;
+    expect(healthyText).toContain('Mode: hybrid');
+    expect(healthyText).not.toContain('Partial lexical coverage');
+    expect((healthy as { structuredContent?: Record<string, unknown> }).structuredContent?.lexical_coverage).toBeUndefined();
+  });
+
+  it('handleRetrieveKnowledge reports partial lexical coverage on hybrid degraded lexical-only fallback (#1477)', async () => {
+    const tempDir = await setRetrieveEnv();
+    process.env.KB_DENSE_DEGRADE_ON_PROVIDER_ERROR = 'on';
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'broken degraded hybrid lexical index.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'DEGRADED_HYBRID_PARTIAL_QUERY survives fallback.\n');
+    const lexicalDir = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha');
+    await fsp.mkdir(lexicalDir, { recursive: true });
+    await fsp.writeFile(path.join(lexicalDir, 'index.json'), '{not-json', 'utf-8');
+    updateIndexMock.mockResolvedValue(undefined);
+
+    const server = await freshServer();
+    const { KBError } = await import('./errors.js');
+    similaritySearchMock.mockRejectedValue(new KBError('PROVIDER_UNAVAILABLE', 'embedding provider unavailable'));
+    const result = await server['handleRetrieveKnowledge']({
+      query: 'DEGRADED_HYBRID_PARTIAL_QUERY',
+      search_mode: 'hybrid',
+    });
+
+    expect(result.isError).toBeUndefined();
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('Mode: degraded lexical-only (reason: provider_unavailable; original mode hybrid)');
+    expect(text).toContain('DEGRADED_HYBRID_PARTIAL_QUERY');
+    expect(text).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((result as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      degraded: true,
+      degrade_reason: 'provider_unavailable',
+      degraded_stages: [{ stage: 'dense', reason: 'provider_unavailable' }],
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+  });
+
   it('handleRetrieveKnowledge resolves search_mode "auto" to hybrid for a code-token query (#973)', async () => {
     const tempDir = await setRetrieveEnv();
     const alphaDir = path.join(tempDir, 'alpha');

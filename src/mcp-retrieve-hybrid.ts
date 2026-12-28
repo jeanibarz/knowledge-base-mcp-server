@@ -49,11 +49,22 @@ import {
   withDegradationSummary,
   withIndexStatus,
   withLexicalCoverage,
+  type LexicalCoverage,
   hasNeighborContext,
   hasRetrievalFilters,
   topSourcesForCanonicalLog,
   selectScopedKbNames,
 } from './mcp-retrieve-results.js';
+
+function getPartialLexicalCoverage(scoped: number, failed: number): LexicalCoverage | undefined {
+  return scoped > 0 && failed > 0 && failed < scoped
+    ? { scoped, failed }
+    : undefined;
+}
+
+function formatPartialLexicalCoverageFooter(coverage: LexicalCoverage): string {
+  return `> _Partial lexical coverage: ${coverage.failed} of ${coverage.scoped} scoped knowledge bases failed to search._`;
+}
 
 /**
  * #206 stage 2 — hybrid retrieval handler. Runs the dense leg (FAISS via
@@ -171,6 +182,7 @@ export async function handleRetrieveKnowledgeHybrid(deps: McpRetrieveDeps, input
 
     const [denseResults, lexicalLegResult] = await Promise.all([densePromise, lexicalPromise]);
     const lexicalResults = lexicalLegResult.hits;
+    const partialLexicalCoverage = getPartialLexicalCoverage(kbs.length, lexicalLegResult.failed);
     if (canonical) {
       canonical.embed_ms = denseTiming.embed_query_ms;
       canonical.faiss_ms = denseTiming.faiss_search_ms ?? denseTiming.query_search_ms;
@@ -312,6 +324,9 @@ export async function handleRetrieveKnowledgeHybrid(deps: McpRetrieveDeps, input
     responseText = modelNameOverride !== undefined
       ? `> _Model: ${activeModelId}_\n${header}\n\n${responseText}`
       : `${header}\n\n${responseText}`;
+    if (partialLexicalCoverage !== undefined) {
+      responseText = `${responseText}\n\n${formatPartialLexicalCoverageFooter(partialLexicalCoverage)}`;
+    }
     const degradation = degradationSummaryFields({
       degraded: degradedReason === null ? undefined : true,
       degrade_reason: degradedReason ?? undefined,
@@ -326,9 +341,12 @@ export async function handleRetrieveKnowledgeHybrid(deps: McpRetrieveDeps, input
     const content: TextContent = { type: 'text', text: responseText };
     const response = withGateVerdict({ content: [content] }, gate.verdict);
     const responseWithSummary = withDegradationSummary(response, degradation.degraded_stages);
-    return withIndexStatus(degradedReason === null
-      ? responseWithSummary
-      : withDegradationMetadata(responseWithSummary, degradedReason), indexStatus);
+    return withLexicalCoverage(
+      withIndexStatus(degradedReason === null
+        ? responseWithSummary
+        : withDegradationMetadata(responseWithSummary, degradedReason), indexStatus),
+      partialLexicalCoverage,
+    );
   } catch (error: unknown) {
     const err = toError(error);
     searchLatencyMetrics.record({
@@ -398,11 +416,7 @@ export async function handleRetrieveKnowledgeLexical(deps: McpRetrieveDeps, inpu
       const suffix = failedNames !== undefined && failedNames.length > 0 ? `: ${failedNames}` : '';
       throw new Error(`lexical retrieval failed for every scoped knowledge base${suffix}`);
     }
-    const partialLexicalCoverage = kbs.length > 0
-      && lexicalLegResult.failed > 0
-      && lexicalLegResult.failed < kbs.length
-      ? { scoped: kbs.length, failed: lexicalLegResult.failed }
-      : undefined;
+    const partialLexicalCoverage = getPartialLexicalCoverage(kbs.length, lexicalLegResult.failed);
     let ranked = lexicalLegResult.hits.slice(0, topK);
     const lexicalHitIds = new Set(ranked.map((r) => chunkIdFromMetadata(r.metadata)));
 
@@ -465,7 +479,7 @@ export async function handleRetrieveKnowledgeLexical(deps: McpRetrieveDeps, inpu
     const header = `> _Mode: lexical (BM25); fetched ${lexicalLegResult.hits.length} (#973)._`;
     responseText = `${header}\n\n${responseText}`;
     if (partialLexicalCoverage !== undefined) {
-      responseText = `${responseText}\n\n> _Partial lexical coverage: ${partialLexicalCoverage.failed} of ${partialLexicalCoverage.scoped} scoped knowledge bases failed to search._`;
+      responseText = `${responseText}\n\n${formatPartialLexicalCoverageFooter(partialLexicalCoverage)}`;
     }
     const degradation = degradationSummaryFields({
       gate: canonical?.gate,
