@@ -640,7 +640,26 @@ describe('query embedding cache (#214)', () => {
     expect(isQueryCacheEnabled('off')).toBe(false);
     expect(isQueryCacheEnabled(' FALSE ')).toBe(false);
     expect(isQueryCacheEnabled('0')).toBe(false);
+    expect(isQueryCacheEnabled('no')).toBe(false);
+    expect(isQueryCacheEnabled('NO')).toBe(false);
+    expect(isQueryCacheEnabled('disabled')).toBe(false);
     expect(isQueryCacheEnabled('on')).toBe(true);
+  });
+
+  it('matches CONFIG_SCHEMA KB_QUERY_CACHE boolean values (#1506)', async () => {
+    const { CONFIG_SCHEMA, validateConfigEnv } = await import('./config/schema.js');
+    const spec = CONFIG_SCHEMA.find((entry) => entry.name === 'KB_QUERY_CACHE');
+    expect(spec?.kind).toBe('boolean');
+    const accepted = spec?.booleanValues ?? [];
+    const truthy = new Set(spec?.truthyValues ?? []);
+    expect(accepted.length).toBeGreaterThan(0);
+    for (const value of accepted) {
+      const finding = validateConfigEnv({ KB_QUERY_CACHE: value }).findings
+        .find((entry) => entry.name === 'KB_QUERY_CACHE');
+      expect(finding?.status).toBe('ok');
+      expect(isQueryCacheEnabled(value)).toBe(truthy.has(value));
+      expect(isQueryCacheEnabled(value.toUpperCase())).toBe(truthy.has(value));
+    }
   });
 
   it('treats a disabled cache instance like KB_QUERY_CACHE=off', async () => {
