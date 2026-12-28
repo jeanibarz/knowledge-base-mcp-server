@@ -196,10 +196,57 @@ const PEM_BEGIN_SOURCE = '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----';
 const PEM_END_SOURCE = '-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----';
 const PEM_BEGIN_RE = new RegExp(PEM_BEGIN_SOURCE);
 const PEM_TOKEN_RE = new RegExp(`(${PEM_BEGIN_SOURCE})|(${PEM_END_SOURCE})`, 'g');
-const PEM_BLOCK_RE = new RegExp(
-  `${PEM_BEGIN_SOURCE}(?:[\\s\\S]*?${PEM_END_SOURCE}|(?:\\r?\\n[A-Za-z0-9+/=]{16,})+)`,
-  'g',
-);
+const PEM_TRUNCATED_BODY_RE = /(?:\r?\n[A-Za-z0-9+/=]{16,})+/y;
+
+// Linear-time PEM block scanner (#1500). Replaces the backtracking
+// `BEGIN(?:[\s\S]*?END|(?:\r?\n[A-Za-z0-9+/=]{16,})+)` regex, which degenerated
+// to O(N^2) on repeated unclosed BEGIN headers with no END marker.
+function findPemBlockRanges(text: string): Array<{ start: number; end: number }> {
+  const tokens: Array<{ kind: 'begin' | 'end'; start: number; end: number }> = [];
+  PEM_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PEM_TOKEN_RE.exec(text)) !== null) {
+    tokens.push({
+      kind: match[1] !== undefined ? 'begin' : 'end',
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  if (tokens.length === 0) return [];
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  let endCursor = 0;
+  let tokenIdx = 0;
+  while (tokenIdx < tokens.length) {
+    const token = tokens[tokenIdx];
+    tokenIdx++;
+    if (token.kind !== 'begin') continue;
+
+    while (endCursor < tokens.length && (tokens[endCursor].kind !== 'end' || tokens[endCursor].start < token.end)) {
+      endCursor++;
+    }
+    if (endCursor < tokens.length) {
+      const endToken = tokens[endCursor];
+      ranges.push({ start: token.start, end: endToken.end });
+      while (tokenIdx < tokens.length && tokens[tokenIdx].start < endToken.end) {
+        tokenIdx++;
+      }
+      endCursor++;
+      continue;
+    }
+
+    PEM_TRUNCATED_BODY_RE.lastIndex = token.end;
+    const bodyMatch = PEM_TRUNCATED_BODY_RE.exec(text);
+    if (bodyMatch !== null) {
+      const matchEnd = token.end + bodyMatch[0].length;
+      ranges.push({ start: token.start, end: matchEnd });
+      while (tokenIdx < tokens.length && tokens[tokenIdx].start < matchEnd) {
+        tokenIdx++;
+      }
+    }
+  }
+  return ranges;
+}
 
 function chooseCollisionFreeSentinelPrefix(input: string): string {
   const base = '\u0000kb-chain-value-';
@@ -353,27 +400,32 @@ function maskCollectedValues(
 
 function redactSpanRuleWithOriginals(
   input: string,
-  pattern: RegExp,
+  findRanges: (text: string) => Array<{ start: number; end: number }>,
   originals: ReadonlyMap<string, string>,
   sentinelPattern: RegExp | null,
 ): { text: string; count: number } {
   if (originals.size === 0 || sentinelPattern === null) {
-    let count = 0;
-    const text = input.replace(pattern, () => {
-      count++;
-      return REDACTION_PLACEHOLDER;
-    });
-    return { text, count };
+    const directRanges = findRanges(input);
+    if (directRanges.length === 0) return { text: input, count: 0 };
+    let out = '';
+    let cursor = 0;
+    for (const range of directRanges) {
+      out += input.slice(cursor, range.start);
+      out += REDACTION_PLACEHOLDER;
+      cursor = range.end;
+    }
+    out += input.slice(cursor);
+    return { text: out, count: directRanges.length };
   }
 
   // Expand only this call's collision-free sentinels back to their original
   // text for matching, tracking how each expanded offset maps back.
   // Note (#1456): if a collected chain value itself equals
   // `-----END PRIVATE KEY-----` inside a real PEM block, expanding it back
-  // lets the non-greedy `[\s\S]*?` match stop at that inner marker. That is
-  // intentional parity with `origin/main` (which sees the unmasked text and
-  // stops at the same position); chain masking must not widen or narrow
-  // `ssh_private_key` relative to `origin/main`.
+  // lets the first-END scan stop at that inner marker. That is intentional
+  // parity with `origin/main` (which sees the unmasked text and stops at the
+  // same position); chain masking must not widen or narrow `ssh_private_key`
+  // relative to `origin/main`.
   interface SpanMap {
     expStart: number;
     expEnd: number;
@@ -439,21 +491,17 @@ function redactSpanRuleWithOriginals(
     return input.length;
   };
 
+  const expandedRanges = findRanges(expanded);
   const ranges: Array<{ start: number; end: number }> = [];
-  pattern.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let matchCount = 0;
-  while ((match = pattern.exec(expanded)) !== null) {
-    matchCount++;
-    const start = mapOffset(match.index, 'start');
-    const end = mapOffset(match.index + match[0].length, 'end');
+  for (const rawRange of expandedRanges) {
+    const start = mapOffset(rawRange.start, 'start');
+    const end = mapOffset(rawRange.end, 'end');
     const last = ranges[ranges.length - 1];
     if (last !== undefined && start <= last.end) {
       if (end > last.end) last.end = end;
     } else {
       ranges.push({ start, end });
     }
-    if (match[0].length === 0) pattern.lastIndex++;
   }
   if (ranges.length === 0) return { text: input, count: 0 };
 
@@ -465,7 +513,7 @@ function redactSpanRuleWithOriginals(
     cursor = range.end;
   }
   out += input.slice(cursor);
-  return { text: out, count: matchCount };
+  return { text: out, count: expandedRanges.length };
 }
 
 function restoreMaskedChainValues(output: string, masks: ReadonlyMap<string, string>): string {
@@ -632,7 +680,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     pemSentinelParts.length > 0 ? new RegExp(pemSentinelParts.join('|'), 'g') : null;
   const pem = redactSpanRuleWithOriginals(
     text,
-    PEM_BLOCK_RE,
+    findPemBlockRanges,
     pemOriginals,
     pemSentinelPattern,
   );

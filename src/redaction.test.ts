@@ -407,6 +407,10 @@ describe('redactSecrets — bounded patterns stay near-linear (issue #1348)', ()
       'sentinel-prefix collision run with chains (#1456)',
       'token: pwd: secretVal123 ' + '\u0000kb-chain-value-' + 'x'.repeat(200_000),
     ],
+    [
+      'repeated unclosed PEM BEGIN headers (#1500)',
+      '-----BEGIN PRIVATE KEY-----\n'.repeat(16_000), // pragma: allowlist secret gitleaks:allow
+    ],
   ])('completes within budget on %s', (_label, input) => {
     const startedAt = Date.now();
     redactSecrets(input);
