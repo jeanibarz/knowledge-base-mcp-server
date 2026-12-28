@@ -647,7 +647,7 @@ describe('repository audit regressions', () => {
         return true;
       });
       const code = await runLlm(['status', '--format=xml']);
-      expect(code).toBe(1);
+      expect(code).toBe(2);
       expect(stderr).toContain('kb llm: invalid --format: --format=xml');
     });
 
