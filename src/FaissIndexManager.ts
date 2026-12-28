@@ -9,8 +9,6 @@ import { calculateSHA256, pathExists, writeFileAtomicDurable } from './file-util
 import {
   buildChunkManifest,
   type ChunkManifest,
-  writeChunkManifests,
-  writeSidecarHashes,
 } from './file-ingest.js';
 import {
   FAISS_INDEX_PATH,
@@ -53,17 +51,7 @@ import {
   saveHnswIndexAtomic,
   saveFaissStoreAtomic,
 } from './faiss-store-layout.js';
-import {
-  checkFreshnessManifest,
-  writeFreshnessManifest,
-} from './freshness-manifest.js';
-import {
-  clearPendingSidecarCommitManifest,
-  createPendingSidecarCommitOwner,
-  isPendingSidecarCommitOwnerAlive,
-  readPendingSidecarCommitManifest,
-  writePendingSidecarCommitManifest,
-} from './pending-sidecar-commit.js';
+import { checkFreshnessManifest } from './freshness-manifest.js';
 import {
   createSimilaritySearchPostFilter,
   type ScoredDocument,
@@ -86,10 +74,7 @@ import { queryEmbeddingCache } from './query-cache.js';
 import { withSidecarLock, withWriteLock } from './write-lock.js';
 import { FaissStoreAdapter, type EmbeddedDocumentsBatch } from './faiss-store-adapter.js';
 import { HnswIndexAdapter } from './hnsw-index-adapter.js';
-import {
-  deadSourceGuard,
-  removeOrphanSidecars,
-} from './deleted-sources.js';
+import { deadSourceGuard } from './deleted-sources.js';
 import type { SearchIndexAdapter, SimilaritySearchTiming } from './search-index-adapter.js';
 import {
   IngestQuarantineSnapshot,
@@ -130,6 +115,12 @@ import {
   scanAndClassifyKbFiles,
 } from './faiss-update-scan.js';
 import {
+  cleanupOrphanSidecars,
+  commitIndexAndSidecars,
+  finalizeFreshnessAndBackfill,
+  recoverPendingSidecarCommit as recoverPendingSidecarCommitJournal,
+} from './faiss-update-commit.js';
+import {
   attachNeighborContext,
   chunkIdentity,
   documentMatchesReference,
@@ -142,7 +133,6 @@ import {
   purgePersistedIndexStore as purgePersistedIndexStoreFiles,
   purgeStaleKbSidecars,
   readSemanticBackfillRecord as readSemanticBackfillRecordFile,
-  writeSemanticBackfillDone as writeSemanticBackfillDoneFile,
   type PersistedStorePurgeReason,
   type SidecarPurgeReason,
 } from './faiss-sidecar-recovery.js';
@@ -549,46 +539,11 @@ export class FaissIndexManager {
   }
 
   private async recoverPendingSidecarCommit(): Promise<void> {
-    const pending = await readPendingSidecarCommitManifest(this.modelDir);
-    if (pending === null) return;
-
-    if (pending.phase === 'save-started') {
-      if (pending.owner !== undefined && isPendingSidecarCommitOwnerAlive(pending.owner)) {
-        logger.warn(
-          `Pending sidecar commit for model ${this.modelId} is still owned by ` +
-            `a live writer on ${pending.owner.hostname} (pid=${pending.owner.pid}); ` +
-            `leaving the manifest and persisted store intact until that writer finishes.`,
-        );
-        return;
-      }
-      logger.warn(
-        `Pending sidecar commit for model ${this.modelId} was interrupted before ` +
-          `the FAISS save was confirmed. Removing the persisted store and stale ` +
-          `sidecars so the next updateIndex rebuilds instead of risking duplicate vectors.`,
-      );
-      await this.purgePersistedIndexStore('pending_sidecar_commit');
-      await this.purgeStaleSidecars('pending_sidecar_commit');
-      await clearPendingSidecarCommitManifest(this.modelDir);
-      return;
-    }
-
-    const activeIndexFilePath = await this.resolveActiveIndexFilePath();
-    if (activeIndexFilePath === null) {
-      throw new Error(
-        `Pending sidecar commit for model ${this.modelId} is marked save-complete, ` +
-          `but no active FAISS index file exists under ${this.modelDir}. Refusing ` +
-          `to write hash sidecars for vectors that cannot be verified on disk.`,
-      );
-    }
-
-    logger.warn(
-      `Recovering pending sidecar commit for model ${this.modelId}: ` +
-        `${pending.pending_hash_writes.length} hash sidecar(s), ` +
-        `${pending.pending_chunk_manifest_writes.length} chunk manifest(s).`,
-    );
-    await writeSidecarHashes(pending.pending_hash_writes);
-    await writeChunkManifests(pending.pending_chunk_manifest_writes);
-    await clearPendingSidecarCommitManifest(this.modelDir);
+    await recoverPendingSidecarCommitJournal(this.modelDir, this.modelId, {
+      resolveActiveIndexFilePath: () => this.resolveActiveIndexFilePath(),
+      purgePersistedIndexStore: (reason) => this.purgePersistedIndexStore(reason),
+      purgeStaleSidecars: (reason) => this.purgeStaleSidecars(reason),
+    });
   }
 
   /** RFC 023 — see `readSemanticBackfillRecord` in faiss-sidecar-recovery.ts. */
@@ -597,13 +552,6 @@ export class FaissIndexManager {
     extrasWireVisible: boolean | undefined;
   }> {
     return readSemanticBackfillRecordFile(this.modelDir);
-  }
-
-  private async writeSemanticBackfillDone(
-    kbs: ReadonlySet<string>,
-    extrasWireVisible: boolean,
-  ): Promise<void> {
-    await writeSemanticBackfillDoneFile(this.modelDir, kbs, extrasWireVisible);
   }
 
   /**
@@ -828,22 +776,18 @@ export class FaissIndexManager {
   /**
    * RFC 014 — atomic save via versioned dirs + symlink swap.
    *
-   * PRECONDITION: caller MUST hold withWriteLock(this.modelDir). Verified
-   * call sites: KnowledgeBaseServer.ts:216,374 and cli.ts:436,646. Any
-   * future caller that bypasses updateIndex must wrap in withWriteLock.
-   * In NODE_ENV=test we assert the lock is held via proper-lockfile.check().
+   * PRECONDITION: caller MUST hold withWriteLock(this.modelDir). Currently
+   * enforced by callers (25 live call sites across `src/`, 0 directly in
+   * `cli.ts`); runtime assertion inside `updateIndex()`/`atomicSave()` is
+   * deferred to RFC 024 Follow-Up #4 pending an audit of unlocked test sites.
    */
   private async atomicSave(opts: { onCommitted?: () => Promise<void> } = {}): Promise<void> {
     if (!this.faissIndex) throw new Error('atomicSave called with null faissIndex');
 
-    // PRECONDITION: caller MUST hold withWriteLock(this.modelDir). The four
-    // verified call sites are KnowledgeBaseServer.ts:216,374 and
-    // cli.ts:436,646. A runtime check via proper-lockfile.check() was
-    // considered (RFC 014 §Risks) but proved to false-negative in tests
-    // (proper-lockfile distinguishes lockfilePath args inconsistently across
-    // call patterns). Documented contract + grep-able call sites is the
-    // safer enforcement; future violations are caught by reviewers, not by
-    // runtime assertion that itself misfires.
+    // PRECONDITION: caller MUST hold withWriteLock(this.modelDir). Currently
+    // enforced by callers (25 live call sites across `src/`, 0 directly in
+    // `cli.ts`); runtime enforcement via `assertWriteLockHeld(this.modelDir)`
+    // in `updateIndex()`/`atomicSave()` is tracked as RFC 024 Follow-Up #4.
 
     const embeddingsForCanary = this.embeddings as Partial<Pick<EmbeddingsClient, 'embedDocuments'>> | undefined;
     const embeddingCanary = typeof embeddingsForCanary?.embedDocuments === 'function'
@@ -1769,241 +1713,62 @@ export class FaissIndexManager {
         }
       }
 
-      if (
-        (hasPendingSave && this.faissIndex !== null) ||
-        pendingHashWrites.length > 0 ||
-        pendingChunkManifestWrites.length > 0
-      ) {
-        // RFC 014 — atomicSave writes to a versioned `index.vN/` and swaps
-        // the `index` symlink atomically. The legacy `faiss.index/` directory
-        // (if present from a pre-RFC-014 install) is intentionally NOT
-        // updated; first save under v014 effectively migrates the model to
-        // versioned layout.
-        const shouldPersistPendingSidecarCommit =
-          hasPendingSave &&
-          (pendingHashWrites.length > 0 || pendingChunkManifestWrites.length > 0);
-        const pendingSidecarCommitOwner = shouldPersistPendingSidecarCommit
-          ? createPendingSidecarCommitOwner()
-          : undefined;
-        if (hasPendingSave) {
-          let faissStoreCommitted = false;
-          // Issue #1345 — whether the active-index symlink already moved to
-          // the new generation. Once it has, pending-manifest.json is the
-          // only record of the still-pending sidecar commit and must survive
-          // a failed save-complete marker write for the next initialize() to
-          // recover.
-          let indexSymlinkSwapped = false;
-          try {
-            const saveStartedAtMs = Date.now();
-            await emitProgress({
-              processedFiles: progress.getProcessedFiles(),
-              totalFiles,
-              currentFile: '',
-              phase: 'save',
-              phaseStatus: 'started',
-            });
-            if (shouldPersistPendingSidecarCommit) {
-              await writePendingSidecarCommitManifest({
-                modelDir: this.modelDir,
-                phase: 'save-started',
-                pendingHashWrites,
-                pendingChunkManifestWrites,
-                owner: pendingSidecarCommitOwner,
-              });
-            }
-            await this.atomicSave({
-              onCommitted: shouldPersistPendingSidecarCommit
-                ? async () => {
-                    // The index pointer has already moved by the time this
-                    // callback runs, so record that BEFORE attempting the
-                    // durable save-complete marker. If the write below fails,
-                    // the save-started manifest must stay on disk — clearing
-                    // it would leave a live index whose sidecar commit was
-                    // never recorded (#1345).
-                    indexSymlinkSwapped = true;
-                    await writePendingSidecarCommitManifest({
-                      modelDir: this.modelDir,
-                      phase: 'save-complete',
-                      pendingHashWrites,
-                      pendingChunkManifestWrites,
-                      owner: pendingSidecarCommitOwner,
-                    });
-                    faissStoreCommitted = true;
-                  }
-                : undefined,
-            });
-            runSummary.saved = true;
-            await emitProgress({
-              processedFiles: progress.getProcessedFiles(),
-              totalFiles,
-              currentFile: '',
-              phase: 'save',
-              phaseStatus: 'completed',
-              phaseElapsedMs: Date.now() - saveStartedAtMs,
-              saved: true,
-            });
-          } catch (saveError: unknown) {
-            recordFailure(null, 'save', saveError);
-            handleFsOperationError(
-              'save FAISS index for model',
-              this.modelId,
-              saveError,
-            );
-          } finally {
-            // Only a pre-swap failure may discard the marker. After the
-            // symlink moved, a stale save-started manifest is the recovery
-            // record for a commit that never reached save-complete (#1345).
-            if (!faissStoreCommitted && shouldPersistPendingSidecarCommit && !indexSymlinkSwapped) {
-              await clearPendingSidecarCommitManifest(this.modelDir).catch(() => undefined);
-            }
-          }
-        }
-        // Sidecars are written only after any needed index save has
-        // completed. Metadata-only updates (same chunks, different file
-        // bytes) do not need a FAISS save, but can still advance sidecars.
-        // `writeSidecarHashes` runs the batch under `withSidecarLock` so a
-        // concurrent model's `purgeStaleSidecars` cannot rmrf
-        // `<kb>/.index/` between our pre-loop `mkdir` and `rename` (issue
-        // #90 follow-up). For index-mutating updates, pending-manifest.json
-        // remains on disk until every sidecar write completes so initialize()
-        // can finish the sidecar commit after a process crash.
-        try {
-          const sidecarStartedAtMs = Date.now();
-          await emitProgress({
-            processedFiles: progress.getProcessedFiles(),
-            totalFiles,
-            currentFile: '',
-            phase: 'sidecar',
-            phaseStatus: 'started',
-            sidecarsWritten: pendingHashWrites.length + pendingChunkManifestWrites.length,
-          });
-          await writeSidecarHashes(pendingHashWrites);
-          await writeChunkManifests(pendingChunkManifestWrites);
-          if (hasPendingSave && this.faissIndex !== null) {
-            // Issue #283 — keep the predicate-pushdown sidecar in sync
-            // with the FAISS docstore. Best-effort: a write failure here
-            // logs and falls through; the next query simply picks the
-            // post-filter ladder until the next successful refresh.
-            try {
-              await this.refreshMetadataSidecar();
-            } catch (sidecarRefreshError: unknown) {
-              logger.warn(
-                `Issue #283 metadata sidecar refresh failed for ${this.modelId}: ` +
-                  `${toError(sidecarRefreshError).message}. Queries will use the ` +
-                  `post-filter overfetch ladder until the next successful refresh.`,
-              );
-            }
-          }
-          runSummary.sidecars_written =
-            pendingHashWrites.length > 0 || pendingChunkManifestWrites.length > 0;
-          await emitProgress({
-            processedFiles: progress.getProcessedFiles(),
-            totalFiles,
-            currentFile: '',
-            phase: 'sidecar',
-            phaseStatus: 'completed',
-            phaseElapsedMs: Date.now() - sidecarStartedAtMs,
-            sidecarsWritten: pendingHashWrites.length + pendingChunkManifestWrites.length,
-          });
-          for (const entry of successfulIndexedFiles) {
-            await recordQuarantineSuccess(entry.knowledgeBasePath, entry.relativePath);
-          }
-          if (shouldPersistPendingSidecarCommit) {
-            await clearPendingSidecarCommitManifest(this.modelDir);
-          }
-        } catch (sidecarError: unknown) {
-          recordFailure(null, 'sidecar', sidecarError);
-          throw sidecarError;
-        }
-      }
-      // Issue #1401 — sidecars and chunk manifests of deleted sources go only
-      // after the index no longer holds their vectors (saved above). A crash
-      // before this point leaves orphan sidecars that the next refresh removes
-      // here, so the purge always converges.
-      // A sidecar survives while its source still has vectors in the index.
-      let indexedSources: Set<string> | null = null;
-      const isIndexed = (source: string): boolean => {
-        if (indexedSources === null) {
-          indexedSources = new Set<string>();
-          for (const [, doc] of this.faissIndex?.docstoreEntries() ?? []) {
-            const src = (doc.metadata as Record<string, unknown> | undefined)?.source;
-            if (typeof src === 'string') indexedSources.add(src);
-          }
-        }
-        return indexedSources.has(source);
-      };
-      await mapBounded(
-        knowledgeBaseFiles.filter(({ knowledgeBaseName }) => !failedKbs.has(knowledgeBaseName)),
-        fsConcurrency,
-        async ({ knowledgeBasePath }) => {
-          try {
-            const removedSidecars = await removeOrphanSidecars(knowledgeBasePath, isIndexed);
-            if (removedSidecars.length > 0) {
-              logger.info(
-                `Removed ${removedSidecars.length} orphan sidecar(s) of deleted sources under ` +
-                  `${knowledgeBasePath}.`,
-              );
-            }
-          } catch (orphanError: unknown) {
-            logger.warn(
-              `Could not remove orphan sidecars under ${knowledgeBasePath}: ` +
-                `${toError(orphanError).message}`,
-            );
-          }
-        },
-      );
-      if (
-        (semanticBackfillKbs.size > 0 || !semanticFlagMatches) &&
-        !semanticBackfillIncomplete &&
-        deferredNonQuiescentPaths.size === 0 &&
-        this.faissIndex !== null
-      ) {
-        try {
-          await this.writeSemanticBackfillDone(
-            new Set([...semanticBackfillDone, ...semanticBackfillKbs]),
-            FRONTMATTER_EXTRAS_WIRE_VISIBLE,
-          );
-        } catch (backfillMarkError: unknown) {
-          logger.warn(
-            `RFC 023: could not record semantic-hash backfill for ${this.modelId}: ` +
-              `${toError(backfillMarkError).message}; it will be retried on the next refresh.`,
-          );
-        }
-      }
-      try {
-        const manifestStartedAtMs = Date.now();
-        const activeIndexFilePath = await this.resolveActiveIndexFilePath();
-        if (this.faissIndex === null && shouldPurgePersistedIndexIfEmpty) {
-          await this.purgePersistedIndexStore(
-            forceReindex ? 'force_reindex' : rebuildReason,
-          );
-        } else if (activeIndexFilePath !== null && !skipFreshnessManifestWrite) {
-          // Issue #1345 — write the freshness record even when the run had
-          // file-level failures: skipping it makes the next refresh misread
-          // "no manifest" as "ingest filter changed" and re-embed the whole
-          // corpus on every cycle. `complete` records whether the scan was
-          // clean so readers can still tell partial and full runs apart.
-          const indexStat = await fsp.stat(activeIndexFilePath);
-          await writeFreshnessManifest({
-            modelId: this.modelId,
-            modelDir: this.modelDir,
-            indexMtimeMs: indexStat.mtimeMs,
-            complete: runSummary.failure_count === 0,
-          });
-        }
-        await emitProgress({
+      await commitIndexAndSidecars(
+        {
+          modelDir: this.modelDir,
+          modelId: this.modelId,
+          hasPendingSave,
+          hasLiveIndex: this.faissIndex !== null,
+          pendingHashWrites,
+          pendingChunkManifestWrites,
+          successfulIndexedFiles,
           processedFiles: progress.getProcessedFiles(),
           totalFiles,
-          currentFile: '',
-          phase: 'manifest',
-          phaseStatus: 'completed',
-          phaseElapsedMs: Date.now() - manifestStartedAtMs,
-        });
-      } catch (manifestError: unknown) {
-        logger.warn(
-          `Could not write freshness manifest for ${this.modelId}: ${toError(manifestError).message}`,
-        );
-      }
+        },
+        {
+          atomicSave: (saveOpts) => this.atomicSave(saveOpts),
+          refreshMetadataSidecar: () => this.refreshMetadataSidecar(),
+          emitProgress,
+          recordFailure,
+          recordQuarantineSuccess,
+          onSaved: () => {
+            runSummary.saved = true;
+          },
+          onSidecarsWritten: (written) => {
+            runSummary.sidecars_written = written;
+          },
+        },
+      );
+      await cleanupOrphanSidecars(
+        knowledgeBaseFiles,
+        failedKbs,
+        this.faissIndex,
+        fsConcurrency,
+      );
+      await finalizeFreshnessAndBackfill(
+        {
+          modelDir: this.modelDir,
+          modelId: this.modelId,
+          hasIndex: this.faissIndex !== null,
+          shouldPurgePersistedIndexIfEmpty,
+          forceReindex,
+          rebuildReason,
+          skipFreshnessManifestWrite,
+          failureCount: runSummary.failure_count,
+          semanticBackfillDone,
+          semanticBackfillKbs,
+          semanticFlagMatches,
+          semanticBackfillIncomplete,
+          deferredNonQuiescentCount: deferredNonQuiescentPaths.size,
+          processedFiles: progress.getProcessedFiles(),
+          totalFiles,
+        },
+        {
+          resolveActiveIndexFilePath: () => this.resolveActiveIndexFilePath(),
+          purgePersistedIndexStore: (reason) => this.purgePersistedIndexStore(reason),
+          emitProgress,
+        },
+      );
       logger.debug('FAISS index update process completed.');
       runSummary.status = runSummary.failure_count > 0 ? 'partial' : 'success';
     } catch (error: unknown) {

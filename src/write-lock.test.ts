@@ -85,6 +85,25 @@ describe('withWriteLock', () => {
     expect(events).toEqual(['slow:start', 'slow:end', 'fast:start', 'fast:end']);
   });
 
+  it('reports lock ownership via isWriteLockHeld and assertWriteLockHeld', async () => {
+    jest.resetModules();
+    const { assertWriteLockHeld, isWriteLockHeld, withWriteLock } = await import('./write-lock.js');
+    const otherDir = path.join(tempDir, 'other');
+
+    expect(isWriteLockHeld(tempDir)).toBe(false);
+    expect(() => assertWriteLockHeld(tempDir)).toThrow(/Expected write lock to be held/);
+
+    await withWriteLock(tempDir, async () => {
+      expect(isWriteLockHeld(tempDir)).toBe(true);
+      expect(isWriteLockHeld(`${tempDir}/`)).toBe(true);
+      expect(() => assertWriteLockHeld(tempDir)).not.toThrow();
+      expect(isWriteLockHeld(otherDir)).toBe(false);
+      expect(() => assertWriteLockHeld(otherDir)).toThrow(/Expected write lock to be held/);
+    });
+
+    expect(isWriteLockHeld(tempDir)).toBe(false);
+  });
+
   it('allows nested acquisition for a resource held by the same async flow', async () => {
     jest.resetModules();
     const { withWriteLock, writeLockOwnerPathFor, writeLockPathFor } = await import('./write-lock.js');

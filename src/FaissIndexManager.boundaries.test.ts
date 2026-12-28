@@ -9,6 +9,7 @@ import { describe, expect, it } from '@jest/globals';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import * as ts from 'typescript';
 
 const SRC_DIR = path.resolve(__dirname);
 const MANAGER_FILE = path.join(SRC_DIR, 'FaissIndexManager.ts');
@@ -22,6 +23,7 @@ const EXTRACTED_MODULES = [
   'faiss-persistence',
   'faiss-search-windows',
   'faiss-sidecar-recovery',
+  'faiss-update-commit',
   'faiss-update-ingest',
   'faiss-update-reporter',
   'faiss-update-scan',
@@ -170,6 +172,120 @@ function moduleFile(name: string): string {
   return path.join(SRC_DIR, `${name}.ts`);
 }
 
+function countCodeLocAndUpdateIndexSpan(sourceText: string, fileName = 'FaissIndexManager.ts'): {
+  codeLoc: number;
+  updateIndexSpanLines: number;
+} {
+  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
+  const chars = sourceText.split('');
+  const blankCommentRange = (pos: number, end: number): void => {
+    for (let i = pos; i < end; i += 1) {
+      if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
+    }
+  };
+  const visitComments = (node: ts.Node): void => {
+    const leading = ts.getLeadingCommentRanges(sourceText, node.getFullStart());
+    if (leading) {
+      for (const range of leading) blankCommentRange(range.pos, range.end);
+    }
+    const trailing = ts.getTrailingCommentRanges(sourceText, node.getEnd());
+    if (trailing) {
+      for (const range of trailing) blankCommentRange(range.pos, range.end);
+    }
+    for (const child of node.getChildren(sourceFile)) {
+      visitComments(child);
+    }
+  };
+  visitComments(sourceFile);
+  const codeLoc = chars
+    .join('')
+    .split(/\r?\n/)
+    .filter((line) => /\S/.test(line)).length;
+
+  let updateIndexSpanLines = -1;
+  const findUpdateIndex = (node: ts.Node): void => {
+    if (ts.isClassDeclaration(node) && node.name?.text === 'FaissIndexManager') {
+      for (const member of node.members) {
+        if (
+          ts.isMethodDeclaration(member) &&
+          ts.isIdentifier(member.name) &&
+          member.name.text === 'updateIndex'
+        ) {
+          const startLine = sourceFile.getLineAndCharacterOfPosition(member.getStart(sourceFile)).line;
+          const endLine = sourceFile.getLineAndCharacterOfPosition(member.getEnd()).line;
+          updateIndexSpanLines = endLine - startLine + 1;
+        }
+      }
+    }
+    ts.forEachChild(node, findUpdateIndex);
+  };
+  findUpdateIndex(sourceFile);
+
+  return { codeLoc, updateIndexSpanLines };
+}
+
+function findForbiddenSidecarRecoveryImports(sourceText: string): string[] {
+  const sourceFile = ts.createSourceFile('faiss-update-commit.ts', sourceText, ts.ScriptTarget.Latest, true);
+  const forbidden = new Set(['purgeStaleKbSidecars', 'purgePersistedIndexStore']);
+  const hits: string[] = [];
+
+  const checkNamed = (
+    specifier: string,
+    bindings: ts.NamedImports | ts.NamedExports | undefined,
+    namespaceOrDefault: boolean,
+  ): void => {
+    if (specifier !== './faiss-sidecar-recovery.js') return;
+    if (namespaceOrDefault) {
+      hits.push(`namespace/default import from ${specifier}`);
+      return;
+    }
+    if (!bindings) return;
+    for (const el of bindings.elements) {
+      const original = (el.propertyName ?? el.name).text;
+      if (forbidden.has(original)) hits.push(original);
+    }
+  };
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const clause = stmt.importClause;
+      if (!clause) continue;
+      const hasNamespaceOrDefault =
+        clause.name !== undefined ||
+        (clause.namedBindings !== undefined && ts.isNamespaceImport(clause.namedBindings));
+      checkNamed(
+        stmt.moduleSpecifier.text,
+        clause.namedBindings && ts.isNamedImports(clause.namedBindings)
+          ? clause.namedBindings
+          : undefined,
+        hasNamespaceOrDefault,
+      );
+    } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const hasStar = stmt.exportClause === undefined || ts.isNamespaceExport(stmt.exportClause);
+      checkNamed(
+        stmt.moduleSpecifier.text,
+        stmt.exportClause && ts.isNamedExports(stmt.exportClause) ? stmt.exportClause : undefined,
+        hasStar,
+      );
+    }
+  }
+  const checkCalls = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+      const firstArg = node.arguments[0];
+      if ((isDynamicImport || isRequire) && firstArg && ts.isStringLiteral(firstArg)) {
+        if (firstArg.text === './faiss-sidecar-recovery.js') {
+          hits.push(`${isDynamicImport ? 'import' : 'require'}(${firstArg.text})`);
+        }
+      }
+    }
+    ts.forEachChild(node, checkCalls);
+  };
+  checkCalls(sourceFile);
+  return hits;
+}
+
 describe('issue #1356 / RFC 024 P1 edge extractor', () => {
   it('strips comments, resolves ../, handles type-only clauses, dynamic import(), require(), and bare import', () => {
     const nestedFile = path.join(SRC_DIR, 'config', 'nested.ts');
@@ -248,5 +364,49 @@ describe('issue #1356 module boundary: FaissIndexManager split', () => {
     ]) {
       expect(src).toMatch(new RegExp(`export\\s*(?:type\\s*)?\\{[^}]*\\b${symbol}\\b`));
     }
+  });
+
+  it('faiss-update-commit does not import raw purge helpers from faiss-sidecar-recovery (RFC 024 P4)', async () => {
+    const src = await readSource('faiss-update-commit');
+    expect(findForbiddenSidecarRecoveryImports(src)).toEqual([]);
+    expect(
+      findForbiddenSidecarRecoveryImports(
+        "import { purgePersistedIndexStore as rawPurge, purgeStaleKbSidecars } from './faiss-sidecar-recovery.js';",
+      ),
+    ).toEqual(['purgePersistedIndexStore', 'purgeStaleKbSidecars']);
+    expect(
+      findForbiddenSidecarRecoveryImports(
+        "import { writeSemanticBackfillDone } from './faiss-sidecar-recovery.js';",
+      ),
+    ).toEqual([]);
+    expect(
+      findForbiddenSidecarRecoveryImports(
+        "const mod = import('./faiss-sidecar-recovery.js');",
+      ),
+    ).toEqual(['import(./faiss-sidecar-recovery.js)']);
+  });
+
+  it('AST LOC ratchet handles JSDoc backticks accurately and bounds FaissIndexManager size (RFC 024 P4)', async () => {
+    const sample = [
+      '/** Uses `backtick` inside JSDoc. */',
+      'export class FaissIndexManager {',
+      '  // line comment',
+      '  async updateIndex(): Promise<void> {',
+      '    /* block comment */',
+      '    const x = `template`;',
+      '    void x;',
+      '  }',
+      '}',
+    ].join('\n');
+    expect(countCodeLocAndUpdateIndexSpan(sample, 'sample.ts')).toEqual({
+      codeLoc: 6,
+      updateIndexSpanLines: 5,
+    });
+
+    const managerSource = await readSource('FaissIndexManager');
+    const { codeLoc, updateIndexSpanLines } = countCodeLocAndUpdateIndexSpan(managerSource);
+    expect(codeLoc).toBeLessThan(1750);
+    expect(updateIndexSpanLines).toBeGreaterThan(0);
+    expect(updateIndexSpanLines).toBeLessThanOrEqual(750);
   });
 });
