@@ -2253,7 +2253,7 @@ Stdout/stderr and exit codes:
 - Exit `1` for runtime/index errors or a well-formed handle that does not
   match any indexed chunk.
 
-Source and test anchors: `src/cli-related.ts`, `src/FaissIndexManager.ts:3029`,
+Source and test anchors: `src/cli-related.ts`, `src/FaissIndexManager.ts::FaissIndexManager.similaritySearch`,
 `src/cli-related.test.ts`, `src/FaissIndexManager.test.ts`.
 
 ## `kb stats`

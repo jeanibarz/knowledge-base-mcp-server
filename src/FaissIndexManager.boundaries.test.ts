@@ -22,6 +22,8 @@ const EXTRACTED_MODULES = [
   'faiss-persistence',
   'faiss-search-windows',
   'faiss-sidecar-recovery',
+  'faiss-update-ingest',
+  'faiss-update-reporter',
   'search-index-adapter',
 ];
 
@@ -240,6 +242,7 @@ describe('issue #1356 module boundary: FaissIndexManager split', () => {
       'progressiveFetchSizes',
       'MAX_NEIGHBOR_CONTEXT_WINDOW',
       'MAX_NEIGHBOR_CONTEXT_CHUNKS',
+      'IndexUpdateProgress',
       'SimilaritySearchTiming',
     ]) {
       expect(src).toMatch(new RegExp(`export\\s*(?:type\\s*)?\\{[^}]*\\b${symbol}\\b`));
