@@ -699,6 +699,29 @@ env -i HOME="$HOME_BS" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
 check "backslash in FAISS_INDEX_PATH round-trips without JSON escape doubling" \
   "source \"$TMP/env_bs\" && [[ \"\$KB_FAISS_INDEX_PATH\" == '$TMP/faiss\\idx' ]]"
 
+# Shell-injection guard for eval in install.sh: single quote + command substitution must stay literal.
+INJ_MARKER="$TMP/pwned"
+rm -f "$INJ_MARKER"
+INJ_PATH="$TMP/a'b\$(touch $INJ_MARKER)"
+HOME_INJ="$TMP/home_inj"; mkdir -p "$HOME_INJ/Library/LaunchAgents"
+cat > "$HOME_INJ/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<PLIST
+<?xml version="1.0"?>
+<plist version="1.0"><dict>
+  <key>EnvironmentVariables</key><dict>
+    <key>FAISS_INDEX_PATH</key><string>$INJ_PATH</string>
+  </dict>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>$REPOA/build/index.js</string>
+  </array>
+</dict></plist>
+PLIST
+env -i HOME="$HOME_INJ" PATH="$TMP/bin:$NODE_DIR:/usr/bin:/bin" \
+  KB_PLUGIN_DST="$TMP/dst_inj" KB_MENUBAR_ENV="$TMP/env_inj" KB_SWIFTBAR_APP="$FAKE_APP" \
+  "$HERE/install.sh" >/dev/null 2>&1
+check "install.sh does not execute shell payload in FAISS_INDEX_PATH" \
+  "[[ ! -e \"$INJ_MARKER\" ]] && source \"$TMP/env_inj\" && [[ \"\$KB_FAISS_INDEX_PATH\" == \"\$INJ_PATH\" ]]"
+
 # No resolvable repo anywhere -> clear error, nonzero exit, nothing written.
 HOME3="$TMP/home3"; mkdir -p "$HOME3/Library/LaunchAgents"
 cat > "$HOME3/Library/LaunchAgents/ai.knowledge-base.mcp.plist" <<'PLIST'
