@@ -177,10 +177,47 @@ async function patchFaissStore(): Promise<void> {
   const mutableFaissStore = faissModule.FaissStore as unknown as {
     fromTexts: typeof StubFaissStore.fromTexts;
     load: typeof StubFaissStore.load;
+    prototype: {
+      save: (this: unknown, directory: string) => Promise<void>;
+    };
   };
 
+  // cold-start still builds and reloads stub fixtures through FaissStore.fromTexts / load.
   mutableFaissStore.fromTexts = StubFaissStore.fromTexts;
   mutableFaissStore.load = StubFaissStore.load;
+
+  // Production cold indexing routes through FaissStoreAdapter (new FaissStore +
+  // addVectorsToStore + store.save), bypassing FaissStore.fromTexts and
+  // StubFaissStore.save. Wrap the active adapter and FaissStore.prototype.save
+  // so counters reflect real writes while preserving native FAISS persistence.
+  const originalSave = mutableFaissStore.prototype.save;
+  mutableFaissStore.prototype.save = async function saveWithCounter(directory: string): Promise<void> {
+    counters.saveCalls += 1;
+    return originalSave.call(this, directory);
+  };
+
+  const adapterModule = await import(new URL('../faiss-store-adapter.js', import.meta.url).href) as {
+    FaissStoreAdapter?: {
+      fromEmbeddedDocuments: (...args: unknown[]) => Promise<unknown>;
+      prototype: {
+        addEmbeddedDocuments: (...args: unknown[]) => Promise<void>;
+      };
+    };
+  };
+  const adapter = adapterModule.FaissStoreAdapter;
+  if (adapter) {
+    const originalFromEmbedded = adapter.fromEmbeddedDocuments;
+    adapter.fromEmbeddedDocuments = async function fromEmbeddedWithCounter(...args: unknown[]): Promise<unknown> {
+      counters.fromTextsCalls += 1;
+      return originalFromEmbedded.apply(this, args);
+    };
+
+    const originalAddEmbedded = adapter.prototype.addEmbeddedDocuments;
+    adapter.prototype.addEmbeddedDocuments = async function addEmbeddedWithCounter(...args: unknown[]): Promise<void> {
+      counters.addDocumentsCalls += 1;
+      return originalAddEmbedded.apply(this, args);
+    };
+  }
 }
 
 async function resolveStorePayloadPath(filePath: string): Promise<string> {

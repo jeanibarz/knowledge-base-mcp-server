@@ -6,12 +6,12 @@
   "provider": "stub",
   "scenarios": {
     "cold_index": {
-      "add_documents_calls": 0,
+      "add_documents_calls": 9,
       "chunks": 600,
       "files": 100,
-      "from_texts_calls": 0,
+      "from_texts_calls": 1,
       "ms": 12234.191,
-      "save_calls": 0
+      "save_calls": 1
     },
     "cold_start": {
       "fixture_documents": 120,
