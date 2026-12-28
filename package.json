@@ -14,7 +14,7 @@
     "UNLICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x build/index.js build/cli.js",
+    "build": "npm run build:clean && tsc -p tsconfig.json && chmod +x build/index.js build/cli.js",
     "build:clean": "rm -rf build",
     "check": "npm run build && npm run lint && npm run typecheck:tests && npm run test:coverage && npm run docs:check-anchors && npm run docs:check-config-reference && npm run docs:check-env-example && npm run config:check-env-usage && npm run docs:check-cli && npm run docs:check-readme-cli && npm run docs:check-mcp-tools && npm run docs:check-embedding-models && npm run docs:check-metrics-reference && npm run docs:check-error-codes && npm run docs:check-loaders && npm run docs:check-benchmark-results && node scripts/verify-lazy-imports.mjs",
     "check:fast": "npm run build && npm run lint && npm run typecheck:tests && npm run docs:check-anchors && npm run docs:check-config-reference && npm run docs:check-env-example && npm run config:check-env-usage && npm run docs:check-cli && npm run docs:check-readme-cli && npm run docs:check-mcp-tools && npm run docs:check-embedding-models && npm run docs:check-metrics-reference && npm run docs:check-error-codes && npm run docs:check-loaders && npm run docs:check-benchmark-results && node scripts/verify-lazy-imports.mjs",

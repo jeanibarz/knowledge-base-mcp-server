@@ -66,6 +66,8 @@ interface PackedPackage {
   packageDir: string;
   /** Top-level entries inside the extracted tarball, before deps are linked in. */
   shippedEntries: string[];
+  /** Every relative file path inside the extracted tarball, before deps are linked in. */
+  shippedFiles: string[];
   /** Absolute path of the packed `kb` bin. */
   kbBin: string;
   /** Absolute path of the packed MCP-server bin. */
@@ -112,6 +114,21 @@ function run(command: string, args: string[], cwd: string): RunResult {
   };
 }
 
+async function listRelativeFiles(rootDir: string, prefix = ''): Promise<string[]> {
+  const entries = await fsp.readdir(rootDir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listRelativeFiles(full, rel)));
+    } else {
+      files.push(rel);
+    }
+  }
+  return files.sort();
+}
+
 /**
  * `npm pack`s the repo, extracts the tarball, and links the repo's
  * dependencies into the extracted tree so the packed bins are runnable.
@@ -141,6 +158,7 @@ async function packAndExtract(): Promise<PackedPackage> {
 
   const packageDir = path.join(workDir, 'package');
   const shippedEntries = (await fsp.readdir(packageDir)).sort();
+  const shippedFiles = await listRelativeFiles(packageDir);
 
   // Borrow the repo's installed dependencies. The packed tree ships no
   // node_modules; symlinking the real one lets Node's module resolution
@@ -169,6 +187,7 @@ async function packAndExtract(): Promise<PackedPackage> {
     workDir,
     packageDir,
     shippedEntries,
+    shippedFiles,
     kbBin: path.join(packageDir, 'build', 'cli.js'),
     mcpBin: path.join(packageDir, 'build', 'index.js'),
     kbRoot,
@@ -219,6 +238,10 @@ function runKb(args: string[], extraEnv: Record<string, string> = {}): RunResult
     // `package.json` and `README*`. A widened allowlist (src/, tests, a
     // stray node_modules) is a real packaging regression — pin the set.
     expect(pkg.shippedEntries).toEqual(['README.md', 'UNLICENSE', 'build', 'package.json']);
+    expect(pkg.shippedFiles.filter((file) => file.startsWith('build/e2e/'))).toEqual([]);
+    expect(
+      pkg.shippedFiles.filter((file) => /\.(?:test|spec)\.(?:js|mjs|cjs|ts)(?:\.map)?$/.test(file)),
+    ).toEqual([]);
 
     const manifest = JSON.parse(
       await fsp.readFile(path.join(pkg.packageDir, 'package.json'), 'utf-8'),

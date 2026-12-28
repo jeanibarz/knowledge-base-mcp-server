@@ -4,7 +4,7 @@
     "module": "esnext",
     "lib": ["ESNext", "DOM"],
     "moduleResolution": "bundler",
-    "types": ["node", "jest"],
+    "types": ["node"],
     "esModuleInterop": true,
     "moduleDetection": "force",
     "forceConsistentCasingInFileNames": true,
@@ -19,5 +19,5 @@
     "tsBuildInfoFile": "build/.tsbuildinfo"
   },
   "include": ["src/**/*.ts", "src/**/*.mjs"],
-  "exclude": ["node_modules", "src/**/*.test.ts", "src/test-support"]
+  "exclude": ["node_modules", "src/**/*.test.ts", "src/test-support", "src/e2e"]
 }
