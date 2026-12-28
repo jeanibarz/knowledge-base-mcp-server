@@ -7,7 +7,7 @@
 // than regex-walk.
 
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import type { Heading, Root, Text } from 'mdast';
+import type { Heading, Root } from 'mdast';
 import { parseFrontmatter } from './frontmatter.js';
 
 export interface HeadingSpec {
@@ -65,22 +65,27 @@ export function listHeadings(body: string): FoundHeading[] {
   return out;
 }
 
-function renderHeadingText(heading: Heading): string {
+function renderInlineNodes(nodes: readonly unknown[]): string {
   let text = '';
-  for (const child of heading.children) {
-    if (child.type === 'text' || child.type === 'inlineCode') {
-      text += (child as Text).value;
-    } else if ('children' in child && Array.isArray(child.children)) {
-      // Recursively render emphasis/strong/link children — match what a
-      // human would read when scanning the heading.
-      for (const nested of child.children) {
-        if (nested.type === 'text' || nested.type === 'inlineCode') {
-          text += (nested as Text).value;
-        }
-      }
+  for (const node of nodes) {
+    if (typeof node !== 'object' || node === null) continue;
+    const candidate = node as { type?: unknown; value?: unknown; children?: unknown };
+    if (
+      (candidate.type === 'text' || candidate.type === 'inlineCode') &&
+      typeof candidate.value === 'string'
+    ) {
+      text += candidate.value;
+    } else if (Array.isArray(candidate.children)) {
+      text += renderInlineNodes(candidate.children);
     }
   }
-  return text.trim();
+  return text;
+}
+
+function renderHeadingText(heading: Heading): string {
+  // Recursively render emphasis/strong/link children — match what a
+  // human would read when scanning the heading (including `***Bold Italic***`).
+  return renderInlineNodes(heading.children).trim();
 }
 
 /**
@@ -170,7 +175,7 @@ export function locateSection(body: string, spec: HeadingSpec, opts: LocateOptio
 
   // Find the next heading at the same OR shallower level after `chosen`.
   // That's where this section ends.
-  const lineCount = body.split('\n').length;
+  const lineCount = body.split(/\r?\n/).length;
   let splitLineIndex = lineCount;
   for (const h of headings) {
     if (h.line <= chosen.line) continue;
@@ -193,7 +198,8 @@ export function locateSection(body: string, spec: HeadingSpec, opts: LocateOptio
  * The returned body always ends with a newline — even if the input did not.
  */
 export function spliceAppend(body: string, splitLineIndex: number, newContent: string): string {
-  const lines = body.split('\n');
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const lines = body.split(/\r?\n/);
 
   let lastContent = splitLineIndex - 1;
   while (lastContent >= 0 && lines[lastContent].trim() === '') {
@@ -205,7 +211,7 @@ export function spliceAppend(body: string, splitLineIndex: number, newContent: s
     firstAfter++;
   }
 
-  const newLines = newContent.split('\n');
+  const newLines = newContent.split(/\r?\n/);
   let nlStart = 0;
   let nlEnd = newLines.length - 1;
   while (nlStart <= nlEnd && newLines[nlStart].trim() === '') nlStart++;
@@ -233,7 +239,7 @@ export function spliceAppend(body: string, splitLineIndex: number, newContent: s
     result.push('');
   }
 
-  return result.join('\n');
+  return result.join(eol);
 }
 
 /**

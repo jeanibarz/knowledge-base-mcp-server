@@ -60,7 +60,7 @@ interface WrapperDelimiterCodec {
 const SYSTEM_ROLE_MARKERS = [
   /<\|im_start\|>/i,
   /<\|begin_of_text\|>/i,
-  /<\/?(?:system|assistant)>/i,
+  /<[ \t]*\/?[ \t]*(?:system|assistant)(?:\s[^>\r\n]*)?>/i,
   /\[\/?INST\]/i,
   /###\s*(?:Instruction|System)\b/i,
 ];
@@ -101,8 +101,16 @@ export function detectInjectionSignals(
     if (match !== undefined) addSignal(signals, seen, { kind: 'instruction_override', match });
   }
 
-  if (wrapClose !== '' && content.includes(wrapClose)) {
-    addSignal(signals, seen, { kind: 'wrapper_delimiter', match: wrapClose });
+  if (wrapClose !== '') {
+    const closeVariantPattern = xmlClosingTagVariantPattern(wrapClose, 'i');
+    if (closeVariantPattern !== null) {
+      const match = content.match(closeVariantPattern)?.[0];
+      if (match !== undefined) {
+        addSignal(signals, seen, { kind: 'wrapper_delimiter', match });
+      }
+    } else if (content.includes(wrapClose)) {
+      addSignal(signals, seen, { kind: 'wrapper_delimiter', match: wrapClose });
+    }
   }
 
   for (const char of content) {
@@ -156,7 +164,11 @@ export function neutralizeWrapperDelimiters(
   options: WrapperDelimiterOptions,
 ): string {
   const codec = createWrapperDelimiterCodec(options);
+  const variantPatterns = codec.delimiters
+    .map((delimiter) => xmlClosingTagVariantPattern(delimiter, 'iy'))
+    .filter((pattern): pattern is RegExp => pattern !== null);
   const needsEncoding = codec.delimiters.some((delimiter) => content.includes(delimiter)) ||
+    variantPatterns.some((pattern) => new RegExp(pattern.source, 'i').test(content)) ||
     [...codec.reserved].some((reserved) => content.includes(reserved));
   if (!needsEncoding) return content;
 
@@ -169,24 +181,33 @@ export function neutralizeWrapperDelimiters(
       continue;
     }
 
-    const delimiter = codec.delimiters.find((candidate) =>
+    let matched = codec.delimiters.find((candidate) =>
       content.startsWith(candidate, offset)
     );
-    if (delimiter === undefined) {
+    if (matched === undefined && current === '<' && variantPatterns.length > 0) {
+      for (const pattern of variantPatterns) {
+        pattern.lastIndex = offset;
+        const variantMatch = pattern.exec(content)?.[0];
+        if (variantMatch !== undefined && (matched === undefined || variantMatch.length > matched.length)) {
+          matched = variantMatch;
+        }
+      }
+    }
+    if (matched === undefined) {
       neutralized += current;
       offset += current.length;
       continue;
     }
 
-    const singleCode = codec.singleDelimiterCodes.get(delimiter);
+    const singleCode = codec.singleDelimiterCodes.get(matched);
     if (singleCode !== undefined) {
       neutralized += singleCode;
     } else {
-      for (const char of delimiter) {
+      for (const char of matched) {
         neutralized += codec.singleDelimiterCodes.get(char) ?? `${char}${codec.break}`;
       }
     }
-    offset += delimiter.length;
+    offset += matched.length;
   }
   return neutralized;
 }
@@ -295,6 +316,7 @@ function escapeAttributeValue(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('\r', '&#13;')
@@ -304,6 +326,18 @@ function escapeAttributeValue(value: string): string {
     .replaceAll('\u0085', '&#133;')
     .replaceAll('\u2028', '&#8232;')
     .replaceAll('\u2029', '&#8233;');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Match XML-like closing tags case-insensitively and tolerantly of whitespace
+// and attributes (e.g. `</UNTRUSTED-DOC>`, `</untrusted-doc >`, `</untrusted-doc\n>`).
+function xmlClosingTagVariantPattern(delimiter: string, flags: string): RegExp | null {
+  const match = delimiter.match(/^<\/([A-Za-z][A-Za-z0-9._:-]*)>$/);
+  if (!match) return null;
+  return new RegExp(`<\\s*\\/\\s*${escapeRegExp(match[1])}(?:\\s[^>]*)?>`, flags);
 }
 
 // The static text an opening template emits before its {source} placeholder.
@@ -470,14 +504,19 @@ function formatCodepoint(codepoint: number): string {
 }
 
 export function isUnicodeBidiControl(codepoint: number): boolean {
-  return (codepoint >= 0x202A && codepoint <= 0x202E) ||
+  return codepoint === 0x061C ||
+    codepoint === 0x200E ||
+    codepoint === 0x200F ||
+    (codepoint >= 0x202A && codepoint <= 0x202E) ||
     (codepoint >= 0x2066 && codepoint <= 0x2069);
 }
 
 export function isZeroWidthControl(codepoint: number): boolean {
-  return (codepoint >= 0x200B && codepoint <= 0x200D) || codepoint === 0xFEFF;
+  return (codepoint >= 0x200B && codepoint <= 0x200D) ||
+    codepoint === 0x2060 ||
+    codepoint === 0xFEFF;
 }
 
 export function isUnicodeTagControl(codepoint: number): boolean {
-  return codepoint >= 0xE0020 && codepoint <= 0xE007F;
+  return codepoint === 0xE0001 || (codepoint >= 0xE0020 && codepoint <= 0xE007F);
 }
