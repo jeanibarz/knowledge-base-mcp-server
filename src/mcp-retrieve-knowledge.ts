@@ -52,6 +52,9 @@ import {
   withDegradationMetadata,
   withDegradationSummary,
   withIndexStatus,
+  withLexicalCoverage,
+  formatLexicalCoverageFooter,
+  type LexicalCoverage,
   resolveNeighborContextOptions,
   hasNeighborContext,
   hasRetrievalFilters,
@@ -302,6 +305,7 @@ export async function handleRetrieveKnowledge(deps: McpRetrieveDeps, args: {
     // Perform similarity search using the provided query.
     const timing: SimilaritySearchTiming = {};
     let degradedReason: DenseDegradationReason | null = null;
+    let lexicalCoverage: LexicalCoverage | undefined;
     let similaritySearchResults: SearchResultDocument[];
     try {
       // `kb.retrieve.dense` covers query embedding + FAISS search.
@@ -337,6 +341,7 @@ export async function handleRetrieveKnowledge(deps: McpRetrieveDeps, args: {
       });
       if (degraded === null) throw error;
       degradedReason = reason;
+      lexicalCoverage = degraded.lexicalCoverage;
       similaritySearchResults = degraded.results;
       searchLatencyMetrics.recordDegraded('dense', reason);
       if (canonical) {
@@ -418,6 +423,9 @@ export async function handleRetrieveKnowledge(deps: McpRetrieveDeps, args: {
       responseText = `> _Mode: degraded lexical-only (reason: ${degradedReason}; original mode dense)._` +
         `\n\n${responseText}`;
     }
+    if (lexicalCoverage !== undefined) {
+      responseText = `${responseText}\n\n${formatLexicalCoverageFooter(lexicalCoverage)}`;
+    }
     const degradation = degradationSummaryFields({
       degraded: degradedReason === null ? undefined : true,
       degrade_reason: degradedReason ?? undefined,
@@ -461,9 +469,12 @@ export async function handleRetrieveKnowledge(deps: McpRetrieveDeps, args: {
     const content: TextContent = { type: 'text', text: responseText };
     const response = withGateVerdict({ content: [content] }, gate.verdict);
     const responseWithSummary = withDegradationSummary(response, degradation.degraded_stages);
-    return withIndexStatus(degradedReason === null
-      ? responseWithSummary
-      : withDegradationMetadata(responseWithSummary, degradedReason), indexStatus);
+    return withLexicalCoverage(
+      withIndexStatus(degradedReason === null
+        ? responseWithSummary
+        : withDegradationMetadata(responseWithSummary, degradedReason), indexStatus),
+      lexicalCoverage,
+    );
   } catch (error: unknown) {
     const err = toError(error);
     searchLatencyMetrics.record({

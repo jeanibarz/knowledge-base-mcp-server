@@ -4368,6 +4368,157 @@ describe('KnowledgeBaseServer handlers', () => {
     });
   });
 
+  it('handleRetrieveKnowledge reports partial lexical coverage on dense degraded fallback with named subset and clears on recovery (#1484)', async () => {
+    const tempDir = await setRetrieveEnv();
+    process.env.KB_DENSE_DEGRADE_ON_PROVIDER_ERROR = 'on';
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    const gammaDir = path.join(tempDir, 'gamma');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.mkdir(gammaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'alpha content for dense degraded fallback.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'beta content for dense degraded fallback.\n');
+    await fsp.writeFile(path.join(gammaDir, 'doc.md'), 'gamma stays outside the requested subset.\n');
+    const alphaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha', 'index.json');
+    const betaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'beta', 'index.json');
+    updateIndexMock.mockResolvedValue(undefined);
+
+    const server = await freshServer();
+    const { KBError } = await import('./errors.js');
+    similaritySearchMock.mockRejectedValue(new KBError('PROVIDER_TIMEOUT', 'embedding provider timed out'));
+
+    // 1) Healthy subset: dense degradation visible, lexical_coverage absent.
+    const healthy1 = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1484',
+      knowledge_base_names: ['alpha', 'beta'],
+      search_mode: 'dense',
+    });
+    expect(healthy1.isError).toBeUndefined();
+    const healthy1Text = (healthy1.content[0] as { text: string }).text;
+    expect(healthy1Text).toContain('Mode: degraded lexical-only (reason: provider_timeout; original mode dense)');
+    expect(healthy1Text).not.toContain('Partial lexical coverage');
+    const healthy1Structured = (healthy1 as { structuredContent?: Record<string, unknown> }).structuredContent;
+    expect(healthy1Structured).toMatchObject({
+      degraded: true,
+      degrade_reason: 'provider_timeout',
+      degraded_stages: [{ stage: 'dense', reason: 'provider_timeout' }],
+    });
+    expect(healthy1Structured?.gate_verdict).toBeDefined();
+    expect(healthy1Structured?.lexical_coverage).toBeUndefined();
+
+    // 2) alpha fails within ['alpha', 'beta'] (gamma on disk): denominator must be 2, not 3.
+    await fsp.mkdir(path.dirname(alphaLexicalFile), { recursive: true });
+    await fsp.writeFile(alphaLexicalFile, '{not-json', 'utf-8');
+    const alphaFailed = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1484',
+      knowledge_base_names: ['alpha', 'beta'],
+      search_mode: 'dense',
+    });
+    expect(alphaFailed.isError).toBeUndefined();
+    const alphaFailedText = (alphaFailed.content[0] as { text: string }).text;
+    expect(alphaFailedText).toContain('Mode: degraded lexical-only (reason: provider_timeout; original mode dense)');
+    expect(alphaFailedText).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    const alphaFailedStructured = (alphaFailed as { structuredContent?: Record<string, unknown> }).structuredContent;
+    expect(alphaFailedStructured).toMatchObject({
+      degraded: true,
+      degrade_reason: 'provider_timeout',
+      degraded_stages: [{ stage: 'dense', reason: 'provider_timeout' }],
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+    expect(alphaFailedStructured?.gate_verdict).toBeDefined();
+
+    // 3) Repair alpha, corrupt beta: still { scoped: 2, failed: 1 }.
+    await fsp.rm(alphaLexicalFile, { force: true });
+    await fsp.mkdir(path.dirname(betaLexicalFile), { recursive: true });
+    await fsp.writeFile(betaLexicalFile, '{not-json', 'utf-8');
+    const betaFailed = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1484',
+      knowledge_base_names: ['alpha', 'beta'],
+      search_mode: 'dense',
+    });
+    expect(betaFailed.isError).toBeUndefined();
+    const betaFailedText = (betaFailed.content[0] as { text: string }).text;
+    expect(betaFailedText).toContain('Partial lexical coverage: 1 of 2 scoped knowledge bases failed to search.');
+    expect((betaFailed as { structuredContent?: Record<string, unknown> }).structuredContent).toMatchObject({
+      degraded: true,
+      degrade_reason: 'provider_timeout',
+      lexical_coverage: { scoped: 2, failed: 1 },
+    });
+
+    // 4) Repair beta and retry: coverage notice and metadata clear.
+    await fsp.rm(betaLexicalFile, { force: true });
+    const recovered = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1484',
+      knowledge_base_names: ['alpha', 'beta'],
+      search_mode: 'dense',
+    });
+    expect(recovered.isError).toBeUndefined();
+    expect((recovered.content[0] as { text: string }).text).not.toContain('Partial lexical coverage');
+    expect((recovered as { structuredContent?: Record<string, unknown> }).structuredContent?.lexical_coverage).toBeUndefined();
+
+    // 5) Both scoped lexical indexes fail: original provider error is thrown.
+    await fsp.writeFile(alphaLexicalFile, '{not-json', 'utf-8');
+    await fsp.writeFile(betaLexicalFile, '{not-json', 'utf-8');
+    const allFailed = await server['handleRetrieveKnowledge']({
+      query: 'ZZZZZZ_ABSENT_SENTINEL_1484',
+      knowledge_base_names: ['alpha', 'beta'],
+      search_mode: 'dense',
+    });
+    expect(allFailed.isError).toBe(true);
+    expect((allFailed.content[0] as { text: string }).text).toContain('embedding provider timed out');
+  });
+
+  it('handleRetrieveKnowledge reports unavailable lexical coverage when all scoped lexical indexes fail in normal hybrid mode (#1483)', async () => {
+    const tempDir = await setRetrieveEnv();
+    const alphaDir = path.join(tempDir, 'alpha');
+    const betaDir = path.join(tempDir, 'beta');
+    await fsp.mkdir(alphaDir, { recursive: true });
+    await fsp.mkdir(betaDir, { recursive: true });
+    await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'alpha content for all-failed hybrid lexical leg.\n');
+    await fsp.writeFile(path.join(betaDir, 'doc.md'), 'beta content for all-failed hybrid lexical leg.\n');
+    const alphaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha', 'index.json');
+    const betaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'beta', 'index.json');
+    await fsp.mkdir(path.dirname(alphaLexicalFile), { recursive: true });
+    await fsp.mkdir(path.dirname(betaLexicalFile), { recursive: true });
+    await fsp.writeFile(alphaLexicalFile, '{not-json', 'utf-8');
+    await fsp.writeFile(betaLexicalFile, '{not-json', 'utf-8');
+    updateIndexMock.mockResolvedValue(undefined);
+    similaritySearchMock.mockResolvedValue([
+      { pageContent: 'Dense hit survives total lexical outage', metadata: { source: path.join(betaDir, 'dense.md'), chunkIndex: 0 }, score: 0.1 },
+    ]);
+
+    const server = await freshServer();
+    const allLexFailed = await server['handleRetrieveKnowledge']({
+      query: 'ALL_LEX_FAILED_HYBRID_1483',
+      search_mode: 'hybrid',
+    });
+
+    expect(allLexFailed.isError).toBeUndefined();
+    const failedText = (allLexFailed.content[0] as { text: string }).text;
+    expect(failedText).toContain('Mode: hybrid');
+    expect(failedText).toContain('Dense hit survives total lexical outage');
+    expect(failedText).toContain('Lexical coverage unavailable: 2 of 2 scoped knowledge bases failed to search.');
+    const failedStructured = (allLexFailed as { structuredContent?: Record<string, unknown> }).structuredContent;
+    expect(failedStructured).toMatchObject({
+      lexical_coverage: { scoped: 2, failed: 2 },
+    });
+    expect(failedStructured?.degraded).toBeUndefined();
+
+    // Repair both lexical indexes and retry: coverage notice and metadata clear.
+    await fsp.rm(alphaLexicalFile, { force: true });
+    await fsp.rm(betaLexicalFile, { force: true });
+    const recovered = await server['handleRetrieveKnowledge']({
+      query: 'ALL_LEX_FAILED_HYBRID_1483',
+      search_mode: 'hybrid',
+    });
+    expect(recovered.isError).toBeUndefined();
+    const recoveredText = (recovered.content[0] as { text: string }).text;
+    expect(recoveredText).not.toContain('Lexical coverage unavailable');
+    expect(recoveredText).not.toContain('Partial lexical coverage');
+    expect((recovered as { structuredContent?: Record<string, unknown> }).structuredContent?.lexical_coverage).toBeUndefined();
+  });
+
   it('handleRetrieveKnowledge resolves search_mode "auto" to hybrid for a code-token query (#973)', async () => {
     const tempDir = await setRetrieveEnv();
     const alphaDir = path.join(tempDir, 'alpha');
