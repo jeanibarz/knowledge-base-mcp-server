@@ -1,0 +1,141 @@
+{
+  "arch": "x64",
+  "git_sha": "40e74f6",
+  "node_version": "v26.15.0",
+  "os": "linux",
+  "provider": "stub",
+  "scenarios": {
+    "cold_index": {
+      "add_documents_calls": 0,
+      "chunks": 600,
+      "files": 100,
+      "from_texts_calls": 0,
+      "ms": 12234.191,
+      "save_calls": 0
+    },
+    "cold_start": {
+      "fixture_documents": 120,
+      "ms": 8.545,
+      "rss_bytes": 146657280
+    },
+    "memory_peak": {
+      "chunk_count": 600,
+      "files": 100,
+      "heap_used_bytes": 30011912,
+      "rss_bytes": 164925440
+    },
+    "retrieval_quality": {
+      "default_fanout_factor": 3,
+      "default_loaded_kbs": 5,
+      "default_recall_at_10": 0.988,
+      "query_count": 50,
+      "sweep": [
+        {
+          "expected_hit_rate_at_10": 0.5,
+          "fanout_factor": 1,
+          "loaded_kbs": 3,
+          "recall_at_10": 0.5
+        },
+        {
+          "expected_hit_rate_at_10": 0.72,
+          "fanout_factor": 1,
+          "loaded_kbs": 5,
+          "recall_at_10": 0.792
+        },
+        {
+          "expected_hit_rate_at_10": 0.48,
+          "fanout_factor": 2,
+          "loaded_kbs": 3,
+          "recall_at_10": 0.568
+        },
+        {
+          "expected_hit_rate_at_10": 0.7,
+          "fanout_factor": 2,
+          "loaded_kbs": 5,
+          "recall_at_10": 0.934
+        },
+        {
+          "expected_hit_rate_at_10": 0.5,
+          "fanout_factor": 3,
+          "loaded_kbs": 3,
+          "recall_at_10": 0.596
+        },
+        {
+          "expected_hit_rate_at_10": 0.68,
+          "fanout_factor": 3,
+          "loaded_kbs": 5,
+          "recall_at_10": 0.988
+        },
+        {
+          "expected_hit_rate_at_10": 0.5,
+          "fanout_factor": 5,
+          "loaded_kbs": 3,
+          "recall_at_10": 0.604
+        },
+        {
+          "expected_hit_rate_at_10": 0.68,
+          "fanout_factor": 5,
+          "loaded_kbs": 5,
+          "recall_at_10": 1
+        },
+        {
+          "expected_hit_rate_at_10": 0.5,
+          "fanout_factor": 10,
+          "loaded_kbs": 3,
+          "recall_at_10": 0.604
+        },
+        {
+          "expected_hit_rate_at_10": 0.68,
+          "fanout_factor": 10,
+          "loaded_kbs": 5,
+          "recall_at_10": 1
+        }
+      ]
+    },
+    "warm_query": {
+      "p50_ms": 33.405,
+      "p95_ms": 38.091,
+      "p99_ms": 42.264,
+      "repetitions": 30
+    },
+    "batch_query": {
+      "runs": [
+        {
+          "concurrency": 1,
+          "qps_p50": 2964.992,
+          "qps_p95": 3086.525,
+          "latency_p50_ms": 0.331,
+          "latency_p95_ms": 2.5,
+          "latency_p99_ms": 2.5,
+          "total_queries": 5
+        },
+        {
+          "concurrency": 4,
+          "qps_p50": 3387.098,
+          "qps_p95": 4041.943,
+          "latency_p50_ms": 0.987,
+          "latency_p95_ms": 1.48,
+          "latency_p99_ms": 1.516,
+          "total_queries": 20
+        },
+        {
+          "concurrency": 16,
+          "qps_p50": 4921.602,
+          "qps_p95": 5388.929,
+          "latency_p50_ms": 2.841,
+          "latency_p95_ms": 3.612,
+          "latency_p99_ms": 3.697,
+          "total_queries": 80
+        }
+      ]
+    },
+    "index_storage": {
+      "vector_binary_bytes": 0,
+      "docstore_bytes": 0,
+      "total_bytes": 0,
+      "bytes_per_vector": 0,
+      "vectors": 600
+    }
+  },
+  "version": 1
+}
