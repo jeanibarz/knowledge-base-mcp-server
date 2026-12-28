@@ -612,12 +612,27 @@ async function applyStageB<T extends RelevanceGateCandidate>(input: {
   const hasLexicalHit = input.lexicalHitIds.size > 0;
   if (result.overall === 'no-relevant-context') {
     if (input.config.emptyVerdictEnabled && !hasLexicalHit) {
-      for (const row of input.rows) {
+      for (const row of judgedRows) {
         input.dropped.push({
           id: row.id,
           stage: 'B-empty-verdict',
           reason: 'judge found no relevant context',
         });
+      }
+      if (overflowRows.length > 0) {
+        return {
+          survivors: overflowRows,
+          judge: {
+            status: 'succeeded',
+            model: result.model,
+            reason: 'empty verdict applied to judged subset; unjudged overflow kept',
+          },
+          state: 'injected',
+          lowConfidence: true,
+          degraded: false,
+          judgePromptHash: result.promptHash,
+          shuffledOrder: result.shuffledIds,
+        };
       }
       return {
         survivors: [],
@@ -742,6 +757,7 @@ function buildCacheKey<T extends RelevanceGateCandidate>(
     endpoint: config.judgeEndpoint ?? '',
     model: config.judgeModel ?? '',
     empty: config.emptyVerdictEnabled,
+    minTaskContextTokens: config.minTaskContextTokens,
   }));
   for (const lexicalId of Array.from(lexicalHitIds).sort((a, b) => a.localeCompare(b))) {
     hash.update('\0lexical:');
@@ -753,6 +769,8 @@ function buildCacheKey<T extends RelevanceGateCandidate>(
     hash.update(id);
     hash.update('\0');
     hash.update(String(input.denseDistanceById?.get(id) ?? ''));
+    hash.update('\0score:');
+    hash.update(String(candidate.score ?? ''));
     hash.update('\0');
     hash.update(candidate.pageContent);
     hash.update('\0policy_no_llm_context:');
