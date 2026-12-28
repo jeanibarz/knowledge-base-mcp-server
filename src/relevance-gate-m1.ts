@@ -27,6 +27,10 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Document } from '@langchain/core/documents';
 import { callChatCompletion, type LlmChatMessage } from './llm-client.js';
+import {
+  redactOutboundLlmMessages,
+  resolveLlmOutboundRedactionEnabled,
+} from './outbound-redaction.js';
 import type { RelevanceGateConfig } from './config/relevance-gate.js';
 import {
   applyRelevanceGate,
@@ -529,11 +533,12 @@ async function answerAndGrade(
   kept: ReadonlyArray<M1Snippet>,
   options: M1RunOptions,
 ): Promise<GraderVerdict> {
+  const redactOutbound = resolveLlmOutboundRedactionEnabled(process.env, options.endpoint);
   const answered = await callChatCompletion({
     endpoint: options.endpoint,
     operation: 'gate',
     ...(options.model !== undefined ? { model: options.model } : {}),
-    messages: buildAnswerMessages(c.query, kept),
+    messages: redactOutboundLlmMessages(buildAnswerMessages(c.query, kept), redactOutbound),
     temperature: 0.2,
     beforeAttempt: () => assertM1LlmContextAllowed(kept),
   }, options.fetchImpl ?? fetch);
@@ -541,7 +546,10 @@ async function answerAndGrade(
     endpoint: options.endpoint,
     operation: 'gate',
     ...(options.model !== undefined ? { model: options.model } : {}),
-    messages: buildGraderMessages(c.query, c.referenceAnswer, answered.content),
+    messages: redactOutboundLlmMessages(
+      buildGraderMessages(c.query, c.referenceAnswer, answered.content),
+      redactOutbound,
+    ),
     temperature: 0,
     beforeAttempt: () => assertM1LlmContextAllowed(kept),
   }, options.fetchImpl ?? fetch);
@@ -844,11 +852,12 @@ async function gradeAnswer(
   answer: string,
   options: M1RunOptions,
 ): Promise<GraderVerdict> {
+  const redactOutbound = resolveLlmOutboundRedactionEnabled(process.env, options.endpoint);
   const graded = await callChatCompletion({
     endpoint: options.endpoint,
     operation: 'gate',
     ...(options.model !== undefined ? { model: options.model } : {}),
-    messages: buildGraderMessages(query, referenceAnswer, answer),
+    messages: redactOutboundLlmMessages(buildGraderMessages(query, referenceAnswer, answer), redactOutbound),
     temperature: 0,
   }, options.fetchImpl ?? fetch);
   return parseGraderVerdict(graded.content);

@@ -155,6 +155,73 @@ describe('runM1Canary', () => {
     expect(result.caseDetails[0].answerSourceKept).toBe(true);
   });
 
+  it('redacts outbound secrets in answer and grader requests when enabled (#1503)', async () => {
+    const rawSecret = 'sk-proj-syntheticM1SecretValue123456'; // pragma: allowlist secret gitleaks:allow
+    const m1Fixture: GateEvalFixture = {
+      epsilon: 0.1,
+      hasAnswerTolerance: 0,
+      gateSim: { scoreFloor: 0.95, noGoodAnswerFloor: 0.95, judgeInputCap: 10 },
+      cases: [{
+        name: 'outbound redaction verification',
+        kb: 'codeops',
+        query: 'what is the configured token',
+        taskContext: 'answer using the retrieved snippet safely without leaking secrets',
+        bucket: 'has-answer',
+        fixtureClass: 'standard',
+        referenceAnswer: `The token is ${rawSecret}.`,
+        answerSources: ['codeops/secret.md'],
+        candidates: [{
+          id: 'c1',
+          source: 'codeops/secret.md',
+          content: `Token: ${rawSecret}`,
+          denseDistance: 0.1,
+          lexicalHit: false,
+        }],
+      }],
+    };
+    const capturedBodies: string[] = [];
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rawBody = String(init?.body ?? '{}');
+      capturedBodies.push(rawBody);
+      const body = JSON.parse(rawBody) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const system = body.messages?.[0]?.content ?? '';
+      let content: string;
+      if (system.startsWith('You grade an answer')) {
+        content = 'correct';
+      } else if (system.startsWith('Answer the question')) {
+        content = `Found ${rawSecret}`;
+      } else {
+        content = JSON.stringify({ overall: 'relevant', verdicts: [] });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }], model: 'm1-test-judge' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const prev = process.env.KB_ASK_REDACT_OUTBOUND;
+    process.env.KB_ASK_REDACT_OUTBOUND = 'on';
+    try {
+      await runM1Canary(m1Fixture, {
+        endpoint: 'https://llm.example.com/v1/chat/completions',
+        scoreFloor: 0.95,
+        floorSweepSpec: '0.80:1.10:0.05',
+        fetchImpl,
+      });
+    } finally {
+      if (prev === undefined) delete process.env.KB_ASK_REDACT_OUTBOUND;
+      else process.env.KB_ASK_REDACT_OUTBOUND = prev;
+    }
+
+    expect(capturedBodies.length).toBeGreaterThanOrEqual(4);
+    for (const body of capturedBodies) {
+      expect(body).not.toContain(rawSecret);
+      expect(body).toContain('[REDACTED]');
+    }
+  });
+
   it('fails closed for missing production fixture provenance', async () => {
     const m1Fixture: GateEvalFixture = {
       epsilon: 0.1,
