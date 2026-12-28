@@ -70,12 +70,25 @@ export function withDegradationSummary<T extends CallToolResult>(
 }
 
 /**
- * Issue #1459 — count-only coverage metadata attached when a scoped lexical
- * fan-out succeeds for at least one KB and fails for at least one other KB.
+ * Issue #1459 / #1483 / #1484 — count-only coverage metadata attached when a
+ * scoped lexical fan-out fails for one or more KBs (partial or total failure).
  */
 export interface LexicalCoverage {
   scoped: number;
   failed: number;
+}
+
+export function getLexicalCoverage(scoped: number, failed: number): LexicalCoverage | undefined {
+  return scoped > 0 && failed > 0
+    ? { scoped, failed }
+    : undefined;
+}
+
+export function formatLexicalCoverageFooter(coverage: LexicalCoverage): string {
+  if (coverage.failed >= coverage.scoped) {
+    return `> _Lexical coverage unavailable: ${coverage.failed} of ${coverage.scoped} scoped knowledge bases failed to search._`;
+  }
+  return `> _Partial lexical coverage: ${coverage.failed} of ${coverage.scoped} scoped knowledge bases failed to search._`;
 }
 
 export function withLexicalCoverage<T extends CallToolResult>(
