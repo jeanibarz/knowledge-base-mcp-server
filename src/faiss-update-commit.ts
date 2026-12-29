@@ -417,9 +417,11 @@ export async function finalizeFreshnessAndBackfill(
     const manifestStartedAtMs = Date.now();
     const activeIndexFilePath = await callbacks.resolveActiveIndexFilePath();
     if (!input.hasIndex && input.shouldPurgePersistedIndexIfEmpty) {
-      await callbacks.purgePersistedIndexStore(
-        input.forceReindex ? 'force_reindex' : input.rebuildReason,
-      );
+      if (input.failureCount === 0 && input.deferredNonQuiescentCount === 0) {
+        await callbacks.purgePersistedIndexStore(
+          input.forceReindex ? 'force_reindex' : input.rebuildReason,
+        );
+      }
     } else if (activeIndexFilePath !== null && !input.skipFreshnessManifestWrite) {
       // Issue #1345 — write the freshness record even when the run had
       // file-level failures: skipping it makes the next refresh misread

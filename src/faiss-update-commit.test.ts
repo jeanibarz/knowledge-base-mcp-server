@@ -879,7 +879,7 @@ describe('faiss-update-commit', () => {
         code: 'ENOENT',
       });
 
-      // Empty index purge chooses rebuildReason when forceReindex=false.
+      // Empty index purge chooses rebuildReason when forceReindex=false and the scan was clean.
       await commit.finalizeFreshnessAndBackfill(
         {
           modelDir,
@@ -889,7 +889,7 @@ describe('faiss-update-commit', () => {
           forceReindex: false,
           rebuildReason: 'deleted_sources',
           skipFreshnessManifestWrite: false,
-          failureCount: 1,
+          failureCount: 0,
           semanticBackfillDone: new Set(),
           semanticBackfillKbs: new Set(),
           semanticFlagMatches: true,
@@ -905,6 +905,61 @@ describe('faiss-update-commit', () => {
         },
       );
       expect(purgePersistedIndexStore).toHaveBeenLastCalledWith('deleted_sources');
+
+      // Does not purge or overwrite freshness.json when files failed or were deferred (#1560).
+      purgePersistedIndexStore.mockClear();
+      await commit.finalizeFreshnessAndBackfill(
+        {
+          modelDir,
+          modelId: 'test-model',
+          hasIndex: false,
+          shouldPurgePersistedIndexIfEmpty: true,
+          forceReindex: false,
+          rebuildReason: 'kb_root_changed',
+          skipFreshnessManifestWrite: false,
+          failureCount: 1,
+          semanticBackfillDone: new Set(),
+          semanticBackfillKbs: new Set(),
+          semanticFlagMatches: true,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 0,
+          processedFiles: 1,
+          totalFiles: 1,
+        },
+        {
+          resolveActiveIndexFilePath: async () => activeIndexPath,
+          purgePersistedIndexStore,
+          emitProgress: async () => undefined,
+        },
+      );
+      await commit.finalizeFreshnessAndBackfill(
+        {
+          modelDir,
+          modelId: 'test-model',
+          hasIndex: false,
+          shouldPurgePersistedIndexIfEmpty: true,
+          forceReindex: true,
+          rebuildReason: 'ingest_filter_changed',
+          skipFreshnessManifestWrite: false,
+          failureCount: 0,
+          semanticBackfillDone: new Set(),
+          semanticBackfillKbs: new Set(),
+          semanticFlagMatches: true,
+          semanticBackfillIncomplete: false,
+          deferredNonQuiescentCount: 1,
+          processedFiles: 1,
+          totalFiles: 1,
+        },
+        {
+          resolveActiveIndexFilePath: async () => activeIndexPath,
+          purgePersistedIndexStore,
+          emitProgress: async () => undefined,
+        },
+      );
+      expect(purgePersistedIndexStore).not.toHaveBeenCalled();
+      await expect(fsp.stat(freshnessManifestPath(modelDir))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
 
       // failureCount > 0 still writes freshness.json with complete=false.
       await commit.finalizeFreshnessAndBackfill(

@@ -1440,8 +1440,30 @@ export class FaissIndexManager {
         await this.updateIndex(undefined, opts);
         return;
       }
+      const abortEmptyRebuildWithFailures =
+        (freshnessMismatchRebuild || (forceReindex && hadActiveIndexBeforeForce)) &&
+        this.faissIndex === null &&
+        deferredNonQuiescentPaths.size === 0 &&
+        !requiresFullRebuild &&
+        changedFileDocuments.length === 0 &&
+        runSummary.failure_count > 0;
+      if (abortEmptyRebuildWithFailures) {
+        await this.reloadPersistedIndex();
+        runSummary.index_mutated = false;
+        shouldPurgePersistedIndexIfEmpty = false;
+        skipFallbackBuild = true;
+        skipFreshnessManifestWrite = true;
+        metadataOnlyFileUpdates.length = 0;
+        runSummary.chunks_attempted = 0;
+        logger.warn(
+          `Keeping existing persisted FAISS index and sidecars for model ${this.modelId} ` +
+            `because ${forceReindex ? 'forced rebuild' : rebuildReason} produced no replacement ` +
+            `documents while ${runSummary.failure_count} failure(s) occurred; a later refresh will retry.`,
+        );
+      }
       if (
         freshnessMismatchRebuild &&
+        !abortEmptyRebuildWithFailures &&
         deferredNonQuiescentPaths.size === 0 &&
         rebuildReason !== 'deleted_sources'
       ) {
