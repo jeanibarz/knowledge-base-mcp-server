@@ -6,7 +6,7 @@ export interface DotEnvParseError {
   status: 'error';
   kind: 'unknown';
   source: string;
-  value: string;
+  value: string | null;
   message: string;
 }
 
@@ -33,20 +33,23 @@ export function parseDotEnvText(text: string, source = '.env'): DotEnvParseResul
         status: 'error',
         kind: 'unknown',
         source,
-        value: rawLine,
+        value: null,
         message: 'expected KEY=VALUE dotenv assignment',
       });
       continue;
     }
     const key = withoutExport.slice(0, eqIndex).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      const isSafeKeyLabel =
+        /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(key) &&
+        !/^(?:sk-|gh[opusr]_|github_pat_|A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|AIza|xox[abprs]-|eyJ)/i.test(key);
       errors.push({
         name: `line ${lineNo}`,
         status: 'error',
         kind: 'unknown',
         source,
-        value: rawLine,
-        message: `invalid dotenv key ${JSON.stringify(key)}`,
+        value: null,
+        message: isSafeKeyLabel ? `invalid dotenv key ${JSON.stringify(key)}` : 'invalid dotenv key',
       });
       continue;
     }

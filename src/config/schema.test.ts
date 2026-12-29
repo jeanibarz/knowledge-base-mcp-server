@@ -807,6 +807,55 @@ describe('issue #1520 config drifts and edge cases', () => {
     expect(result.env).toEqual({ KB_QUERY_CACHE: 'off' });
   });
 
+  it('omits raw secret lines and delimiter-bearing keys from malformed dotenv errors (#1565)', async () => {
+    const { parseDotEnvText } = await import('./dotenv.js');
+    const result = parseDotEnvText([
+      'OPENAI_API_KEY: sk-proj-SUPERSECRET1234567890abcdef', // pragma: allowlist secret gitleaks:allow
+      'OPENAI-API-KEY=sk-proj-OTHERSECRET1234567890abcdef', // pragma: allowlist secret gitleaks:allow
+      'OPENAI_API_KEY: sk-proj-DELIMSECRET=ignored', // pragma: allowlist secret gitleaks:allow
+      'sk-proj-KEYPREFIXSECRET1234567890=ignored', // pragma: allowlist secret gitleaks:allow
+    ].join('\n'), '/tmp/r.env');
+    expect(result.errors).toEqual([
+      {
+        name: 'line 1',
+        status: 'error',
+        kind: 'unknown',
+        source: '/tmp/r.env',
+        value: null,
+        message: 'expected KEY=VALUE dotenv assignment',
+      },
+      {
+        name: 'line 2',
+        status: 'error',
+        kind: 'unknown',
+        source: '/tmp/r.env',
+        value: null,
+        message: 'invalid dotenv key "OPENAI-API-KEY"',
+      },
+      {
+        name: 'line 3',
+        status: 'error',
+        kind: 'unknown',
+        source: '/tmp/r.env',
+        value: null,
+        message: 'invalid dotenv key',
+      },
+      {
+        name: 'line 4',
+        status: 'error',
+        kind: 'unknown',
+        source: '/tmp/r.env',
+        value: null,
+        message: 'invalid dotenv key',
+      },
+    ]);
+    const serialized = JSON.stringify(result.errors);
+    expect(serialized).not.toContain('SUPERSECRET');
+    expect(serialized).not.toContain('OTHERSECRET');
+    expect(serialized).not.toContain('DELIMSECRET');
+    expect(serialized).not.toContain('KEYPREFIXSECRET');
+  });
+
   it('returns null instead of throwing ENOTDIR when XDG_CONFIG_HOME/kb is a regular file', async () => {
     const fsp = await import('node:fs/promises');
     const os = await import('node:os');
