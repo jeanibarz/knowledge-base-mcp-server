@@ -253,4 +253,40 @@ describe('withSidecarLock', () => {
     });
     expect(nestedObserved).toEqual({ heldViaReal: true, inner: 'nested-re-entered' });
   });
+
+  it('does not collide in proper-lockfile when withWriteLock(FAISS_INDEX_PATH) overlaps withSidecarLock (#1545)', async () => {
+    jest.resetModules();
+    const { sidecarLockPathFor, withSidecarLock, withWriteLock, writeLockPathFor } = await import('./write-lock.js');
+    const writeLockPath = writeLockPathFor(tempDir);
+    const sidecarLockPath = sidecarLockPathFor();
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    try {
+      await withWriteLock(tempDir, async () => {
+        // Hold withWriteLock across the 5s proper-lockfile update interval while
+        // acquiring and releasing withSidecarLock in the middle. Pre-fix, both
+        // shared locks[FAISS_INDEX_PATH], so releasing withSidecarLock deleted
+        // the map entry and the subsequent updateLock tick threw TypeError.
+        await withSidecarLock(async () => {
+          const [hasWrite, hasSidecar] = await Promise.all([
+            fsp.stat(writeLockPath).then(() => true).catch(() => false),
+            fsp.stat(sidecarLockPath).then(() => true).catch(() => false),
+          ]);
+          expect(hasWrite).toBe(true);
+          expect(hasSidecar).toBe(true);
+        });
+        await new Promise((resolve) => setTimeout(resolve, 5_500));
+      });
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+
+    expect(uncaught).toEqual([]);
+    await expect(fsp.stat(writeLockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fsp.stat(sidecarLockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 15_000);
 });

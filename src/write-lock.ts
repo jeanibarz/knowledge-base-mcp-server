@@ -299,11 +299,16 @@ function performanceNow(): number {
  * at most milliseconds per `updateIndex`.
  */
 export async function withSidecarLock<T>(action: () => Promise<T>): Promise<T> {
-  await fsp.mkdir(FAISS_INDEX_PATH, { recursive: true });
+  const targetPath = sidecarLockTargetPathFor();
+  await fsp.mkdir(targetPath, { recursive: true });
   const lockfilePath = sidecarLockPathFor();
   let release: (() => Promise<void>) | null = null;
   try {
-    release = await properLockfile.lock(FAISS_INDEX_PATH, {
+    // Issue #1545 — proper-lockfile keys its in-memory `locks` map by the
+    // canonical `file` path rather than `options.lockfilePath`. Lock a
+    // dedicated target directory so overlapping withWriteLock(FAISS_INDEX_PATH)
+    // and withSidecarLock() never overwrite each other's updateTimeout entry.
+    release = await properLockfile.lock(targetPath, {
       ...SIDECAR_LOCK_OPTS_BASE,
       lockfilePath,
     });
@@ -332,4 +337,8 @@ export async function withSidecarLock<T>(action: () => Promise<T>): Promise<T> {
 
 export function sidecarLockPathFor(): string {
   return path.join(FAISS_INDEX_PATH, '.kb-sidecar.lock');
+}
+
+export function sidecarLockTargetPathFor(): string {
+  return path.join(FAISS_INDEX_PATH, '.kb-sidecar.lock.target');
 }
