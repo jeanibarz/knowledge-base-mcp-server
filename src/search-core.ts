@@ -93,13 +93,17 @@ export interface AutoThresholdDecision {
  * Pick a knee-based distance cutoff from FAISS top-K scores (lower = closer).
  *
  * Scores must already be sorted ascending — FAISS returns them this way.
+ * Non-finite scores truncate the candidate prefix before knee detection so
+ * `kept` always stays a valid prefix length of `scores` containing only finite
+ * values (callers slice the original array with `slice(0, kept)`).
  * The largest first-difference is the "knee" where relevance falls off; the
  * cutoff is the score at the elbow (the last result kept). When the largest
  * gap is within 10% of the mean gap the distribution is uniform and we keep
- * everything (no clear knee).
+ * everything in the finite prefix (no clear knee).
  */
 export function computeAutoThreshold(scores: readonly number[]): AutoThresholdDecision {
-  const finiteScores = scores.filter(Number.isFinite);
+  const firstNonFinite = scores.findIndex((score) => !Number.isFinite(score));
+  const finiteScores = firstNonFinite < 0 ? scores : scores.slice(0, firstNonFinite);
   if (finiteScores.length === 0) {
     return { threshold: 0, kneeIndex: null, kept: 0 };
   }

@@ -186,9 +186,9 @@ describe('computeAutoThreshold', () => {
   });
   it('rejects non-finite scores in knee detection (#1569)', () => {
     expect(computeAutoThreshold([Number.NaN, 1.0])).toEqual({
-      threshold: 1.0,
+      threshold: 0,
       kneeIndex: null,
-      kept: 1,
+      kept: 0,
     });
     expect(computeAutoThreshold([Number.NaN, Number.POSITIVE_INFINITY])).toEqual({
       threshold: 0,
@@ -196,8 +196,13 @@ describe('computeAutoThreshold', () => {
       kept: 0,
     });
     expect(computeAutoThreshold([0.2, Number.NaN, 0.9])).toEqual({
-      threshold: 0.9,
+      threshold: 0.2,
       kneeIndex: null,
+      kept: 1,
+    });
+    expect(computeAutoThreshold([0.2, 0.3, 0.9, Number.NaN, 1.5])).toEqual({
+      threshold: 0.3,
+      kneeIndex: 1,
       kept: 2,
     });
   });
