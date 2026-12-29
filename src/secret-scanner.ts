@@ -69,14 +69,18 @@ const SECRET_PATTERNS: ReadonlyArray<{
   },
   { category: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
   { category: 'ssh_private_key', pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
-  { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s:@]+:([^/\s@]+)@/gi },
-  { category: 'authorization_header', pattern: /\bAuthorization\s*:\s*Basic\s+[^\s"'`,;]+/gi },
-  { category: 'cookie_header', pattern: /^[ \t]*(?:Cookie|Set-Cookie)\s*:\s*\S[^\r\n]*/gim },
+  { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/([^/\s:@]+):([^/\s@]+)@([^/\s:?#]*)/gi },
+  {
+    category: 'authorization_header',
+    pattern: /\bAuthorization\s*:\s*Basic\s+([^\s"'`,;]+)/gi,
+    entropyCheck: true,
+  },
+  { category: 'cookie_header', pattern: /^[ \t]*(?:Cookie|Set-Cookie)\s*:\s*(\S[^\r\n]*)/gim },
   { category: 'bearer_token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi, entropyCheck: true },
   { category: 'azure_storage_key', pattern: /\bAccountKey=[A-Za-z0-9+/=]{40,}\b/gi, entropyCheck: true },
   {
     category: 'key_value_secret',
-    pattern: /\b[A-Za-z0-9_-]{0,63}(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)[A-Za-z0-9_-]{0,63}['"]?\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})/gi,
+    pattern: /\b[A-Za-z0-9_-]{0,63}(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)(?:[_-]?(?:val(?:ue)?|key|secret|token|raw|b64|base64|hex|pem|prod|dev|staging|stage|test|live|local|primary|secondary|old|new|current|next|backup|v?\d+))?['"]?\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})/gi,
     entropyCheck: true,
   },
 ];
@@ -84,6 +88,90 @@ const SECRET_PATTERNS: ReadonlyArray<{
 const HIGH_ENTROPY_TOKEN = /\b[A-Za-z0-9._~+/=-]{40,}\b/g;
 const MIN_SECRET_ENTROPY = 3.5;
 const MIN_STANDALONE_ENTROPY = 4.2;
+const MIN_COOKIE_SECRET_LENGTH = 8;
+
+const PLACEHOLDER_LITERALS = new Set([
+  'changeme',
+  'change-me',
+  'change_me',
+  'placeholder',
+  'example',
+  'dummy',
+  'redacted',
+  '[redacted]',
+  'value',
+  'todo',
+  'tbd',
+  'none',
+  'null',
+]);
+
+const PLACEHOLDER_CREDENTIAL_WORDS = new Set([
+  'pass',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'token',
+  'key',
+  'apikey',
+  'api_key',
+  'api-key',
+]);
+
+const PLACEHOLDER_USERS = new Set([
+  'user',
+  'username',
+  'usr',
+  'u',
+  'login',
+  'name',
+  'account',
+  'demo',
+  'example',
+  'foo',
+  'bar',
+  'me',
+  'you',
+]);
+
+const PLACEHOLDER_HOSTS = new Set([
+  'host',
+  'hostname',
+  'db',
+  'dbhost',
+  'db-host',
+  'db_host',
+  'server',
+  'localhost',
+  '127.0.0.1',
+  'example',
+  'example.com',
+  'example.org',
+  'example.net',
+  'host.example',
+]);
+
+const PLACEHOLDER_HOST_SUFFIXES = [
+  '.example',
+  '.example.com',
+  '.example.org',
+  '.example.net',
+  '.local',
+  '.invalid',
+];
+
+const COOKIE_ATTRIBUTES = new Set([
+  'path',
+  'domain',
+  'expires',
+  'max-age',
+  'samesite',
+  'priority',
+  'httponly',
+  'secure',
+  'partitioned',
+]);
 
 export function detectSecretsInText(
   text: string,
@@ -96,6 +184,9 @@ export function detectSecretsInText(
   for (const { category, pattern, entropyCheck } of SECRET_PATTERNS) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
+      if (shouldSkipSecretMatch(category, match)) {
+        continue;
+      }
       const value = match[1] ?? match[0];
       if (entropyCheck === true && shannonEntropy(value) < MIN_SECRET_ENTROPY) {
         continue;
@@ -144,6 +235,64 @@ export function assertNoIngestSecrets(
   if (findings.length > 0) {
     throw new IngestSecretDetectedError(options.relativePath, findings);
   }
+}
+
+function shouldSkipSecretMatch(category: SecretFindingCategory, match: RegExpMatchArray): boolean {
+  if (category === 'credential_url') {
+    const user = match[1] ?? '';
+    const password = match[2] ?? '';
+    const host = match[3] ?? '';
+    if (isPlaceholderTemplateOrLiteral(password)) return true;
+    return (
+      isPlaceholderCredentialWord(password) &&
+      (isPlaceholderUser(user) || isPlaceholderHost(host))
+    );
+  }
+  if (category === 'authorization_header') {
+    const token = match[1] ?? '';
+    if (!/^[A-Za-z0-9+/=_-]{8,}$/.test(token)) return true;
+    if (isPlaceholderTemplateOrLiteral(token)) return true;
+    return /placeholder|example|redacted|base64|credentials|encoded|your[-_]/i.test(token);
+  }
+  if (category === 'cookie_header') {
+    const headerValue = match[1] ?? '';
+    for (const part of headerValue.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq === -1) continue;
+      const name = part.slice(0, eq).trim().toLowerCase();
+      if (COOKIE_ATTRIBUTES.has(name)) continue;
+      const rawVal = part.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (rawVal.length < MIN_COOKIE_SECRET_LENGTH) continue;
+      if (isPlaceholderTemplateOrLiteral(rawVal)) continue;
+      if (/placeholder|example|redacted|your[-_]/i.test(rawVal)) continue;
+      if (shannonEntropy(rawVal) >= MIN_SECRET_ENTROPY) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isPlaceholderTemplateOrLiteral(value: string): boolean {
+  if (value.length === 0) return true;
+  if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|\$[A-Z_][A-Z0-9_]*)$/i.test(value)) return true;
+  if (/^(.)\1+$/.test(value)) return true;
+  if (/^your[-_]/i.test(value)) return true;
+  return PLACEHOLDER_LITERALS.has(value.toLowerCase());
+}
+
+function isPlaceholderCredentialWord(value: string): boolean {
+  return PLACEHOLDER_CREDENTIAL_WORDS.has(value.toLowerCase());
+}
+
+function isPlaceholderUser(value: string): boolean {
+  return isPlaceholderTemplateOrLiteral(value) || PLACEHOLDER_USERS.has(value.toLowerCase());
+}
+
+function isPlaceholderHost(value: string): boolean {
+  if (isPlaceholderTemplateOrLiteral(value)) return true;
+  const normalized = value.replace(/:\d+$/, '').toLowerCase();
+  if (PLACEHOLDER_HOSTS.has(normalized)) return true;
+  return PLACEHOLDER_HOST_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
 }
 
 function looksLikeStandaloneSecret(token: string): boolean {
