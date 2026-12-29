@@ -304,7 +304,7 @@ export function parseEvalArgs(rest: string[]): EvalArgs {
     }
     if (raw.startsWith('--k=')) {
       const value = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = value;
       continue;
     }

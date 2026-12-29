@@ -260,6 +260,12 @@ describe('kb research CLI', () => {
       'missing value for --run-dir',
     );
     expect(() => parseResearchArgs(['plan', 'agent evals', '--max-shelves=0'])).toThrow('invalid --max-shelves');
+    expect(() => parseResearchArgs(['plan', 'agent evals', '--k=1e308'])).toThrow('invalid --k');
+    expect(() => parseResearchArgs(['plan', 'agent evals', '--k=9007199254740992'])).toThrow('invalid --k');
+    expect(() => parseResearchArgs(['plan', 'agent evals', '--max-shelves=1e308'])).toThrow('invalid --max-shelves');
+    expect(() => parseResearchArgs(['plan', 'agent evals', '--max-shelves=9007199254740992'])).toThrow(
+      'invalid --max-shelves',
+    );
     expect(() => parseResearchArgs(['plan', 'agent evals', '--kb=llm-agents', '--exclude-kb=llm-agents'])).toThrow(
       'cannot include and exclude the same shelf',
     );

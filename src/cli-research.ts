@@ -268,7 +268,7 @@ export function parseResearchArgs(rest: string[]): ResearchArgs {
     }
     if (raw.startsWith('--k=')) {
       const value = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
       k = value;
       continue;
     }
@@ -296,7 +296,7 @@ export function parseResearchArgs(rest: string[]): ResearchArgs {
     }
     if (raw.startsWith('--max-shelves=')) {
       const value = Number(raw.slice('--max-shelves='.length));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --max-shelves: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --max-shelves: ${raw}`);
       maxShelves = value;
       continue;
     }
