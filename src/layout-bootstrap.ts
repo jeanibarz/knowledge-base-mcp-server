@@ -9,7 +9,7 @@ import {
 } from './model-storage-layout.js';
 import { pathExists } from './file-utils.js';
 import { logger } from './logger.js';
-import { deriveModelId, type EmbeddingProvider } from './model-id.js';
+import { deriveModelId, InvalidModelIdError, isValidModelId, type EmbeddingProvider } from './model-id.js';
 
 /**
  * RFC 013 §4.8 — module-level cache for `bootstrapLayout()`. Ensures migration
@@ -86,6 +86,9 @@ async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
 
   const provider = (process.env.EMBEDDING_PROVIDER ?? 'huggingface') as EmbeddingProvider;
   const newModelId = deriveModelId(provider, oldModelName);
+  if (!isValidModelId(newModelId)) {
+    throw new InvalidModelIdError(newModelId);
+  }
   const targetDir = path.join(newModelsDir, newModelId);
   await fsp.mkdir(targetDir, { recursive: true });
 

@@ -36,13 +36,15 @@ function parseIPv4(value: string): [number, number, number, number] | null {
 }
 
 function isBlockedIPv4(octets: [number, number, number, number]): boolean {
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   if (a === 0) return true; // 0.0.0.0/8 — "this host"
   if (a === 10) return true; // 10.0.0.0/8 — private
   if (a === 127) return true; // 127.0.0.0/8 — loopback
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 — link-local + cloud metadata
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 — private
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 — IETF protocol assignments (RFC 6890)
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 — private
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 — benchmarking (RFC 2544)
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 — CGNAT
   if (a >= 224) return true; // 224.0.0.0/3 — multicast + reserved
   return false;
@@ -103,6 +105,12 @@ function isBlockedIPv6(raw: string): boolean {
   }
   if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zeros(4, 12)) {
     return isBlockedIPv4(v4At(12)); // 64:ff9b::/96 NAT64
+  }
+  if (
+    b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
+    b[4] === 0x00 && b[5] === 0x01
+  ) {
+    return true; // 64:ff9b:1::/48 local-use NAT64 (RFC 8215)
   }
   if (b[0] === 0x20 && b[1] === 0x02) return isBlockedIPv4(v4At(2)); // 2002::/16 6to4
   const head = (b[0] << 8) | b[1];

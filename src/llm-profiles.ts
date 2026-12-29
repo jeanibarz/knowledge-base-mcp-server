@@ -96,8 +96,11 @@ export function leasePath(name: string): string {
 }
 
 export function assertProfileName(name: string): void {
-  if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
-    throw new Error(`invalid LLM profile name "${name}" (expected letters, numbers, dot, underscore, or dash)`);
+  if (!/^[A-Za-z0-9_.-]+$/.test(name) || name.startsWith('.') || name.includes('..')) {
+    throw new Error(
+      `invalid LLM profile name "${name}" ` +
+      '(expected letters, numbers, dot, underscore, or dash; cannot start with "." or contain "..")',
+    );
   }
 }
 

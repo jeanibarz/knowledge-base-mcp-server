@@ -31,7 +31,7 @@ describe('formatKbStatsOpenMetrics', () => {
     expect(text).toContain('kb_index_update_duration_seconds 1');
     expect(text).toContain('# TYPE kb_provider_calls counter');
     expect(text).not.toContain('# TYPE kb_provider_calls_total counter');
-    expect(text).toContain('kb_knowledge_base_chunks{kb="ops\\\\team\\"a\\nline"} 7');
+    expect(text).toContain('kb_knowledge_base_chunks{kb="ops\\\\team\\"a\\nline\\ncr\\ncrlf"} 7');
     expect(text).toContain('kb_provider_calls_total{model_id="ollama__nomic-embed-text-latest"} 11');
     expect(text).not.toContain('kb_provider_tokens_in_total');
     expect(text).toContain('kb_provider_call_latency_p95_ms{model_id="ollama__nomic-embed-text-latest"} 123.4');
@@ -339,7 +339,7 @@ describe('formatKbStatsOpenMetrics', () => {
 function samplePayload(): KbStatsPayload {
   return {
     knowledge_bases: {
-      'ops\\team"a\nline': {
+      'ops\\team"a\nline\rcr\r\ncrlf': {
         file_count: 3,
         chunk_count: 7,
         total_bytes_indexed: 2048,
@@ -347,7 +347,7 @@ function samplePayload(): KbStatsPayload {
       },
     },
     quarantined: {
-      'ops\\team"a\nline': 1,
+      'ops\\team"a\nline\rcr\r\ncrlf': 1,
     },
     filesystem: {
       enumeration_failures: { failure_count: 0, failures: [] },

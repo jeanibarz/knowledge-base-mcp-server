@@ -530,6 +530,15 @@ describe('status classification and validation', () => {
     await expect(oai(a.fetchImpl).embedDocuments(['x', 'y'])).rejects.toBeInstanceOf(KBError);
   });
 
+  it.each(['1e309', '-1e309'])('rejects non-finite vector element %s from raw JSON (both protocols, #1517)', async (literal) => {
+    const o = makeFetch([new Response(`{"embeddings":[[${literal},1]]}`, { status: 200, headers: { 'Content-Type': 'application/json' } })]);
+    const a = makeFetch([new Response(`{"data":[{"index":0,"embedding":[${literal},1]}]}`, { status: 200, headers: { 'Content-Type': 'application/json' } })]);
+    await expect(oll(o.fetchImpl).embedDocuments(['x'])).rejects.toMatchObject({ code: 'INTERNAL' });
+    await expect(oai(a.fetchImpl).embedDocuments(['x'])).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(o.calls).toHaveLength(1);
+    expect(a.calls).toHaveLength(1);
+  });
+
   it('sends extraHeaders (OpenAI-Organization / OpenAI-Project) alongside the bearer token', async () => {
     const { fetchImpl, calls } = makeFetch([jsonResponse({ data: [{ index: 0, embedding: [1] }] })]);
     await oai(fetchImpl, {

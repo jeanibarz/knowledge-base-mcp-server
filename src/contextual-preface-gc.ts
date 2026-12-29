@@ -118,14 +118,32 @@ export async function planPrefaceGc(options: PrefaceGcOptions = {}): Promise<Pre
     }
 
     const kbNames = new Set(loaded.map((l) => l.kb).filter((k): k is string => k !== undefined));
-    const kbName = kbNames.size === 1 ? [...kbNames][0] : kbDirEntry.name;
-    const kbDirPath = path.join(kbRoot, kbName);
-    if (!(await dirExists(kbDirPath))) {
-      plan.skipped_kbs.push({ kb: kbName, kb_dir: kbDirPath, sidecar_count: loaded.length });
-      continue;
-    }
+    const fallbackKb = kbNames.size === 1 ? [...kbNames][0] : kbDirEntry.name;
+    // Check KB directory presence per sidecar entry: when two distinct KB names
+    // collide onto the same slugged directory (e.g. "a b" and "a_b" -> "a_b",
+    // #1517), checking only the slug dir would treat an unmounted KB's sidecars
+    // as orphans.
+    const kbDirExistsCache = new Map<string, boolean>();
+    const skippedCounts = new Map<string, { kbDirPath: string; count: number }>();
 
     for (const entry of loaded) {
+      const entryKb = entry.kb ?? fallbackKb;
+      const entryKbDirPath = path.join(kbRoot, entryKb);
+      let exists = kbDirExistsCache.get(entryKbDirPath);
+      if (exists === undefined) {
+        exists = await dirExists(entryKbDirPath);
+        kbDirExistsCache.set(entryKbDirPath, exists);
+      }
+      if (!exists) {
+        const prev = skippedCounts.get(entryKb);
+        if (prev === undefined) {
+          skippedCounts.set(entryKb, { kbDirPath: entryKbDirPath, count: 1 });
+        } else {
+          prev.count += 1;
+        }
+        continue;
+      }
+
       if (entry.source === undefined) {
         plan.inventory.kept_unknown_count += 1;
         continue;
@@ -141,6 +159,10 @@ export async function planPrefaceGc(options: PrefaceGcOptions = {}): Promise<Pre
           plan.inventory.kept_unknown_count += 1;
         }
       }
+    }
+
+    for (const [kb, info] of [...skippedCounts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      plan.skipped_kbs.push({ kb, kb_dir: info.kbDirPath, sidecar_count: info.count });
     }
   }
   return plan;

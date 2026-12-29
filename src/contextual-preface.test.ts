@@ -696,6 +696,39 @@ describe('resolveContextualPrefaces — LLM call + sidecar', () => {
         classifyLlmError(new PrefaceRejectionError('totally unrelated text', 'llm_refusal')),
       ).toBe('llm_refusal');
     });
+
+    it('three HTTP 200 preface refusals do not open the shared provider circuit breaker (#1509)', async () => {
+      FETCH_MOCK.mockImplementation(async () => llmResponse('I cannot help with that request'));
+      const { resolveContextualPrefaces } = await loadModule();
+      const { callChatCompletion } = await import('./llm-client.js');
+      const { providerBreakerRegistry } = await import('./provider-breaker.js');
+
+      const result = await resolveContextualPrefaces({
+        source: path.join(tempDir, 'note.md'),
+        knowledgeBaseName: 'alpha',
+        documentHash: 'h',
+        documentBody: 'b',
+        chunks: ['c1', 'c2', 'c3'],
+      });
+
+      expect(result).toEqual([null, null, null]);
+      expect(providerBreakerRegistry.snapshot()).toEqual([
+        expect.objectContaining({
+          state: 'closed',
+          consecutive_failures: 0,
+          opened_total: 0,
+        }),
+      ]);
+
+      FETCH_MOCK.mockImplementationOnce(async () => llmResponse('healthy answer'));
+      await expect(
+        callChatCompletion({
+          endpoint: 'http://127.0.0.1:0/v1/chat/completions',
+          messages: [{ role: 'user', content: 'ask' }],
+          retry: false,
+        }),
+      ).resolves.toMatchObject({ content: 'healthy answer' });
+    });
   });
 
   it('produces different sidecar entries for two chunks with identical text — preface metadata is per-chunk', async () => {

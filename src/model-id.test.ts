@@ -46,6 +46,18 @@ describe('deriveModelId', () => {
     const id = deriveModelId('huggingface', 'sentence-transformers/all-MiniLM-L6-v2-extended-name');
     expect(id.length).toBeLessThanOrEqual(240);
   });
+
+  it('rejects unsanitized or empty providers and empty slugs (#1498)', () => {
+    expect(() => deriveModelId('../../../escaped-dir' as never, 'my-model')).toThrow(InvalidModelIdError);
+    expect(() => deriveModelId('' as never, 'my-model')).toThrow(InvalidModelIdError);
+    expect(() => deriveModelId('ollama/evil' as never, 'my-model')).toThrow(InvalidModelIdError);
+    expect(() => deriveModelId('ollama', '///')).toThrow(InvalidModelIdError);
+    expect(() => deriveModelId('ollama', '')).toThrow(InvalidModelIdError);
+  });
+
+  it('accepts the fake embedding provider used by E2E harnesses', () => {
+    expect(deriveModelId('fake' as never, 'BAAI/bge-small-en-v1.5')).toBe('fake__BAAI-bge-small-en-v1.5');
+  });
 });
 
 describe('parseModelId', () => {
