@@ -61,7 +61,9 @@ describe('layout-bootstrap (#1351)', () => {
     await fsp.writeFile(path.join(faissDir, 'active.txt'), modelId);
 
     const lockPath = path.join(faissDir, '.kb-migration.lock');
-    const release = await properLockfile.lock(faissDir, { lockfilePath: lockPath });
+    const targetPath = path.join(faissDir, '.kb-migration.lock.target');
+    await fsp.mkdir(targetPath, { recursive: true });
+    const release = await properLockfile.lock(targetPath, { lockfilePath: lockPath });
     try {
       jest.resetModules();
       const { bootstrapLayout } = await import('./layout-bootstrap.js');
@@ -120,4 +122,34 @@ describe('layout-bootstrap (#1351)', () => {
     await expect(fsp.access(escapedDir)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fsp.access(path.join(faissDir, 'models'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it('does not collide in proper-lockfile when withWriteLock(FAISS_INDEX_PATH) overlaps bootstrapLayout (#1546)', async () => {
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    const { withWriteLock, writeLockPathFor } = await import('./write-lock.js');
+    const writeLockPath = writeLockPathFor(faissDir);
+    const migrationLockPath = path.join(faissDir, '.kb-migration.lock');
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    try {
+      await withWriteLock(faissDir, async () => {
+        // Hold withWriteLock across the 5s proper-lockfile update interval while
+        // acquiring and releasing the migration lock in the middle. Pre-fix, both
+        // shared locks[FAISS_INDEX_PATH], so releasing bootstrapLayout deleted the
+        // map entry and the subsequent updateLock tick threw TypeError.
+        await bootstrapLayout();
+        await new Promise((resolve) => setTimeout(resolve, 5_500));
+      });
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+
+    expect(uncaught).toEqual([]);
+    await expect(fsp.stat(writeLockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fsp.stat(migrationLockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 15_000);
 });

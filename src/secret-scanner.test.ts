@@ -276,7 +276,7 @@ describe('ingest secret scanner', () => {
         expect.objectContaining({ category: 'provider_token' }),
       ]),
     );
-    expect(detectSecretsInText('https://user:pass@host.example/path')).toEqual(
+    expect(detectSecretsInText('https://appuser:s3cr3tP4ss!@prod.internal/path')).toEqual(
       expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
     );
     expect(detectSecretsInText('Cookie: sessionid=abc123def456')).toEqual(
@@ -289,5 +289,83 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('{"password": "aaaaaaaaaaaa"}')).toEqual([]);
     // Mid-line Cookie prose is not treated as a Cookie header.
     expect(detectSecretsInText('see Cookie: session=abc')).toEqual([]);
+  });
+
+  it('does not quarantine suffixed metadata keys or illustrative doc examples (#1530)', () => {
+    const benignSamples = [
+      'secretName: database-credentials-prod',
+      'secret_name: prod-db-secret-bundle',
+      'secretPath: /var/run/secrets/db-credentials',
+      'tokenEndpoint: https://auth.example.com/oauth2/token',
+      'token_endpoint: auth-service.internal/oauth2/token',
+      'secretKeyRef: app-production-secret',
+      'token_issuer: identity.company.internal',
+      'password_policy: require-mixed-case-16chars',
+      'postgres://user:password@host',
+      'postgres://user:password@host:5432/mydb',
+      'https://user:pass@host.example/path',
+      'postgres://user:<password>@prod.internal/app',
+      'postgres://user:${DB_PASSWORD}@prod.internal/app',
+      'postgres://user:***@prod.internal/app',
+      'Authorization: Basic <base64-credentials>',
+      'Authorization: Basic ${BASIC_AUTH}',
+      'Authorization: Basic YOUR_BASE64_CREDENTIALS',
+      'Authorization: Basic base64-encoded-credentials',
+      'Authorization: Basic aaaaaaaaaaaa',
+      'Cookie: name=value',
+      'Cookie: session=<token>',
+      'Cookie: sessionid=your-session-id',
+      'Cookie: sessionid=example-cookie-token',
+      'Cookie: sessionid=aaaaaaaaaaaa',
+      'Cookie: ...',
+      'Set-Cookie: sessionid=<id>; Path=/; HttpOnly; Secure',
+      'Set-Cookie: Expires=Wed, 21 Oct 2025 07:28:00 GMT; Path=/',
+    ];
+    for (const sample of benignSamples) {
+      expect(detectSecretsInText(sample)).toEqual([]);
+    }
+
+    // Real credential shapes with allowed suffixes, non-placeholder URLs, and
+    // high-entropy headers remain detected.
+    const realKeyValues = [
+      `secret_key=${MID_ENTROPY_KEY_VALUE}`,
+      `secretValue: ${MID_ENTROPY_KEY_VALUE}`,
+      `DB_PASSWORD_PROD=${MID_ENTROPY_KEY_VALUE}`,
+      `api_key_v2=${MID_ENTROPY_KEY_VALUE}`,
+      `aws_secret_access_key=${MID_ENTROPY_KEY_VALUE}`,
+      `SECRET_KEY_BASE=${MID_ENTROPY_KEY_VALUE}`,
+    ];
+    for (const sample of realKeyValues) {
+      expect(detectSecretsInText(sample)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ category: 'key_value_secret' })]),
+      );
+    }
+
+    expect(detectSecretsInText('postgres://user:$DB_PASSWORD@prod.internal/app')).toEqual([]);
+    expect(detectSecretsInText('Cookie: sessionid=$SESSION_TOKEN_PROD')).toEqual([]);
+    expect(detectSecretsInText('postgres://svc:$Summer2024@db.prod/app')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
+    expect(detectSecretsInText('Cookie: sessionid=$Abcdef12345')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'cookie_header' })]),
+    );
+    expect(detectSecretsInText('postgres://admin:password@prod-db.internal/app')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
+    expect(detectSecretsInText('https://alice:s3cretpass@example.com/repo.git')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
+    expect(detectSecretsInText('Set-Cookie: sessionid=abc123def456; HttpOnly; Secure')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'cookie_header' })]),
+    );
+    expect(detectSecretsInText('Cookie: theme=dark; sessionid=abc123def456')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'cookie_header' })]),
+    );
+    // Skipping a placeholder URL earlier in the text must not hide a real URL later.
+    expect(detectSecretsInText(
+      'Example: postgres://user:password@host\nActual: postgres://svc:R3alP4ss!@db.internal/prod',
+    )).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
   });
 });

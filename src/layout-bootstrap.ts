@@ -20,6 +20,7 @@ import { deriveModelId, InvalidModelIdError, isValidModelId, type EmbeddingProvi
 let bootstrapPromise: Promise<void> | null = null;
 
 const MIGRATION_LOCK_PATH = path.join(FAISS_INDEX_PATH, '.kb-migration.lock');
+const MIGRATION_LOCK_TARGET_PATH = path.join(FAISS_INDEX_PATH, '.kb-migration.lock.target');
 
 export class MigrationRefusedError extends Error {
   constructor(message: string) {
@@ -136,7 +137,14 @@ export async function bootstrapLayout(): Promise<void> {
     await fsp.mkdir(FAISS_INDEX_PATH, { recursive: true });
     let release: (() => Promise<void>) | null = null;
     try {
-      release = await properLockfile.lock(FAISS_INDEX_PATH, {
+      // Keep target mkdir inside the fail-open try so a pre-existing read-only
+      // FAISS_INDEX_PATH degrades cleanly with a warning instead of throwing.
+      await fsp.mkdir(MIGRATION_LOCK_TARGET_PATH, { recursive: true });
+      // Issue #1546 — proper-lockfile keys its in-memory `locks` map by the
+      // canonical `file` path rather than `options.lockfilePath`. Lock a
+      // dedicated target directory so overlapping withWriteLock(FAISS_INDEX_PATH)
+      // and bootstrapLayout() never overwrite each other's updateTimeout entry.
+      release = await properLockfile.lock(MIGRATION_LOCK_TARGET_PATH, {
         lockfilePath: MIGRATION_LOCK_PATH,
         stale: 30_000,
         retries: { retries: 5, factor: 1.5, minTimeout: 100, maxTimeout: 1000 },

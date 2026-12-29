@@ -161,9 +161,12 @@ function isSensitiveJsonKey(key: string): boolean {
     .test(key);
 }
 
-function redactJsonValue(value: unknown, key?: string): { value: unknown; redaction: RedactionSummary } {
+function redactJsonValue(
+  value: unknown,
+  parentSensitive = false,
+): { value: unknown; redaction: RedactionSummary } {
   if (typeof value === 'string') {
-    if (key !== undefined && isSensitiveJsonKey(key)) {
+    if (parentSensitive) {
       if (value === '' || value === REDACTION_PLACEHOLDER) {
         return { value, redaction: emptyRedactionSummary(true) };
       }
@@ -175,8 +178,17 @@ function redactJsonValue(value: unknown, key?: string): { value: unknown; redact
     const redacted = redactSecrets(value);
     return { value: redacted.text, redaction: redacted.summary };
   }
+  if (typeof value === 'number') {
+    if (parentSensitive) {
+      return {
+        value: REDACTION_PLACEHOLDER,
+        redaction: { enabled: true, total: 1, by_type: { json_secret: 1 } },
+      };
+    }
+    return { value, redaction: emptyRedactionSummary(true) };
+  }
   if (Array.isArray(value)) {
-    const items = value.map((item) => redactJsonValue(item));
+    const items = value.map((item) => redactJsonValue(item, parentSensitive));
     return {
       value: items.map((item) => item.value),
       redaction: combineRedactionSummaries(true, ...items.map((item) => item.redaction)),
@@ -186,7 +198,7 @@ function redactJsonValue(value: unknown, key?: string): { value: unknown; redact
     const out: Record<string, unknown> = {};
     const summaries: RedactionSummary[] = [];
     for (const [entryKey, child] of Object.entries(value)) {
-      const redacted = redactJsonValue(child, entryKey);
+      const redacted = redactJsonValue(child, isSensitiveJsonKey(entryKey));
       out[entryKey] = redacted.value;
       summaries.push(redacted.redaction);
     }

@@ -369,6 +369,71 @@ describe('doctor bug-report bundle', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts array items and numeric values under sensitive JSON keys while preserving counts (#1531)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bug-report-json-arrays-'));
+    try {
+      const result = await createDoctorBugReportBundle({
+        outputParentDir: tempDir,
+        buildDoctorReport: async () => minimalDoctorReport(),
+        runStats: async () => {
+          process.stdout.write(JSON.stringify({
+            credentials: ['plain-cred', '', '[REDACTED]'],
+            token: 123456789,
+            nested_tokens: { api_key: [987654321, ['nested-plain-cred']] },
+            max_tokens: 512,
+            token_count: 42,
+            auth_enabled: true,
+          }));
+          return 0;
+        },
+        runLogs: async () => {
+          process.stdout.write(JSON.stringify({
+            events: [
+              {
+                authorization: ['log-array-secret'],
+                secret: 0,
+                password: null,
+                auth: true,
+              },
+            ],
+          }));
+          return 0;
+        },
+      });
+
+      const stats = JSON.parse(
+        await fsp.readFile(path.join(result.bundle_dir, 'stats.json'), 'utf-8'),
+      ) as { payload: Record<string, unknown> };
+      expect(stats.payload).toEqual({
+        credentials: ['[REDACTED]', '', '[REDACTED]'],
+        token: '[REDACTED]',
+        nested_tokens: { api_key: ['[REDACTED]', ['[REDACTED]']] },
+        max_tokens: 512,
+        token_count: 42,
+        auth_enabled: true,
+      });
+
+      const logs = JSON.parse(
+        await fsp.readFile(path.join(result.bundle_dir, 'logs-recent.json'), 'utf-8'),
+      ) as { payload: { events: Array<Record<string, unknown>> } };
+      expect(logs.payload.events[0]).toEqual({
+        authorization: ['[REDACTED]'],
+        secret: '[REDACTED]',
+        password: null,
+        auth: true,
+      });
+
+      const bundleText = await readBundleText(result.bundle_dir, result.files);
+      expect(bundleText).not.toContain('plain-cred');
+      expect(bundleText).not.toContain('123456789');
+      expect(bundleText).not.toContain('987654321');
+      expect(bundleText).not.toContain('nested-plain-cred');
+      expect(bundleText).not.toContain('log-array-secret');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function readBundleText(bundleDir: string, files: string[]): Promise<string> {
