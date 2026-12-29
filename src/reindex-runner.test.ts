@@ -780,8 +780,10 @@ describe('.reindex.run.json + PID liveness', () => {
 
   it('prevents two racing runUpdateIndex calls from both claiming .reindex.run.json (#1568)', async () => {
     const entered: string[] = [];
-    let releaseFirst!: () => void;
-    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let releaseGate!: () => void;
+    let firstEntered!: () => void;
+    const firstEnteredPromise = new Promise<void>((resolve) => { firstEntered = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
 
     const first = runner.runReindex({
       knowledgeBases: [],
@@ -789,6 +791,7 @@ describe('.reindex.run.json + PID liveness', () => {
       resolveKbs: async () => ['alpha'],
       runUpdateIndex: async () => {
         entered.push('first');
+        firstEntered();
         await gate;
         return makeNeverRunSummary();
       },
@@ -799,16 +802,26 @@ describe('.reindex.run.json + PID liveness', () => {
       resolveKbs: async () => ['alpha'],
       runUpdateIndex: async () => {
         entered.push('second');
+        firstEntered();
         await gate;
         return makeNeverRunSummary();
       },
     });
 
-    // Give both contenders a tick to reach claimRunState before releasing.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    releaseFirst();
+    await firstEnteredPromise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loser = await Promise.race([
+      first,
+      second,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 5_000);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    releaseGate();
     const results = await Promise.all([first, second]);
 
+    expect(loser).not.toBeNull();
     expect(entered).toHaveLength(1);
     expect(results.map((r) => r.outcome).sort()).toEqual(['completed', 'lock_held']);
     await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
