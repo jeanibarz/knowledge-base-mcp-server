@@ -14,7 +14,12 @@
 import { isIPv4 } from 'node:net';
 
 import { resolveLlmProvider } from './config/llm-provider.js';
-import { redactSecrets } from './redaction.js';
+import {
+  combineRedactionSummaries,
+  emptyRedactionSummary,
+  redactSecrets,
+  type RedactionSummary,
+} from './redaction.js';
 
 const REDACT_TRUTHY_VALUES = new Set(['on', 'true', '1', 'yes']);
 const REDACT_FALSY_VALUES = new Set(['off', 'false', '0', 'no']);
@@ -96,13 +101,30 @@ export function resolveLlmOutboundRedactionDefaultFromEnv(
  * engine when `enabled`. When disabled the messages pass through as a shallow
  * copy, matching the existing call-site semantics.
  */
+export function redactOutboundLlmMessagesWithSummary<T extends { content: string }>(
+  messages: readonly T[],
+  enabled: boolean,
+): { messages: T[]; summary: RedactionSummary } {
+  if (!enabled) {
+    return { messages: messages.slice(), summary: emptyRedactionSummary(false) };
+  }
+  const summaries: RedactionSummary[] = [];
+  const redacted = messages.map((message) => {
+    const out = redactSecrets(message.content);
+    summaries.push(out.summary);
+    return { ...message, content: out.text };
+  });
+  return { messages: redacted, summary: combineRedactionSummaries(true, ...summaries) };
+}
+
+/**
+ * Scrub every chat message's `content` through the shared {@link redactSecrets}
+ * engine when `enabled`. When disabled the messages pass through as a shallow
+ * copy, matching the existing call-site semantics.
+ */
 export function redactOutboundLlmMessages<T extends { content: string }>(
   messages: readonly T[],
   enabled: boolean,
 ): T[] {
-  if (!enabled) return messages.slice();
-  return messages.map((message) => ({
-    ...message,
-    content: redactSecrets(message.content).text,
-  }));
+  return redactOutboundLlmMessagesWithSummary(messages, enabled).messages;
 }

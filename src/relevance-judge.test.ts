@@ -25,7 +25,10 @@ import { excludesLlmContext, readLlmContextPolicy } from './sensitivity-policy.j
 // dispatch, hashing) runs for real under mutation. injection-guard and redaction
 // stay unmocked — their deterministic output is part of what we assert.
 jest.mock('./llm-client.js', () => ({ callChatCompletion: jest.fn() }));
-jest.mock('./config/llm-provider.js', () => ({ resolveLlmProvider: jest.fn() }));
+jest.mock('./config/llm-provider.js', () => ({
+  ...jest.requireActual<typeof import('./config/llm-provider.js')>('./config/llm-provider.js'),
+  resolveLlmProvider: jest.fn(),
+}));
 jest.mock('./sensitivity-policy.js', () => ({
   excludesLlmContext: jest.fn(),
   readLlmContextPolicy: jest.fn(),
@@ -765,13 +768,34 @@ describe('judgeRelevance orchestration (issue #1028 mutation coverage)', () => {
     // Split so secret scanners (gitleaks / detect-secrets) don't flag this
     // synthetic AWS-shaped fixture; the runtime value still matches redactSecrets.
     const SECRET = 'AKIA' + '0123456789ABCDEF';
+    const { callChatCompletion: actualCallChatCompletion } =
+      jest.requireActual<typeof import('./llm-client.js')>('./llm-client.js');
+
+    let capturedBody: { messages: Array<{ role: string; content: string }> } | undefined;
+
+    beforeEach(() => {
+      capturedBody = undefined;
+      mockCallChatCompletion.mockImplementation((opts) =>
+        actualCallChatCompletion(
+          { ...opts, retry: false },
+          async (_url, init) => {
+            capturedBody = JSON.parse(String(init?.body ?? '{}')) as {
+              messages: Array<{ role: string; content: string }>;
+            };
+            return new Response(
+              JSON.stringify({ choices: [{ message: { content: JSON.stringify({ overall: 'relevant', verdicts: [] }) } }] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          },
+        ),
+      );
+    });
 
     it('redacts secrets in outbound messages when redaction is enabled', async () => {
       mockResolveLlmProvider.mockReturnValue(provider(true)); // remote → redaction on
       const candidates = [candidate('cand-a', `leaked ${SECRET} token`, { source: '/kb/note.md' })];
       await judgeRelevance(judgeOptions({ candidates }));
-      const [callOpts] = mockCallChatCompletion.mock.calls[0];
-      const joined = callOpts.messages.map((m) => m.content).join('\n');
+      const joined = capturedBody!.messages.map((m) => m.content).join('\n');
       expect(joined).toContain('[REDACTED]');
       expect(joined).not.toContain(SECRET);
     });
@@ -782,20 +806,18 @@ describe('judgeRelevance orchestration (issue #1028 mutation coverage)', () => {
       // #1348 — judgeOptions' default http://judge.local endpoint counts as
       // remote egress; a loopback endpoint keeps the verbatim local path.
       await judgeRelevance(judgeOptions({ candidates, endpoint: 'http://127.0.0.1:8080/v1' }));
-      const [callOpts] = mockCallChatCompletion.mock.calls[0];
-      const joined = callOpts.messages.map((m) => m.content).join('\n');
+      const joined = capturedBody!.messages.map((m) => m.content).join('\n');
       expect(joined).toContain(SECRET);
     });
 
     it('honours the KB_ASK_REDACT_OUTBOUND env override over a local provider', async () => {
       // provider is local (redaction off by default) but the env override forces it
-      // on — proving judgeRelevance resolves redaction from the real process.env.
+      // on — proving central callChatCompletion redaction reads the real process.env.
       mockResolveLlmProvider.mockReturnValue(provider(false));
       process.env.KB_ASK_REDACT_OUTBOUND = 'on';
       const candidates = [candidate('cand-a', `leaked ${SECRET} token`, { source: '/kb/note.md' })];
       await judgeRelevance(judgeOptions({ candidates }));
-      const [callOpts] = mockCallChatCompletion.mock.calls[0];
-      const joined = callOpts.messages.map((m) => m.content).join('\n');
+      const joined = capturedBody!.messages.map((m) => m.content).join('\n');
       expect(joined).toContain('[REDACTED]');
       expect(joined).not.toContain(SECRET);
     });
@@ -804,14 +826,13 @@ describe('judgeRelevance orchestration (issue #1028 mutation coverage)', () => {
       mockResolveLlmProvider.mockReturnValue(provider(true)); // redaction on
       const candidates = [candidate('cand-a', `leaked ${SECRET} token`, { source: '/kb/note.md' })];
       const result = await judgeRelevance(judgeOptions({ candidates }));
-      const [callOpts] = mockCallChatCompletion.mock.calls[0];
       const expectedHash = createHash('sha256')
-        .update(JSON.stringify(callOpts.messages), 'utf-8')
+        .update(JSON.stringify(capturedBody!.messages), 'utf-8')
         .digest('hex')
         .slice(0, 16);
       // the hash covers the post-redaction payload, not the pre-redaction one.
       expect(result.promptHash).toBe(expectedHash);
-      expect(JSON.stringify(callOpts.messages)).not.toContain(SECRET);
+      expect(JSON.stringify(capturedBody!.messages)).not.toContain(SECRET);
     });
   });
 });

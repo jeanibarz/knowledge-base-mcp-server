@@ -7,6 +7,10 @@ import {
   type LlmProviderKind,
 } from './config/llm-provider.js';
 import { llmCallMetrics } from './metrics-recording.js';
+import {
+  redactOutboundLlmMessagesWithSummary,
+  resolveLlmOutboundRedactionEnabled,
+} from './outbound-redaction.js';
 import { normalizeLlmProvider, type LlmCallOperation } from './llm-taxonomy.js';
 import { providerBreakerRegistry } from './provider-breaker.js';
 import type {
@@ -130,9 +134,15 @@ export async function callChatCompletion(
     providerLabel = normalizeLlmProvider(effectiveProvider);
     const apiKey = options.apiKey ?? (openrouterTarget ? provider.apiKey : undefined);
     const remote = apiKey !== undefined;
+    // Central outbound secret redaction (issue #1522 / #1348): enforce on every
+    // direct callChatCompletion egress so callers cannot accidentally bypass it.
+    const redactEnabled =
+      options.redact ?? resolveLlmOutboundRedactionEnabled(process.env, endpoint);
+    const outbound = redactOutboundLlmMessagesWithSummary(options.messages, redactEnabled);
+    options.onRedacted?.(outbound.summary, outbound.messages);
     const payload: Record<string, unknown> = {
       model: requestedModel,
-      messages: options.messages,
+      messages: outbound.messages,
       temperature: options.temperature ?? 0.2,
       stream: options.stream !== undefined,
     };
@@ -186,30 +196,33 @@ export async function callChatCompletion(
             throw err;
           }
         };
-    result = withParsedUsage(await providerBreakerRegistry.run(
-      breakerKey,
-      () => callChatCompletionWithRetry({
-        endpoint,
-        payload,
-        headers,
-        timeoutMs: options.timeoutMs,
-        stream: options.stream,
-        retryPolicy,
-        fetchImpl,
-        beforeAttempt: options.beforeAttempt,
-        validateResponse,
-        onAttempt: () => {
-          attempts += 1;
-          lastValidationError = undefined;
+    result = {
+      ...withParsedUsage(await providerBreakerRegistry.run(
+        breakerKey,
+        () => callChatCompletionWithRetry({
+          endpoint,
+          payload,
+          headers,
+          timeoutMs: options.timeoutMs,
+          stream: options.stream,
+          retryPolicy,
+          fetchImpl,
+          beforeAttempt: options.beforeAttempt,
+          validateResponse,
+          onAttempt: () => {
+            attempts += 1;
+            lastValidationError = undefined;
+          },
+        }),
+        {
+          shouldRecordFailure: (err) =>
+            !(lastValidationError !== undefined && err === lastValidationError.error)
+            && err instanceof LlmClientError
+            && isTransientLlmClientError(err),
         },
-      }),
-      {
-        shouldRecordFailure: (err) =>
-          !(lastValidationError !== undefined && err === lastValidationError.error)
-          && err instanceof LlmClientError
-          && isTransientLlmClientError(err),
-      },
-    ));
+      )),
+      redactionSummary: outbound.summary,
+    };
     succeeded = true;
     return result;
   } finally {

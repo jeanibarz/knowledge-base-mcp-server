@@ -6,7 +6,6 @@ import {
 } from './llm-client.js';
 import { wrapUntrustedContent } from './injection-guard.js';
 import { resolveLlmOutboundRedactionEnabled } from './outbound-redaction.js';
-import { redactSecrets } from './redaction.js';
 import { excludesLlmContext, readLlmContextPolicy } from './sensitivity-policy.js';
 
 export interface RelevanceJudgeCandidate {
@@ -101,20 +100,18 @@ export async function judgeRelevance(options: RelevanceJudgeOptions): Promise<Re
   // the shared boundary callback below repeats this check for retries.
   await assertCandidatesLlmContextAllowed(options.candidates);
   const shuffled = deterministicShuffle(options.candidates, options.seed);
-  const messages = redactJudgeMessages(
-    buildJudgeMessages(options.query, options.taskContext, shuffled),
-    // Pass the resolved endpoint so a remote KB_GATE_LLM_ENDPOINT /
-    // KB_LLM_ENDPOINT counts as remote egress without requiring
-    // KB_LLM_PROVIDER=openrouter (#1348).
-    resolveJudgeRedactionEnabled(process.env, options.endpoint),
-  );
+  const rawMessages = buildJudgeMessages(options.query, options.taskContext, shuffled);
+  let sentMessages: readonly LlmChatMessage[] = rawMessages;
   const response = await callChatCompletion({
     endpoint: options.endpoint,
     model: options.model,
     operation: 'gate',
     temperature: 0,
     timeoutMs: options.timeoutMs,
-    messages,
+    messages: rawMessages,
+    onRedacted: (_summary, finalMessages) => {
+      sentMessages = finalMessages;
+    },
     beforeAttempt: async () => {
       await assertCandidatesLlmContextAllowed(options.candidates);
       await options.beforeAttempt?.();
@@ -124,7 +121,7 @@ export async function judgeRelevance(options: RelevanceJudgeOptions): Promise<Re
   return {
     ...normalizeJudgeResponse(response, options.candidates),
     shuffledIds: shuffled.map((candidate) => candidate.id),
-    promptHash: hashPrompt(messages),
+    promptHash: hashPrompt(sentMessages),
   };
 }
 
@@ -163,17 +160,6 @@ export function resolveJudgeRedactionEnabled(
     env,
     endpoint ?? env.KB_GATE_LLM_ENDPOINT ?? env.KB_LLM_ENDPOINT,
   );
-}
-
-function redactJudgeMessages(
-  messages: LlmChatMessage[],
-  enabled: boolean,
-): LlmChatMessage[] {
-  if (!enabled) return messages;
-  return messages.map((message) => ({
-    ...message,
-    content: redactSecrets(message.content).text,
-  }));
 }
 
 export function normalizeJudgeResponse(

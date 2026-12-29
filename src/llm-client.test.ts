@@ -1055,6 +1055,64 @@ describe('llm-client', () => {
   });
 });
 
+describe('callChatCompletion central outbound redaction', () => {
+  const secret = 'ghp_FAKE000111222333444555666777888999';
+
+  it('redacts messages centrally for remote endpoints and reports count-only summary', async () => {
+    let sentBody = '';
+    const fetchMock = jest.fn(async (_url: string, init?: RequestInit) => {
+      sentBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const observed: number[] = [];
+
+    const result = await callChatCompletion(
+      {
+        endpoint: 'https://remote.example.com/v1/chat/completions',
+        messages: [{ role: 'user', content: `token=${secret}` }],
+        retry: false,
+        onRedacted: (summary) => {
+          observed.push(summary.total);
+        },
+      },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    expect(sentBody).not.toContain(secret);
+    expect(sentBody).toContain('[REDACTED]');
+    expect(result.redactionSummary?.enabled).toBe(true);
+    expect(result.redactionSummary?.total).toBeGreaterThanOrEqual(1);
+    expect(observed).toEqual([result.redactionSummary?.total]);
+  });
+
+  it('honors explicit redact=false override on remote endpoints', async () => {
+    let sentBody = '';
+    const fetchMock = jest.fn(async (_url: string, init?: RequestInit) => {
+      sentBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const result = await callChatCompletion(
+      {
+        endpoint: 'https://remote.example.com/v1/chat/completions',
+        messages: [{ role: 'user', content: `token=${secret}` }],
+        redact: false,
+        retry: false,
+      },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    expect(sentBody).toContain(secret);
+    expect(result.redactionSummary).toMatchObject({ enabled: false, total: 0 });
+  });
+});
+
 function streamBody(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   return new ReadableStream<Uint8Array>({
