@@ -17,6 +17,8 @@
 // (mapBounded) but for inbound requests, where the work-list is open-ended
 // rather than a fixed array.
 
+import { MAX_SETTIMEOUT_MS } from './config/provider.js';
+
 export const DAEMON_MAX_CONCURRENCY_ENV = 'KB_DAEMON_MAX_CONCURRENCY';
 export const DAEMON_QUEUE_MAX_ENV = 'KB_DAEMON_QUEUE_MAX';
 
@@ -47,7 +49,7 @@ export const DRAIN_FORCE_EXIT_GRACE_MS = 1000;
  * `CONFIG_SCHEMA` so `kb config validate` reports an out-of-range value as an
  * error and the daemon falls back to `DEFAULT_DAEMON_DRAIN_TIMEOUT_MS`.
  */
-export const MAX_DAEMON_DRAIN_TIMEOUT_MS = 2_147_483_647 - DRAIN_FORCE_EXIT_GRACE_MS;
+export const MAX_DAEMON_DRAIN_TIMEOUT_MS = MAX_SETTIMEOUT_MS - DRAIN_FORCE_EXIT_GRACE_MS;
 
 /**
  * Default concurrent-request cap. Matches DEFAULT_FS_CONCURRENCY (8) so the

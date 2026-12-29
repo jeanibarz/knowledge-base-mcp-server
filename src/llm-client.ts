@@ -1,3 +1,4 @@
+import { clampTimeoutMs } from './config/provider.js';
 import { callFakeChatCompletion, isFakeLlmEnabled } from './llm-fake-stub.js';
 import {
   isOpenRouterEndpoint,
@@ -64,9 +65,6 @@ const DEFAULT_LLM_RETRY_BASE_DELAY_MS = 250;
 const DEFAULT_LLM_RETRY_MAX_DELAY_MS = 2_000;
 const DEFAULT_LLM_RETRY_MAX_TOTAL_DELAY_MS = 5_000;
 const DEFAULT_LLM_TIMEOUT_MS = 180_000;
-// Node's setTimeout and AbortSignal.timeout use a signed 32-bit integer;
-// delays above 2^31 - 1 overflow to 1ms (#1517, same class as #889/#1368).
-const MAX_SETTIMEOUT_MS = 2_147_483_647;
 
 /**
  * Parse an HTTP `Retry-After` header (delta-seconds or an HTTP-date) into ms.
@@ -656,11 +654,6 @@ function computeRetryDelayMs(
   if (err.retryAfterMs !== undefined) return Math.max(0, err.retryAfterMs);
   const exponentialCap = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** retryIndex);
   return Math.floor(exponentialCap * clampUnitInterval(policy.random()));
-}
-
-function clampTimeoutMs(timeoutMs: number | undefined, fallback: number): number {
-  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return fallback;
-  return Math.min(MAX_SETTIMEOUT_MS, Math.max(0, Math.floor(timeoutMs)));
 }
 
 function clampUnitInterval(value: number): number {

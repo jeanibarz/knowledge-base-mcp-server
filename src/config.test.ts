@@ -22,6 +22,7 @@ import {
   parseKBSlowQueryMs,
 } from './config/logging.js';
 import {
+  clampTimeoutMs,
   isKnownEmbeddingProvider,
   KNOWN_EMBEDDING_PROVIDERS,
   MAX_SETTIMEOUT_MS,
@@ -596,6 +597,15 @@ describe('32-bit setTimeout ceiling & fractional (0, 1) config parsers (#1352)',
       .toBe(MAX_GATE_LLM_TIMEOUT_MS);
     expect(resolveRelevanceGateConfig({ KB_GATE_LLM_TIMEOUT_MS: '0.5' }).judgeTimeoutMs)
       .toBe(8_000);
+  });
+
+  it('shared clampTimeoutMs clamps into [0, MAX_SETTIMEOUT_MS] and falls back on non-finite', () => {
+    expect(clampTimeoutMs(undefined, 5_000)).toBe(5_000);
+    expect(clampTimeoutMs(Number.NaN, 5_000)).toBe(5_000);
+    expect(clampTimeoutMs(Number.POSITIVE_INFINITY, 5_000)).toBe(5_000);
+    expect(clampTimeoutMs(-10, 5_000)).toBe(0);
+    expect(clampTimeoutMs(12.9, 5_000)).toBe(12);
+    expect(clampTimeoutMs(MAX_SETTIMEOUT_MS + 100, 5_000)).toBe(MAX_SETTIMEOUT_MS);
   });
 
   it('rejects fractional values in (0, 1) instead of flooring to 0 across byte/ms config parsers', () => {

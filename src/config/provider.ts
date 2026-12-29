@@ -141,6 +141,16 @@ const DEFAULT_KB_EMBED_TIMEOUT_MS = 120_000;
 export const MAX_SETTIMEOUT_MS = 2_147_483_647;
 
 /**
+ * Clamp a timeout delay (ms) into `[0, MAX_SETTIMEOUT_MS]`, falling back to
+ * `fallback` when undefined or non-finite. Shared across timeout sites so
+ * Node's signed 32-bit `setTimeout` ceiling is enforced in one place.
+ */
+export function clampTimeoutMs(timeoutMs: number | undefined, fallback: number): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return fallback;
+  return Math.min(MAX_SETTIMEOUT_MS, Math.max(0, Math.floor(timeoutMs)));
+}
+
+/**
  * @internal exported only for config tests. Parses `KB_EMBED_TIMEOUT_MS`.
  * Unset / blank / non-finite / `< 1` -> default 120000; otherwise floored and
  * clamped to the 32-bit `setTimeout` ceiling (`2_147_483_647`).

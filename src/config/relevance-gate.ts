@@ -4,6 +4,7 @@ import {
   YES_NO_BOOL_FALSY,
   YES_NO_BOOL_TRUTHY,
 } from './boolean.js';
+import { MAX_SETTIMEOUT_MS } from './provider.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -20,7 +21,7 @@ export interface RelevanceGateConfig {
 }
 
 // Node's setTimeout uses a signed 32-bit integer; delays above 2^31-1 overflow to 1ms (#889).
-export const MAX_GATE_LLM_TIMEOUT_MS = 2_147_483_647;
+export const MAX_GATE_LLM_TIMEOUT_MS = MAX_SETTIMEOUT_MS;
 
 export function resolveRelevanceGateConfig(
   env: NodeJS.ProcessEnv = process.env,
