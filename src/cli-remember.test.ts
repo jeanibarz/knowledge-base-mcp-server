@@ -304,5 +304,15 @@ describe('kb remember non-Latin titles (issue #890)', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects unsafe integer values for --occurrence and --similar-k (#1553)', () => {
+    const r1 = runCli(['remember', '--kb=project', '--append=a.md', '--append-section=Log', '--occurrence=1e308', '--stdin', '--yes'], {}, 'note');
+    expect(r1.code).toBe(2);
+    expect(r1.stderr).toContain('--occurrence must be a positive integer');
+
+    const r2 = runCli(['remember', '--kb=project', '--title=T', '--similar-k=1e308', '--stdin', '--yes'], {}, 'note');
+    expect(r2.code).toBe(2);
+    expect(r2.stderr).toContain('--similar-k must be a positive integer');
+  });
 });
 

@@ -630,7 +630,7 @@ function parseRememberArgs(rest: string[]): RememberArgs {
     if (raw.startsWith('--occurrence=')) {
       const value = raw.slice('--occurrence='.length);
       const parsedNum = Number(value);
-      if (!Number.isInteger(parsedNum) || parsedNum < 1) {
+      if (!Number.isSafeInteger(parsedNum) || parsedNum < 1) {
         throw new Error(`--occurrence must be a positive integer; got ${JSON.stringify(value)}`);
       }
       out.occurrence = parsedNum;
@@ -648,7 +648,7 @@ function parseRememberArgs(rest: string[]): RememberArgs {
     if (raw.startsWith('--similar-k=')) {
       const value = raw.slice('--similar-k='.length);
       const n = Number(value);
-      if (!Number.isInteger(n) || n <= 0) {
+      if (!Number.isSafeInteger(n) || n <= 0) {
         throw new Error(`--similar-k must be a positive integer; got ${JSON.stringify(value)}`);
       }
       out.similarK = n;

@@ -129,6 +129,9 @@ describe('kb feedback summary', () => {
       .toEqual({ action: 'summary', kb: 'ops', format: 'json', query: 'rollback', top: 3 });
     expect(() => parseFeedbackArgs(['summary', '--kb=ops', '--top=0'])).toThrow('invalid --top');
     expect(() => parseFeedbackArgs(['summary', '--kb=ops', '--top=1.5'])).toThrow('invalid --top');
+    expect(() => parseFeedbackArgs(['summary', '--kb=ops', '--top=1e308'])).toThrow('invalid --top');
+    expect(() => parseFeedbackArgs(['list', '--kb=ops', '--limit=1e308'])).toThrow('invalid --limit');
+    expect(() => parseFeedbackArgs(['promote', '--kb=ops', '--query=q', '--name=n', '--k=1e308'])).toThrow('invalid --k');
     expect(() => parseFeedbackArgs(['summary', '--kb=ops', '--limit=5'])).toThrow('unknown flag: --limit=5');
     expect(() => parseFeedbackArgs(['list', '--kb=ops', '--top=5'])).toThrow('unknown flag: --top=5');
     expect(() => parseFeedbackArgs(['stats', '--kb=ops'])).toThrow('add, list, promote, or summary');

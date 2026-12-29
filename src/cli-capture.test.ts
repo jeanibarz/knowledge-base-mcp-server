@@ -70,4 +70,10 @@ describe('kb capture write policy', () => {
     expect(r2.code).toBe(2);
     expect(r2.stderr).toContain('invalid --language');
   });
+
+  it('rejects unsafe integer values for --max-bytes (#1553)', () => {
+    const r = runCli(['capture', '--kb=project', '--append=a.md', '--max-bytes=1e308', '--', 'echo', 'hi'], {});
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('invalid --max-bytes');
+  });
 });
