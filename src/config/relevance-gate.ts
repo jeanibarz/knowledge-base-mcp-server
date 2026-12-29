@@ -1,4 +1,9 @@
 import { FAKE_LLM_ENDPOINT, isFakeLlmEnabled } from '../llm-fake-stub.js';
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -39,11 +44,11 @@ export function resolveRelevanceGateConfig(
 }
 
 function parseOnOff(raw: string | undefined, fallback: boolean): boolean {
-  const normalized = raw?.trim().toLowerCase();
-  if (normalized === undefined || normalized === '') return fallback;
-  if (['1', 'true', 'on', 'yes'].includes(normalized)) return true;
-  if (['0', 'false', 'off', 'no'].includes(normalized)) return false;
-  return fallback;
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: fallback,
+  });
 }
 
 function parseFinite(raw: string | undefined, fallback: number): number {

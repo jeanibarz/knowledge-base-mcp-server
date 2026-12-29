@@ -1,5 +1,10 @@
 // Embedding provider configuration.
 //
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -113,9 +118,11 @@ export const HUGGINGFACE_ENDPOINT_URL = HUGGINGFACE_ENDPOINT_URL_OVERRIDE
 // was built without prefixes (pre-#567) until it can be reindexed — mixing
 // prefixed queries with unprefixed document vectors is worse than neither.
 export function parseEmbeddingTaskPrefixes(raw: string | undefined): boolean {
-  const normalized = (raw ?? '').trim().toLowerCase();
-  if (normalized === '') return true;
-  return !['0', 'false', 'off', 'no'].includes(normalized);
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: true,
+  });
 }
 
 export const KB_EMBEDDING_TASK_PREFIXES: boolean =

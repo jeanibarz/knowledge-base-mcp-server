@@ -23,6 +23,11 @@ import {
   type Prompt,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './config/boolean.js';
 import { KB_PROMPT_TEMPLATES, type KbPromptTemplate } from './config/mcp-descriptions.js';
 
 /**
@@ -31,8 +36,11 @@ import { KB_PROMPT_TEMPLATES, type KbPromptTemplate } from './config/mcp-descrip
  * capability is opt-in. Accepts the repo's yes/no boolean spellings.
  */
 export function mcpPromptsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const normalized = env.KB_MCP_PROMPTS?.trim().toLowerCase();
-  return normalized === 'on' || normalized === '1' || normalized === 'true' || normalized === 'yes';
+  return parseBooleanAllowlist(env.KB_MCP_PROMPTS, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export const KB_MCP_PROMPTS: boolean = mcpPromptsEnabled();

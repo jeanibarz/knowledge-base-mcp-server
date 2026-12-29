@@ -1,3 +1,8 @@
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -11,13 +16,21 @@ function parseCommaSeparatedList(raw: string | undefined): string[] {
 }
 
 function parseOnOff(raw: string | undefined): boolean {
-  const normalized = raw?.trim().toLowerCase();
-  return normalized === 'on' || normalized === '1' || normalized === 'true' || normalized === 'yes';
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 function parseDefaultOn(raw: string | undefined): boolean {
-  if (raw === undefined || raw.trim() === '') return true;
-  return parseOnOff(raw);
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: true,
+    // Fail closed on unrecognized non-empty values for the ingest master switch.
+    unknownValue: false,
+  });
 }
 
 // ---------------------------------------------------------------------------

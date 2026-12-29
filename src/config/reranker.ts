@@ -1,3 +1,8 @@
+import {
+  parseBooleanAllowlist,
+  RERANK_CACHE_BOOL_FALSY,
+  RERANK_CACHE_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -37,8 +42,11 @@ export const DEFAULT_RERANK_CACHE_DISK_MAX_BYTES = 64 * 1024 * 1024;
  * including unset — leaves it off.
  */
 export function isRerankCacheEnabled(raw: string | undefined = process.env.KB_RERANK_CACHE): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value === 'on' || value === 'true' || value === '1' || value === 'enabled';
+  return parseBooleanAllowlist(raw, {
+    truthy: RERANK_CACHE_BOOL_TRUTHY,
+    falsy: RERANK_CACHE_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 /**
