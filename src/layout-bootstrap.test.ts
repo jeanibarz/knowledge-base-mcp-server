@@ -100,4 +100,24 @@ describe('layout-bootstrap (#1351)', () => {
     await mod.bootstrapLayout();
     await expect(fsp.access(oldModelFile)).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it('rejects a traversal EMBEDDING_PROVIDER before creating directories or moving the legacy index (#1498)', async () => {
+    const oldIndexDir = path.join(faissDir, 'faiss.index');
+    const oldModelFile = path.join(faissDir, 'model_name.txt');
+    const escapedDir = path.join(tempDir, 'escaped-dir__my-model');
+    await fsp.mkdir(oldIndexDir, { recursive: true });
+    await fsp.writeFile(path.join(oldIndexDir, 'faiss.index'), 'legacy-bytes');
+    await fsp.writeFile(oldModelFile, 'my-model');
+    process.env.EMBEDDING_PROVIDER = '../../escaped-dir';
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    const { InvalidModelIdError } = await import('./model-id.js');
+
+    await expect(bootstrapLayout()).rejects.toBeInstanceOf(InvalidModelIdError);
+    expect(await fsp.readFile(path.join(oldIndexDir, 'faiss.index'), 'utf-8')).toBe('legacy-bytes');
+    expect(await fsp.readFile(oldModelFile, 'utf-8')).toBe('my-model');
+    await expect(fsp.access(escapedDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fsp.access(path.join(faissDir, 'models'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });

@@ -44,6 +44,9 @@ export function deriveModelId(provider: EmbeddingProvider, modelName: string): s
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
   const id = `${provider.toLowerCase()}__${slug}`;
+  if (!isValidModelId(id)) {
+    throw new InvalidModelIdError(id);
+  }
   if (id.length > MAX_MODEL_ID_LENGTH) {
     throw new ModelIdTooLongError(provider, modelName);
   }
