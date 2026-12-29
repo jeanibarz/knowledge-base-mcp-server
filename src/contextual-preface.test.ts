@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Document } from '@langchain/core/documents';
+import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -1067,5 +1068,65 @@ describe('resolveContextualPrefaces — outbound redaction (issue #1348)', () =>
     };
     const payload = body.messages?.map((m) => m.content).join('\n') ?? '';
     expect(payload).toContain(SECRET);
+  });
+
+  it('drops completed prefaces and skips persisting sidecar when policy blocks mid-flight (#1571)', async () => {
+    setEnv('KB_CONTEXTUAL_CONCURRENCY', '1');
+    const source = path.join(tempDir, 'flip.md');
+    await fsp.writeFile(source, 'chunk zero\n\nchunk one\n', 'utf-8');
+    let callCount = 0;
+    FETCH_MOCK.mockImplementation(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        await fsp.writeFile(source, '---\nkb_policy:\n  no_llm_context: true\n---\nchunk zero\n\nchunk one\n', 'utf-8');
+      }
+      return llmResponse(`Context for chunk ${callCount - 1}.`);
+    });
+    const mod = await loadModule();
+    const resolved = await mod.resolveContextualPrefaces({
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'doc-hash-flip',
+      documentBody: 'chunk zero\n\nchunk one\n',
+      chunks: ['chunk zero', 'chunk one'],
+    });
+
+    expect(resolved).toEqual([null, null]);
+    expect(callCount).toBe(1);
+    const sidecarPath = mod.sidecarPathFor(source, 'alpha');
+    await expect(fsp.stat(sidecarPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reuses compacted sparse sidecar entries keyed by chunk_index (#1571)', async () => {
+    const source = path.join(tempDir, 'sparse.md');
+    await fsp.writeFile(source, 'chunk zero\n\nchunk one\n', 'utf-8');
+    const mod = await loadModule();
+    const sidecarPath = mod.sidecarPathFor(source, 'alpha');
+    const hash1 = crypto.createHash('sha256').update('chunk one').digest('hex');
+    await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+    await fsp.writeFile(sidecarPath, JSON.stringify({
+      schema_version: 'contextual-preface.sidecar.v1',
+      source,
+      knowledge_base: 'alpha',
+      document_hash: 'doc-hash-sparse',
+      generator: mod.GENERATOR_VERSION,
+      model: 'mock-llm',
+      chunk_size: 1000,
+      chunk_overlap: 200,
+      // Chunk 0 omitted (e.g. compacted after a partial run), leaving chunk 1 at array slot 0.
+      chunks: [{ chunk_index: 1, chunk_hash: hash1, preface: 'cached ctx 1' }],
+    }), 'utf-8');
+    FETCH_MOCK.mockImplementation(async () => llmResponse('fresh ctx 0'));
+
+    const resolved = await mod.resolveContextualPrefaces({
+      source,
+      knowledgeBaseName: 'alpha',
+      documentHash: 'doc-hash-sparse',
+      documentBody: 'chunk zero\n\nchunk one\n',
+      chunks: ['chunk zero', 'chunk one'],
+    });
+
+    expect(resolved).toEqual(['fresh ctx 0', 'cached ctx 1']);
+    expect(FETCH_MOCK).toHaveBeenCalledTimes(1);
   });
 });

@@ -180,6 +180,13 @@ export async function resolveContextualPrefaces(
   let failures = 0;
   const startedAt = Date.now();
 
+  const existingByIndex = new Map<number, SidecarChunkEntry>();
+  if (existing !== null) {
+    for (const entry of existing.chunks) {
+      existingByIndex.set(entry.chunk_index, entry);
+    }
+  }
+
   // Pass 1 (sequential, no LLM): resolve cache hits, not-yet-elapsed cached
   // failures, and document-truncation failures. Collect the chunks that still
   // need an LLM call so pass 2 can issue them with bounded concurrency.
@@ -192,11 +199,10 @@ export async function resolveContextualPrefaces(
       : null;
     if (chunkSpan !== null) nextChunkSearchFrom = chunkSpan.start + 1;
 
-    const cached: SidecarChunkEntry | undefined = existing?.chunks[i];
+    const cached: SidecarChunkEntry | undefined = existingByIndex.get(i);
     const cacheValid =
       existing !== null &&
       cached !== undefined &&
-      cached.chunk_index === i &&
       cached.chunk_hash === chunkHash &&
       existing.document_hash === args.documentHash &&
       existing.generator === GENERATOR_VERSION &&
@@ -319,6 +325,16 @@ export async function resolveContextualPrefaces(
       }
     }
   });
+
+  // Do not return partial prefaces or persist a sidecar if the source policy
+  // excluded LLM work mid-flight (or right before persisting).
+  if (policyBoundaryBlocked || !(await currentSourceAllowsLlm(args.source))) {
+    llmMetrics.recordCacheOutcome('preface', 'not_applicable');
+    logger.debug(
+      `RFC 017: contextual-preface.resolve source=${args.source} blocked_by_policy chunks=${args.chunks.length} took_ms=${Date.now() - startedAt}`,
+    );
+    return args.chunks.map(() => null);
+  }
 
   // Persist sidecar atomically under withSidecarLock.
   try {

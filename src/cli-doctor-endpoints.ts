@@ -7,7 +7,7 @@ import { probeLlmEndpoint } from './llm-client.js';
 import { createExternalProfile, readActiveProfileName, readProfile, type LlmProfile } from './llm-profiles.js';
 import { resolveRelevanceGateConfig } from './config/relevance-gate.js';
 import { isFakeLlmEnabled } from './llm-fake-stub.js';
-import { daemonUrlFromEnv, fetchDaemonHealth } from './daemon-client.js';
+import { daemonUrlFromEnv, fetchDaemonHealth, joinDaemonUrl } from './daemon-client.js';
 import { DEFAULT_MCP_BIND_ADDR, DEFAULT_MCP_PORT } from './transport-config.js';
 import { HealthStatus, EndpointReadinessEntry } from './cli-doctor-types.js';
 import { DOCTOR_LLM_CHAT_TIMEOUT_MS, DOCTOR_LLM_HEALTH_TIMEOUT_MS, formatLlmEndpointDetail } from './cli-doctor-llm.js';
@@ -142,7 +142,7 @@ async function readKbDaemonEndpointHealth(fetchImpl: typeof fetch): Promise<Endp
   }
   let target: string;
   try {
-    target = new URL('/health', daemonUrlFromEnv(process.env)).href;
+    target = joinDaemonUrl(daemonUrlFromEnv(process.env), '/health').href;
   } catch (err) {
     return {
       name: 'kb_daemon',

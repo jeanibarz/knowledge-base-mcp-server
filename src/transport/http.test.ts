@@ -595,6 +595,43 @@ describe('StreamableHttpHost — endpoints', () => {
     await waitFor(() => started.host.sessionCount === 0, 20000);
   });
 
+  it('keeps the session alive when DELETE /mcp is rejected with HTTP 400 (#1571)', async () => {
+    const started = await startHost({});
+    stop = started.stop;
+    const { client, transport } = await connectClient(started.port);
+    try {
+      await waitFor(() => started.host.sessionCount === 1);
+      const sessionId = transport.sessionId!;
+      const rejected = await request(started.port, {
+        method: 'DELETE',
+        path: '/mcp',
+        headers: {
+          Authorization: `Bearer ${VALID_TOKEN}`,
+          'Mcp-Session-Id': sessionId,
+          'Mcp-Protocol-Version': '1999-01-01',
+        },
+      });
+      expect(rejected.statusCode).toBe(400);
+      expect(started.host.sessionCount).toBe(1);
+
+      const ping = await request(started.port, {
+        method: 'POST',
+        path: '/mcp',
+        headers: {
+          Authorization: `Bearer ${VALID_TOKEN}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Session-Id': sessionId,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }),
+      });
+      expect(ping.statusCode).toBe(200);
+    } finally {
+      await transport.terminateSession().catch(() => {});
+      await client.close();
+    }
+  });
+
   // ---------------------------------------------------------------------
   // Issue #157 step 4 — host-owned warm-up fanout. Same shape as
   // SseHost.notify; tests directly populate the private sessions map so

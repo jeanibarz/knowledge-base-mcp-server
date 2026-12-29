@@ -114,6 +114,17 @@ export function daemonUrlFromEnv(env: NodeJS.ProcessEnv = process.env): URL {
   return daemonEndpointFromEnv(env).url;
 }
 
+export function joinDaemonUrl(baseUrl: URL, suffix: string): URL {
+  const url = new URL(baseUrl.href);
+  const normalizedSuffix = suffix.replace(/^\/+/, '');
+  url.pathname = url.protocol === 'unix:'
+    ? `/${normalizedSuffix}`
+    : `${url.pathname.replace(/\/+$/, '')}/${normalizedSuffix}`;
+  url.search = '';
+  url.hash = '';
+  return url;
+}
+
 export function daemonEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): DaemonEndpoint {
   if (env.KB_DAEMON_URL !== undefined && env.KB_DAEMON_URL.trim() !== '') {
     return { url: new URL(env.KB_DAEMON_URL) };
@@ -154,7 +165,7 @@ export async function runDaemonCommand(
   options: DaemonClientOptions = {},
 ): Promise<DaemonRunResult> {
   const baseEndpoint = daemonEndpointFromEnv(options.env);
-  const endpoint = new URL('/v1/run', baseEndpoint.url);
+  const endpoint = joinDaemonUrl(baseEndpoint.url, '/v1/run');
   const fetchImpl = options.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), daemonRequestTimeoutMs(options));
@@ -189,7 +200,7 @@ export async function fetchDaemonHealth(
   options: DaemonClientOptions = {},
 ): Promise<DaemonHealth> {
   const baseEndpoint = daemonEndpointFromEnv(options.env);
-  const endpoint = new URL('/health', baseEndpoint.url);
+  const endpoint = joinDaemonUrl(baseEndpoint.url, '/health');
   const fetchImpl = options.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), daemonHealthTimeoutMs(options));

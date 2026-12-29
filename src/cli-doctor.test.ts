@@ -2191,6 +2191,46 @@ describe('kb doctor', () => {
     }
   });
 
+  it('preserves KB_DAEMON_URL path prefix in kb_daemon readiness target (#1571)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-daemon-prefix-'));
+    try {
+      const { buildEndpointReadinessReport } = await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: 'http://127.0.0.1:17799/kb-daemon',
+        EMBEDDING_PROVIDER: 'huggingface',
+        OLLAMA_BASE_URL: '',
+        KB_LLM_ENDPOINT: '',
+        KB_RELEVANCE_GATE: 'off',
+        KB_GATE_LLM_ENDPOINT: '',
+        KB_LLM_CONFIG_DIR: path.join(tempDir, 'llm-config'),
+        KB_LLM_STATE_DIR: path.join(tempDir, 'llm-state'),
+      });
+      const seen: string[] = [];
+      const fetchMock = jest.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        seen.push(url);
+        return new Response('{"status":"ok"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      const report = await buildEndpointReadinessReport({
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        llmEndpointProbe: healthyLlmProbe,
+      });
+
+      expect(seen).toEqual(['http://127.0.0.1:17799/kb-daemon/health']);
+      expect(report.endpoints).toContainEqual(expect.objectContaining({
+        name: 'kb_daemon',
+        status: 'ok',
+        target: 'http://127.0.0.1:17799/kb-daemon/health',
+      }));
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('probes a configured gate endpoint and preserves ask endpoint behavior', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-doctor-gate-endpoint-'));
     try {

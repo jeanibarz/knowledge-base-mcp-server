@@ -113,9 +113,20 @@ export async function callChatCompletion(
   let succeeded = false;
   try {
     if (fake) {
+      const endpoint = options.endpoint.trim() === '' ? options.endpoint : normalizeChatEndpoint(options.endpoint);
+      const redactEnabled =
+        options.redact ?? resolveLlmOutboundRedactionEnabled(process.env, endpoint);
+      const outbound = redactOutboundLlmMessagesWithSummary(options.messages, redactEnabled);
+      options.onRedacted?.(outbound.summary, outbound.messages);
       await options.beforeAttempt?.();
       attempts += 1;
-      result = withParsedUsage(await callFakeChatCompletion(options));
+      result = {
+        ...withParsedUsage(await callFakeChatCompletion({
+          ...options,
+          messages: outbound.messages,
+        })),
+        redactionSummary: outbound.summary,
+      };
       options.validateResponse?.(result);
       succeeded = true;
       return result;
@@ -412,7 +423,7 @@ async function readStreamingChatCompletion(
 
   try {
     while (!done) {
-      const chunk = await reader.read();
+      const chunk = await raceWithAbort(reader.read(), signal);
       onChunk();
       if (chunk.done) break;
       buffer += decoder.decode(chunk.value, { stream: true });
@@ -439,9 +450,10 @@ async function readStreamingChatCompletion(
     throw err;
   } finally {
     // Issue #1346 — exiting on `data: [DONE]` without cancelling left the
-    // keep-alive socket open; release it explicitly.
+    // keep-alive socket open; release it explicitly without blocking on a
+    // stalled/aborted stream.
     try {
-      await reader.cancel();
+      void reader.cancel().catch(() => {});
     } catch {
       // Best effort — an already-errored/cancelled stream rejects here.
     }
@@ -548,7 +560,7 @@ function parseStreamingEvent(data: string): unknown {
     // Issue #1346 — parsed JSON may be null/array/primitive; only objects can
     // carry an `error` field.
     const err = isRecord(parsed) ? parsed.error : undefined;
-    if (err !== undefined) {
+    if (err !== undefined && err !== null) {
       throw new LlmClientError(`local LLM streaming response returned error: ${extractErrorMessage(parsed)}`, {
         transient: false,
       });
@@ -688,13 +700,16 @@ export async function probeLlmEndpoint(
   const healthUrl = deriveHealthUrl(chatEndpoint);
   const providerResolution = resolveLlmProvider();
   const fake = isFakeLlmEnabled();
-  const provider: LlmProbeResult['provider'] = fake ? 'fake' : providerResolution.provider;
+  const openrouterTarget = isOpenRouterEndpoint(chatEndpoint);
+  const provider: LlmProbeResult['provider'] = fake
+    ? 'fake'
+    : (openrouterTarget ? 'openrouter' : 'local');
   const configuredModel = options.model ?? providerResolution.model ?? null;
   const warning = fake ? undefined : providerResolution.warning;
   // Hosted providers (OpenRouter) expose no `/health` route; a GET there 404s.
-  // Skip the health probe for remote providers and judge readiness by the chat
-  // call alone.
-  const remote = providerResolution.remote;
+  // Skip the health probe for OpenRouter endpoints (matching callChatCompletion)
+  // and judge readiness by the chat call alone.
+  const remote = openrouterTarget;
   let healthOk = false;
   let healthDetail = '';
   if (remote) {
