@@ -433,6 +433,149 @@ describe('llm-client', () => {
     })]);
   });
 
+  it('does not trip the provider circuit on transient validateResponse rejections (#1509)', async () => {
+    process.env.KB_PROVIDER_BREAKER = 'on';
+    process.env.KB_PROVIDER_BREAKER_FAILURE_THRESHOLD = '3';
+    process.env.KB_PROVIDER_BREAKER_COOLDOWN_MS = '30000';
+    jest.resetModules();
+    const {
+      callChatCompletion: freshCallChatCompletion,
+      LlmClientError: FreshLlmClientError,
+      llmProviderBreakerKey: freshLlmProviderBreakerKey,
+    } = await import('./llm-client.js');
+    const { providerBreakerRegistry: freshProviderBreakerRegistry } = await import('./provider-breaker.js');
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'local-model',
+      choices: [{ message: { content: 'I cannot comply' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    for (let i = 0; i < 3; i += 1) {
+      await expect(freshCallChatCompletion({
+        endpoint: 'http://127.0.0.1:8080',
+        messages: [{ role: 'user', content: 'preface' }],
+        retry: {
+          maxRetries: 1,
+          baseDelayMs: 0,
+          maxDelayMs: 0,
+          maxTotalDelayMs: 1,
+          sleep: async () => {},
+        },
+        validateResponse: () => {
+          throw new FreshLlmClientError('rejected preface', { transient: true });
+        },
+      }, fetchMock as unknown as typeof fetch)).rejects.toThrow('rejected preface');
+    }
+
+    // 3 calls * (1 initial + 1 retry) = 6 HTTP 200 calls; breaker stayed closed.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(freshProviderBreakerRegistry.snapshot()).toEqual([expect.objectContaining({
+      key: freshLlmProviderBreakerKey('local', 'http://127.0.0.1:8080/v1/chat/completions', 'local-model'),
+      state: 'closed',
+      consecutive_failures: 0,
+      opened_total: 0,
+    })]);
+
+    // A subsequent healthy ask call succeeds instead of hitting ProviderCircuitOpenError.
+    await expect(freshCallChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'ask' }],
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).resolves.toMatchObject({ content: 'I cannot comply' });
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+
+  it('still records a transport failure on retry after a validateResponse rejection (#1509)', async () => {
+    process.env.KB_PROVIDER_BREAKER = 'on';
+    process.env.KB_PROVIDER_BREAKER_FAILURE_THRESHOLD = '1';
+    process.env.KB_PROVIDER_BREAKER_COOLDOWN_MS = '30000';
+    jest.resetModules();
+    const {
+      callChatCompletion: freshCallChatCompletion,
+      LlmClientError: FreshLlmClientError,
+      llmProviderBreakerKey: freshLlmProviderBreakerKey,
+    } = await import('./llm-client.js');
+    const { providerBreakerRegistry: freshProviderBreakerRegistry } = await import('./provider-breaker.js');
+
+    const sharedRejection = new FreshLlmClientError('rejected preface', { transient: true });
+    const fetchMock = jest.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        model: 'local-model',
+        choices: [{ message: { content: 'bad' } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        error: { message: 'down' },
+      }), { status: 503, headers: { 'Content-Type': 'application/json' } }));
+
+    await expect(freshCallChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'preface' }],
+      retry: {
+        maxRetries: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        maxTotalDelayMs: 1,
+        sleep: async () => {},
+      },
+      validateResponse: () => {
+        throw sharedRejection;
+      },
+    }, fetchMock as unknown as typeof fetch)).rejects.toMatchObject({ status: 503 });
+
+    expect(freshProviderBreakerRegistry.snapshot()).toEqual([expect.objectContaining({
+      key: freshLlmProviderBreakerKey('local', 'http://127.0.0.1:8080/v1/chat/completions', 'local-model'),
+      state: 'open',
+      consecutive_failures: 1,
+    })]);
+  });
+
+  it('releases the half-open probe slot without closing or reopening on validateResponse rejection (#1509)', async () => {
+    process.env.KB_PROVIDER_BREAKER = 'on';
+    process.env.KB_PROVIDER_BREAKER_FAILURE_THRESHOLD = '1';
+    process.env.KB_PROVIDER_BREAKER_COOLDOWN_MS = '1';
+    jest.resetModules();
+    const {
+      callChatCompletion: freshCallChatCompletion,
+      LlmClientError: FreshLlmClientError,
+      llmProviderBreakerKey: freshLlmProviderBreakerKey,
+    } = await import('./llm-client.js');
+    const { providerBreakerRegistry: freshProviderBreakerRegistry } = await import('./provider-breaker.js');
+
+    const fetchMock = jest.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'down' } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValue(new Response(JSON.stringify({
+        model: 'local-model',
+        choices: [{ message: { content: 'refusal' } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await expect(freshCallChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).rejects.toMatchObject({ status: 503 });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    await expect(freshCallChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'preface' }],
+      retry: false,
+      validateResponse: () => {
+        throw new FreshLlmClientError('rejected preface', { transient: true });
+      },
+    }, fetchMock as unknown as typeof fetch)).rejects.toThrow('rejected preface');
+
+    expect(freshProviderBreakerRegistry.snapshot()).toEqual([expect.objectContaining({
+      key: freshLlmProviderBreakerKey('local', 'http://127.0.0.1:8080/v1/chat/completions', 'local-model'),
+      state: 'half-open',
+      half_open_probe_in_flight: false,
+      opened_total: 1,
+    })]);
+  });
+
   it('honors Retry-After for retry delay while capping total wait', async () => {
     const delays: number[] = [];
     const fetchMock = jest.fn()

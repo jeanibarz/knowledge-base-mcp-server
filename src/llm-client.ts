@@ -165,6 +165,21 @@ export async function callChatCompletion(
 
     const retryPolicy = resolveRetryPolicy(options.retry);
     const breakerKey = llmProviderBreakerKey(provider.provider, endpoint, String(payload.model));
+    // Track errors raised by the caller-supplied `validateResponse` callback so
+    // HTTP 200 response rejections (e.g. contextual-preface refusals, #1509)
+    // still retry without counting as provider outages in the shared breaker.
+    let lastValidationError: { error: unknown } | undefined;
+    const validateResponse = options.validateResponse === undefined
+      ? undefined
+      : (response: ChatCompletionResult): void => {
+          try {
+            options.validateResponse!(response);
+            lastValidationError = undefined;
+          } catch (err) {
+            lastValidationError = { error: err };
+            throw err;
+          }
+        };
     result = withParsedUsage(await providerBreakerRegistry.run(
       breakerKey,
       () => callChatCompletionWithRetry({
@@ -176,10 +191,18 @@ export async function callChatCompletion(
         retryPolicy,
         fetchImpl,
         beforeAttempt: options.beforeAttempt,
-        validateResponse: options.validateResponse,
-        onAttempt: () => { attempts += 1; },
+        validateResponse,
+        onAttempt: () => {
+          attempts += 1;
+          lastValidationError = undefined;
+        },
       }),
-      { shouldRecordFailure: (err) => err instanceof LlmClientError && isTransientLlmClientError(err) },
+      {
+        shouldRecordFailure: (err) =>
+          !(lastValidationError !== undefined && err === lastValidationError.error)
+          && err instanceof LlmClientError
+          && isTransientLlmClientError(err),
+      },
     ));
     succeeded = true;
     return result;
