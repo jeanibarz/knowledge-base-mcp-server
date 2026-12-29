@@ -296,6 +296,27 @@ describe('normalizeJudgeResponse — drop→keep downgrade (hallucinated drop gu
       { id: 'cand-ja', decision: 'drop', reason: '設定の話題ではない' },
     ]);
   });
+
+  it('keeps 2-character overlap terms in Hangul, Greek, Arabic, and Hebrew (#1556)', () => {
+    const cases = [
+      { id: 'ko', content: '이 문서는 서버 설정 안내입니다.', reason: '설정 무관' },
+      { id: 'el', content: 'Αυτή η σελίδα περιγράφει γη και νερό.', reason: 'γη άσχετο' },
+      { id: 'ar', content: 'هذا المستند يشرح حق الوصول للنظام.', reason: 'حق غير مرتبط' },
+      { id: 'he', content: 'המסמך הזה מתאר דף הגדרות חדש.', reason: 'דף לא קשור' },
+    ];
+    for (const item of cases) {
+      const result = normalizeJudgeResponse(
+        response(JSON.stringify({
+          overall: 'partial',
+          verdicts: [{ id: item.id, decision: 'drop', reason: item.reason }],
+        })),
+        [{ id: item.id, content: item.content, metadata: {} }],
+      );
+      expect(result.verdicts).toEqual([
+        { id: item.id, decision: 'drop', reason: item.reason },
+      ]);
+    }
+  });
 });
 
 describe('normalizeJudgeResponse — no-loss invariant (missing verdicts)', () => {

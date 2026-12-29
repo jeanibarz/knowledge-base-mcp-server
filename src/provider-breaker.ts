@@ -46,10 +46,14 @@ interface ProviderCircuitRecord {
   openedAtMs: number | null;
   halfOpenProbeInFlight: boolean;
   openedTotal: number;
+  epoch: number;
 }
 
 interface ProviderCircuitPermit {
   key: string;
+  record: ProviderCircuitRecord;
+  epoch: number;
+  isHalfOpenProbe: boolean;
 }
 
 const DEFAULT_FAILURE_THRESHOLD = 3;
@@ -101,7 +105,7 @@ export class ProviderBreakerRegistry {
 
     try {
       const result = await action();
-      this.recordSuccess(permit.key);
+      this.recordSuccess(permit);
       return result;
     } catch (err) {
       if (options.shouldRecordFailure?.(err) === false) {
@@ -109,9 +113,9 @@ export class ProviderBreakerRegistry {
         // provider is neither success nor failure: it must not close a
         // half-open circuit (no healthy response was observed) nor count as
         // a provider failure. It only frees the in-flight probe slot.
-        this.releaseProbe(permit.key);
+        this.releaseProbe(permit);
       } else {
-        this.recordFailure(permit.key);
+        this.recordFailure(permit);
       }
       throw err;
     }
@@ -142,7 +146,9 @@ export class ProviderBreakerRegistry {
   private beforeCall(key: string): ProviderCircuitPermit | null {
     if (!this.enabled) return null;
     const record = this.recordFor(key);
-    if (record.state === 'closed') return { key };
+    if (record.state === 'closed') {
+      return { key, record, epoch: record.epoch, isHalfOpenProbe: false };
+    }
 
     const elapsedMs = record.openedAtMs === null ? 0 : this.now() - record.openedAtMs;
     const retryAfterMs = Math.max(0, this.cooldownMs - elapsedMs);
@@ -152,6 +158,7 @@ export class ProviderBreakerRegistry {
 
     if (record.state === 'open') {
       record.state = 'half-open';
+      record.epoch += 1;
       record.halfOpenProbeInFlight = false;
     }
 
@@ -159,12 +166,19 @@ export class ProviderBreakerRegistry {
       throw new ProviderCircuitOpenError(key, 0);
     }
     record.halfOpenProbeInFlight = true;
-    return { key };
+    return { key, record, epoch: record.epoch, isHalfOpenProbe: true };
   }
 
-  private recordSuccess(key: string): void {
-    if (!this.enabled) return;
-    const record = this.recordFor(key);
+  private isCurrentPermit(permit: ProviderCircuitPermit): boolean {
+    return this.records.get(permit.key) === permit.record && permit.record.epoch === permit.epoch;
+  }
+
+  private recordSuccess(permit: ProviderCircuitPermit): void {
+    if (!this.enabled || !this.isCurrentPermit(permit)) return;
+    const record = permit.record;
+    if (record.state !== 'closed') {
+      record.epoch += 1;
+    }
     record.state = 'closed';
     record.consecutiveFailures = 0;
     record.openedAtMs = null;
@@ -178,15 +192,14 @@ export class ProviderBreakerRegistry {
    * the circuit state is untouched: only a real provider response may close
    * a half-open circuit.
    */
-  private releaseProbe(key: string): void {
-    if (!this.enabled) return;
-    const record = this.recordFor(key);
-    record.halfOpenProbeInFlight = false;
+  private releaseProbe(permit: ProviderCircuitPermit): void {
+    if (!this.enabled || !permit.isHalfOpenProbe || !this.isCurrentPermit(permit)) return;
+    permit.record.halfOpenProbeInFlight = false;
   }
 
-  private recordFailure(key: string): void {
-    if (!this.enabled) return;
-    const record = this.recordFor(key);
+  private recordFailure(permit: ProviderCircuitPermit): void {
+    if (!this.enabled || !this.isCurrentPermit(permit)) return;
+    const record = permit.record;
     record.halfOpenProbeInFlight = false;
     record.consecutiveFailures += 1;
     // Issue #1346 — only the transition INTO open counts `opened_total` and
@@ -197,6 +210,7 @@ export class ProviderBreakerRegistry {
       && (record.state === 'half-open' || record.consecutiveFailures >= this.failureThreshold)
     ) {
       record.state = 'open';
+      record.epoch += 1;
       record.openedAtMs = this.now();
       record.openedTotal += 1;
     }
@@ -211,6 +225,7 @@ export class ProviderBreakerRegistry {
         openedAtMs: null,
         halfOpenProbeInFlight: false,
         openedTotal: 0,
+        epoch: 0,
       };
       this.records.set(key, record);
     }

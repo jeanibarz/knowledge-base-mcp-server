@@ -564,6 +564,32 @@ describe('daemon client', () => {
     await expect(fetchDaemonHealth({ fetchImpl: badJsonFetch }))
       .rejects.toBeInstanceOf(DaemonProtocolError);
   });
+
+  it('preserves KB_DAEMON_URL path prefix for /v1/run and /health (#1571)', async () => {
+    const seen: string[] = [];
+    const fetchImpl = jest.fn(async (url: URL | RequestInfo) => {
+      const href = String(url);
+      seen.push(href);
+      if (href.endsWith('/v1/run')) {
+        return jsonResponse({ exitCode: 0, stdout: 'ok\n', stderr: '' });
+      }
+      return jsonResponse({ status: 'ok' });
+    });
+
+    await runDaemonCommand('list', [], {
+      env: { KB_DAEMON_URL: 'http://127.0.0.1:17799/kb-daemon' },
+      fetchImpl,
+    });
+    await fetchDaemonHealth({
+      env: { KB_DAEMON_URL: 'http://127.0.0.1:17799/kb-daemon/' },
+      fetchImpl,
+    });
+
+    expect(seen).toEqual([
+      'http://127.0.0.1:17799/kb-daemon/v1/run',
+      'http://127.0.0.1:17799/kb-daemon/health',
+    ]);
+  });
 });
 
 function jsonResponse(payload: unknown, init: { status?: number } = {}): Response {

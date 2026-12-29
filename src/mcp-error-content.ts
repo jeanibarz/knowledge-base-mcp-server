@@ -1,5 +1,6 @@
 import type { CallToolResult, TextContent } from '@modelcontextprotocol/sdk/types.js';
 import { AskExecutionError } from './ask-core.js';
+import { attachCanonicalError } from './canonical-log.js';
 import { RerankerConfigError } from './config/reranker.js';
 import { ActiveModelResolutionError, KBError, WriteLockContentionError } from './errors.js';
 
@@ -44,8 +45,11 @@ export function mcpErrorContent(error: Error): TextContent {
  * preserving operator-facing guidance without a stack trace.
  */
 export function activeModelResolutionErrorResult(error: ActiveModelResolutionError): CallToolResult {
-  return {
-    content: [{ type: 'text', text: error.message }],
-    isError: true,
-  };
+  return attachCanonicalError(
+    {
+      content: [{ type: 'text', text: error.message }],
+      isError: true,
+    },
+    { code: 'ACTIVE_MODEL_UNRESOLVED', category: 'configuration' },
+  );
 }

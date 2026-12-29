@@ -300,8 +300,8 @@ export async function withSpan<T>(
     return fn(NOOP_SPAN_HANDLE);
   }
   return tracer.startActiveSpan(name, async (span) => {
-    applyAttributes(span, attributes);
     try {
+      applyAttributes(span, attributes);
       const result = await fn(spanHandle(span));
       span.setStatus({ code: SPAN_STATUS_OK });
       return result;

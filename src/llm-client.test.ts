@@ -1111,6 +1111,130 @@ describe('callChatCompletion central outbound redaction', () => {
     expect(sentBody).toContain(secret);
     expect(result.redactionSummary).toMatchObject({ enabled: false, total: 0 });
   });
+
+  it('runs outbound redaction and onRedacted in fake mode (#1571)', async () => {
+    const prevFake = process.env.KB_LLM_FAKE;
+    process.env.KB_LLM_FAKE = '1';
+    let onRedactedCalled = false;
+    let redactedMessage = '';
+    try {
+      const result = await callChatCompletion({
+        endpoint: 'https://remote.example.com/v1/chat/completions',
+        messages: [{ role: 'user', content: `token=${secret}` }],
+        retry: false,
+        onRedacted: (_summary, finalMessages) => {
+          onRedactedCalled = true;
+          redactedMessage = finalMessages.map((m) => m.content).join('\n');
+        },
+      });
+      expect(onRedactedCalled).toBe(true);
+      expect(redactedMessage).not.toContain(secret);
+      expect(redactedMessage).toContain('[REDACTED]');
+      expect(result.redactionSummary?.enabled).toBe(true);
+      expect(result.redactionSummary?.total).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevFake === undefined) delete process.env.KB_LLM_FAKE;
+      else process.env.KB_LLM_FAKE = prevFake;
+    }
+  });
+});
+
+describe('probeLlmEndpoint and SSE fixes (#1571)', () => {
+  const prevProvider = process.env.KB_LLM_PROVIDER;
+  const prevFake = process.env.KB_LLM_FAKE;
+  const prevKey = process.env.KB_OPENROUTER_API_KEY;
+
+  afterEach(() => {
+    if (prevProvider === undefined) delete process.env.KB_LLM_PROVIDER;
+    else process.env.KB_LLM_PROVIDER = prevProvider;
+    if (prevFake === undefined) delete process.env.KB_LLM_FAKE;
+    else process.env.KB_LLM_FAKE = prevFake;
+    if (prevKey === undefined) delete process.env.KB_OPENROUTER_API_KEY;
+    else process.env.KB_OPENROUTER_API_KEY = prevKey;
+  });
+
+  it('gates probe /health skip and provider label on endpoint, not KB_LLM_PROVIDER (#1571)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    process.env.KB_LLM_PROVIDER = 'openrouter';
+    process.env.KB_OPENROUTER_API_KEY = 'sk-or-test-key';
+    const localSeen: string[] = [];
+    const localResult = await probeLlmEndpoint('http://127.0.0.1:9999/v1/chat/completions', (async (url: string) => {
+      localSeen.push(url);
+      if (url.endsWith('/health')) return new Response('{"status":"ok"}', { status: 200 });
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch);
+    expect(localResult.provider).toBe('local');
+    expect(localResult.health_ok).toBe(true);
+    expect(localSeen).toEqual([
+      'http://127.0.0.1:9999/health',
+      'http://127.0.0.1:9999/v1/chat/completions',
+    ]);
+
+    process.env.KB_LLM_PROVIDER = 'local';
+    delete process.env.KB_OPENROUTER_API_KEY;
+    const remoteSeen: string[] = [];
+    const remoteResult = await probeLlmEndpoint('https://openrouter.ai/api/v1/chat/completions', (async (url: string) => {
+      remoteSeen.push(url);
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch);
+    expect(remoteResult.provider).toBe('openrouter');
+    expect(remoteResult.health_ok).toBe(true);
+    expect(remoteSeen).toEqual(['https://openrouter.ai/api/v1/chat/completions']);
+  });
+
+  it('ignores "error": null in SSE chunks (#1571)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    const fetchMock = jest.fn(async () => new Response(streamBody([
+      'data: {"choices":[{"delta":{"content":"hello"}}],"error":null}\n\n',
+      'data: [DONE]\n\n',
+    ]), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    const tokens: string[] = [];
+    const result = await callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      stream: { onToken: (t) => { tokens.push(t); } },
+      retry: false,
+    }, fetchMock as unknown as typeof fetch);
+    expect(result.content).toBe('hello');
+    expect(tokens).toEqual(['hello']);
+  });
+
+  it('aborts a stalled reader.read() without blocking on reader.cancel() (#1571)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueue or close.
+      },
+      cancel() {
+        // Never resolves — reader.cancel must not stall teardown.
+        return new Promise<void>(() => {});
+      },
+    });
+    const fetchMock = jest.fn(async () => new Response(stalledStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    const startedAt = Date.now();
+    await expect(callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080',
+      messages: [{ role: 'user', content: 'q' }],
+      stream: { onToken: () => {} },
+      timeoutMs: 30,
+      retry: false,
+    }, fetchMock as unknown as typeof fetch)).rejects.toMatchObject({
+      name: 'LlmClientError',
+      transient: true,
+    });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
 });
 
 function streamBody(chunks: string[]): ReadableStream<Uint8Array> {

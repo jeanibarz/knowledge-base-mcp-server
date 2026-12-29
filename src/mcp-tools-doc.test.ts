@@ -60,4 +60,21 @@ describe('docs/reference/mcp-tools.md drift gate', () => {
     // Ingest-gated tools carry the gating note.
     expect(markdown).toContain('Only registered when `KB_INGEST_ENABLED` is set.');
   });
+
+  it('renders exclusive numeric bounds and union member constraints accurately (#1574)', () => {
+    const markdown = renderMcpToolsMarkdown(MCP_TOOL_SPECS);
+    expect(markdown).toContain('| `threshold` | number | no | > 0 |');
+    expect(markdown).toContain('| `selector` | string \\| array of string | yes | string: min 1 chars; array of string: min 1 items, items: min 1 chars |');
+    const custom = renderMcpToolsMarkdown([
+      {
+        name: 'custom_bounds',
+        description: 'Test exclusive upper bound',
+        annotations: { readOnlyHint: true },
+        inputShape: {
+          ratio: z.number().gt(0).lt(1),
+        },
+      },
+    ]);
+    expect(custom).toContain('| `ratio` | number | yes | > 0; < 1 |');
+  });
 });

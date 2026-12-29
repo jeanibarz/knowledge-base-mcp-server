@@ -221,7 +221,7 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
     }
 
     await entry.transport.handleRequest(req, res);
-    if (method === 'DELETE') {
+    if (method === 'DELETE' && res.statusCode >= 200 && res.statusCode < 300) {
       this.clearSessionTimers(sessionId);
       await entry.mcp.close();
     }
