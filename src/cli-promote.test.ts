@@ -144,6 +144,11 @@ describe('parsePromoteArgs', () => {
     expect(() => parsePromoteArgs(['--kb=ops', '--query=x', 'positional'])).toThrow('unexpected argument');
   });
 
+  it('rejects unsafe integer values for --k (#1534)', () => {
+    expect(() => parsePromoteArgs(['--kb=ops', '--query=x', '--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parsePromoteArgs(['--kb=ops', '--query=x', '--k=9007199254740992'])).toThrow(/invalid --k/);
+  });
+
   it('exposes the controlled vocabularies as readonly tuples', () => {
     expect(PROMOTE_TIERS).toEqual(['working', 'validated', 'wisdom']);
     expect(PROMOTE_REVIEW_STATUSES).toEqual(['approved', 'needs-review']);
