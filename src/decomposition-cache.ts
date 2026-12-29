@@ -1,5 +1,10 @@
 import { createHash } from 'crypto';
 import * as path from 'path';
+import {
+  EXTENDED_BOOL_FALSY,
+  EXTENDED_BOOL_TRUTHY,
+  parseBooleanAllowlist,
+} from './config/boolean.js';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import { DiskTieredJsonCache, LruMap } from './disk-cache-utils.js';
 
@@ -44,8 +49,11 @@ interface DecompositionCacheRecord {
 export function isDecompositionCacheEnabled(
   raw: string | undefined = readEnvironment('KB_DECOMPOSE_CACHE_ENABLED'),
 ): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value === 'on' || value === 'true' || value === '1' || value === 'yes' || value === 'enabled';
+  return parseBooleanAllowlist(raw, {
+    truthy: EXTENDED_BOOL_TRUTHY,
+    falsy: EXTENDED_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export function resolveDecompositionCacheLruMax(

@@ -1,4 +1,9 @@
 import * as fsp from 'fs/promises';
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './config/boolean.js';
 import { emitCanonicalLog } from './canonical-log.js';
 import type {
   ChatCompletionOptions,
@@ -78,8 +83,11 @@ const STOP_WORDS = new Set([
 ]);
 
 export function isFakeLlmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.KB_LLM_FAKE?.trim().toLowerCase();
-  return raw === 'on' || raw === 'true' || raw === '1' || raw === 'yes';
+  return parseBooleanAllowlist(env.KB_LLM_FAKE, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export async function callFakeChatCompletion(

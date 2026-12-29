@@ -2,6 +2,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import {
+  EXTENDED_BOOL_TRUTHY,
+  EXTENDED_BOOL_VALUES,
+  RERANK_CACHE_BOOL_TRUTHY,
+  RERANK_CACHE_BOOL_VALUES,
+  STRICT_BOOL_TRUTHY,
+  STRICT_BOOL_VALUES,
+  YES_NO_BOOL_TRUTHY,
+  YES_NO_BOOL_VALUES,
+} from './boolean.js';
+import {
   DEFAULT_ASK_KNOWLEDGE_DESCRIPTION,
   DEFAULT_KB_STATS_DESCRIPTION,
   DEFAULT_LIST_KNOWLEDGE_BASES_DESCRIPTION,
@@ -142,12 +152,11 @@ interface ValidateOptions {
   now?: () => Date;
 }
 
-const STRICT_BOOL_VALUES = ['on', 'off', 'true', 'false', '1', '0'] as const;
-const STRICT_TRUTHY_VALUES = ['on', 'true', '1'] as const;
-const YES_NO_BOOL_VALUES = [...STRICT_BOOL_VALUES, 'yes', 'no'] as const;
-const YES_NO_TRUTHY_VALUES = [...STRICT_TRUTHY_VALUES, 'yes'] as const;
-const QUERY_CACHE_BOOL_VALUES = [...YES_NO_BOOL_VALUES, 'enabled', 'disabled'] as const;
-const RERANK_CACHE_BOOL_VALUES = [...STRICT_BOOL_VALUES, 'enabled', 'disabled'] as const;
+const STRICT_TRUTHY_VALUES = STRICT_BOOL_TRUTHY;
+const YES_NO_TRUTHY_VALUES = YES_NO_BOOL_TRUTHY;
+const QUERY_CACHE_BOOL_VALUES = EXTENDED_BOOL_VALUES;
+void RERANK_CACHE_BOOL_TRUTHY;
+void STRICT_BOOL_VALUES;
 export const CONTROLLED_PREFIXES = [
   'KB_',
   'MCP_',
@@ -190,7 +199,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'OPENAI_PROJECT_ID', kind: 'string', description: 'Optional OpenAI project id, sent as the OpenAI-Project header on embedding requests.' },
   { name: 'OPENAI_BASE_URL', kind: 'url', docDefault: 'https://api.openai.com/v1', defaultValue: () => DEFAULT_OPENAI_BASE_URL, protocols: ['http:', 'https:'], description: 'Base URL for OpenAI-compatible embedding endpoints; must include the API version path (e.g. /v1).' },
   { name: 'KB_EMBEDDING_TASK_PREFIXES', kind: 'boolean', default: 'on', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Enables role-specific embedding task prefixes for model families that require separate document/query prefixes (nomic-embed-text: both roles; Qwen3-Embedding: query-only instruction, no reindex needed). Set off to disable.' },
-  { name: 'KB_PROVIDER_BREAKER', kind: 'boolean', default: 'on', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Enables the process-shared open/half-open circuit breaker for embedding and LLM provider calls.' },
+  { name: 'KB_PROVIDER_BREAKER', kind: 'boolean', default: 'on', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: EXTENDED_BOOL_TRUTHY, description: 'Enables the process-shared open/half-open circuit breaker for embedding and LLM provider calls.' },
   { name: 'KB_PROVIDER_BREAKER_FAILURE_THRESHOLD', kind: 'integer', default: '3', min: 1, max: 100, integerSyntax: 'digits', description: 'Consecutive provider failures before the circuit opens.' },
   { name: 'KB_PROVIDER_BREAKER_COOLDOWN_MS', kind: 'duration', default: '30000', min: 1, max: 3600000, description: 'Open-circuit cooldown before a single half-open recovery probe is allowed.' },
   { name: 'KB_EMBED_TIMEOUT_MS', kind: 'duration', default: '120000', min: 1, max: 2_147_483_647, description: 'Per-call deadline for network embedding-provider calls; on expiry the call fails with PROVIDER_TIMEOUT and the circuit breaker records it.' },

@@ -1,5 +1,10 @@
 import * as path from 'path';
 import { KNOWLEDGE_BASES_ROOT_DIR } from './paths.js';
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -130,10 +135,11 @@ export const REINDEX_TRIGGER_PATH: string =
  * Empty / unset -> `false` (default off).
  */
 export function parseKbFsWatchFlag(raw: string | undefined): boolean {
-  if (raw === undefined) return false;
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed === '') return false;
-  return trimmed === '1' || trimmed === 'true' || trimmed === 'yes' || trimmed === 'on';
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export const KB_FS_WATCH: boolean = parseKbFsWatchFlag(process.env.KB_FS_WATCH);

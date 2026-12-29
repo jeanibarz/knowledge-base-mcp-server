@@ -16,11 +16,15 @@
 // text and chunk content MUST NEVER be attached to a span. `kb.request_id` on
 // the root retrieve/ask span is the join key with the canonical line
 // (issue #900) — unique per call, not a low-cardinality dimension.
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './config/boolean.js';
 import { logger } from './logger.js';
 
 /** Env flag that opts the process into OTLP trace export. */
 export const OTEL_TRACES_ENV = 'KB_OTEL_TRACES';
-const OTEL_TRACES_TRUTHY = new Set(['on', 'true', '1', 'yes']);
 
 const DEFAULT_SERVICE_NAME = 'knowledge-base-mcp-server';
 const INSTRUMENTATION_SCOPE = 'knowledge-base-mcp-server';
@@ -77,8 +81,11 @@ export const OTEL_SHUTDOWN_TIMEOUT_MS = 2000;
 
 /** Whether `KB_OTEL_TRACES` opts the process into trace export. */
 export function isOtelTracesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env[OTEL_TRACES_ENV]?.trim().toLowerCase();
-  return raw !== undefined && OTEL_TRACES_TRUTHY.has(raw);
+  return parseBooleanAllowlist(env[OTEL_TRACES_ENV], {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 async function resolveTracer(): Promise<MinimalTracer | null> {

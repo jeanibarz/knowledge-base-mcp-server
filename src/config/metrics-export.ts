@@ -1,3 +1,8 @@
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -5,8 +10,11 @@ initializeProjectConfig();
 export function isMetricsExportEnabled(
   raw: string | undefined = process.env.KB_METRICS_EXPORT,
 ): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value === 'on' || value === 'true' || value === '1' || value === 'yes';
+  return parseBooleanAllowlist(raw, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export const OPENMETRICS_CONTENT_TYPE =

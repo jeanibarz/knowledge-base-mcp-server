@@ -1,4 +1,9 @@
 import { FAKE_LLM_ENDPOINT, isFakeLlmEnabled } from '../llm-fake-stub.js';
+import {
+  parseBooleanAllowlist,
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -19,8 +24,11 @@ initializeProjectConfig();
 const DEFAULT_MAX_TOKENS = 500;
 
 export function isContextualRetrievalEnabled(): boolean {
-  const raw = (process.env.KB_CONTEXTUAL_RETRIEVAL ?? '').trim().toLowerCase();
-  return raw === 'on' || raw === 'true' || raw === '1' || raw === 'yes';
+  return parseBooleanAllowlist(process.env.KB_CONTEXTUAL_RETRIEVAL, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export function resolveContextualMaxTokens(): number {

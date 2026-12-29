@@ -1,3 +1,8 @@
+import {
+  EXTENDED_BOOL_FALSY,
+  EXTENDED_BOOL_TRUTHY,
+  parseBooleanAllowlist,
+} from './config/boolean.js';
 import { KBError } from './errors.js';
 
 export type ProviderCircuitState = 'closed' | 'open' | 'half-open';
@@ -214,9 +219,11 @@ export class ProviderBreakerRegistry {
 }
 
 export function parseProviderBreakerEnabled(raw: string | undefined): boolean {
-  const normalized = (raw ?? '').trim().toLowerCase();
-  if (normalized === '') return true;
-  return !['0', 'false', 'off', 'no', 'disabled'].includes(normalized);
+  return parseBooleanAllowlist(raw, {
+    truthy: EXTENDED_BOOL_TRUTHY,
+    falsy: EXTENDED_BOOL_FALSY,
+    defaultValue: true,
+  });
 }
 
 export function parseProviderBreakerFailureThreshold(raw: string | undefined): number {

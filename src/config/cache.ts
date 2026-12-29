@@ -1,3 +1,8 @@
+import {
+  EXTENDED_BOOL_FALSY,
+  EXTENDED_BOOL_TRUTHY,
+  parseBooleanAllowlist,
+} from './boolean.js';
 import { initializeProjectConfig } from './project-config.js';
 
 initializeProjectConfig();
@@ -7,8 +12,13 @@ initializeProjectConfig();
 // ---------------------------------------------------------------------------
 
 export function isQueryCacheEnabled(raw: string | undefined = process.env.KB_QUERY_CACHE): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value !== 'off' && value !== 'false' && value !== '0' && value !== 'no' && value !== 'disabled';
+  return parseBooleanAllowlist(raw, {
+    truthy: EXTENDED_BOOL_TRUTHY,
+    falsy: EXTENDED_BOOL_FALSY,
+    defaultValue: true,
+    // Fail closed on unrecognized non-empty strings (e.g. typos like 'maybe'/'disabeld').
+    unknownValue: false,
+  });
 }
 
 export function resolveQueryCacheLruMax(raw: string | undefined = process.env.KB_QUERY_CACHE_LRU_MAX): number {
@@ -33,8 +43,11 @@ export function resolveQueryCacheDiskMaxBytes(
 export function isQueryCacheSingleFlightEnabled(
   raw: string | undefined = process.env.KB_QUERY_CACHE_SINGLE_FLIGHT,
 ): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value === 'on' || value === 'true' || value === '1' || value === 'yes' || value === 'enabled';
+  return parseBooleanAllowlist(raw, {
+    truthy: EXTENDED_BOOL_TRUTHY,
+    falsy: EXTENDED_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export const KB_QUERY_CACHE_ENABLED = isQueryCacheEnabled();
@@ -48,8 +61,11 @@ export const KB_QUERY_CACHE_SINGLE_FLIGHT = isQueryCacheSingleFlightEnabled();
 // ---------------------------------------------------------------------------
 
 export function isAskCacheEnabled(raw: string | undefined = process.env.KB_ASK_CACHE): boolean {
-  const value = (raw ?? '').trim().toLowerCase();
-  return value === 'on' || value === 'true' || value === '1' || value === 'yes' || value === 'enabled';
+  return parseBooleanAllowlist(raw, {
+    truthy: EXTENDED_BOOL_TRUTHY,
+    falsy: EXTENDED_BOOL_FALSY,
+    defaultValue: false,
+  });
 }
 
 export function resolveAskCacheDiskMaxBytes(
