@@ -138,4 +138,23 @@ describe('reciprocalRankFusion', () => {
     ];
     expect(reciprocalRankFusion(lists, { weights: { dense: 0, lexical: 0 } })).toEqual([]);
   });
+
+  it('ignores Object.prototype keys in weights and uses a null-prototype contributions map (#1513)', () => {
+    const fused = reciprocalRankFusion([
+      { retriever: 'toString', results: [{ id: 'A', rank: 1 }] },
+      { retriever: 'constructor', results: [{ id: 'A', rank: 1 }] },
+      { retriever: 'valueOf', results: [{ id: 'A', rank: 1 }] },
+      { retriever: '__proto__', results: [{ id: 'A', rank: 1 }] },
+    ]);
+    expect(fused).toHaveLength(1);
+    const expectedContribution = 1 / (DEFAULT_C + 1);
+    expect(Number.isFinite(fused[0].fusedScore)).toBe(true);
+    expect(fused[0].fusedScore).toBeCloseTo(4 * expectedContribution, 12);
+    expect(Object.getPrototypeOf(fused[0].contributions)).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(fused[0].contributions, '__proto__')).toBe(true);
+    for (const key of ['toString', 'constructor', 'valueOf', '__proto__']) {
+      expect(typeof fused[0].contributions[key]).toBe('number');
+      expect(fused[0].contributions[key]).toBeCloseTo(expectedContribution, 12);
+    }
+  });
 });

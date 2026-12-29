@@ -75,7 +75,7 @@ const roundTripSegArb = fc
     fc.string({ unit: 'grapheme', minLength: 1, maxLength: 12 }),
     adversarialSegArb,
   )
-  .filter((s) => s.length > 0 && s !== '..' && !s.includes('/') && !s.includes('\\'));
+  .filter((s) => s.length > 0 && s !== '..' && !s.includes('/') && !s.includes('\\') && !s.includes('\0'));
 
 const roundTripPathArb = fc
   .array(roundTripSegArb, { minLength: 1, maxLength: 5 })

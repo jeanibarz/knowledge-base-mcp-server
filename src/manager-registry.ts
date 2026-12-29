@@ -64,7 +64,10 @@ export class ManagerRegistry {
   private readonly createManager: (modelId: string) => Promise<FaissIndexManager>;
 
   constructor(options: ManagerRegistryOptions = {}) {
-    this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_MANAGERS);
+    const rawMaxEntries = options.maxEntries ?? DEFAULT_MAX_MANAGERS;
+    this.maxEntries = Number.isFinite(rawMaxEntries)
+      ? Math.max(1, Math.floor(rawMaxEntries))
+      : DEFAULT_MAX_MANAGERS;
     this.createManager = options.createManager ?? defaultCreateManager;
   }
 

@@ -173,13 +173,25 @@ function collectCandidates(pools: AdvancedRetrievalPool[]): Candidate[] {
   for (const pool of pools) {
     const roleWeight = pool.weight ?? DEFAULT_COMPONENT_WEIGHT;
     const positive = isPositiveRole(pool.role);
+    // Deduplicate within each pool keeping the best (smallest) rank so repeated
+    // chunk IDs in a single pool cannot double-count positiveSupport.
+    const bestInPool = new Map<string, { rank: number; bestDoc: SearchResultDocument }>();
     pool.results.forEach((doc, index) => {
       if (doc.pageContent.trim() === '') return;
       const id = chunkIdFromMetadata(doc.metadata as Record<string, unknown>);
       const rank = index + 1;
+      const prior = bestInPool.get(id);
+      if (prior === undefined) {
+        bestInPool.set(id, { rank, bestDoc: doc });
+      } else if (positive && doc.score < prior.bestDoc.score) {
+        prior.bestDoc = doc;
+      }
+    });
+
+    for (const [id, { rank, bestDoc: doc }] of bestInPool) {
       let candidate = byId.get(id);
       if (candidate === undefined) {
-        if (!positive) return;
+        if (!positive) continue;
         candidate = {
           id,
           doc,
@@ -209,7 +221,7 @@ function collectCandidates(pools: AdvancedRetrievalPool[]): Candidate[] {
       } else {
         candidate.negativeSimilarity = Math.max(candidate.negativeSimilarity, contribution);
       }
-    });
+    }
   }
 
   return Array.from(byId.values()).filter((candidate) => candidate.positiveSupport > 0);

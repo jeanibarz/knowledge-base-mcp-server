@@ -270,4 +270,29 @@ describe('AnswerCache storage (#656)', () => {
   it('defaults to disabled (opt-in)', () => {
     expect(defaultAnswerCache.enabled).toBe(false);
   });
+
+  it('does not unlink another writer tmp file when failing to acquire the lock (#1511)', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-answer-cache-tmp-race-'));
+    const cacheDir = answerCacheDir(dir);
+    await fsp.mkdir(cacheDir, { recursive: true });
+    const properLockfile = await import('proper-lockfile');
+    const release = await properLockfile.lock(cacheDir, {
+      lockfilePath: path.join(cacheDir, '.kb-answer-cache.lock'),
+      stale: 30_000,
+    });
+    const fixedNow = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedNow);
+    const cache = new AnswerCache({ indexPath: dir, enabled: true });
+    const key = computeAnswerCacheKey(baseKeyInput());
+    const predictableTmp = path.join(cacheDir, `${key}.json.${process.pid}.${fixedNow}.tmp`);
+    await fsp.writeFile(predictableTmp, 'in-flight-writer-a', 'utf-8');
+    try {
+      await cache.set(key, { answer: 'writer-b', model: null });
+      await expect(fsp.readFile(predictableTmp, 'utf-8')).resolves.toBe('in-flight-writer-a');
+    } finally {
+      nowSpy.mockRestore();
+      await release().catch(() => undefined);
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -582,6 +582,12 @@ export async function resolveKbPath(
   if (relativePath.includes('\0')) {
     throw new KBError('VALIDATION', 'path contains null byte');
   }
+  if (/[\\/]$/.test(relativePath)) {
+    throw new KBError(
+      'VALIDATION',
+      `path must not end with a path separator: ${JSON.stringify(relativePath)}`,
+    );
+  }
   try {
     assertNoTraversal(relativePath);
   } catch (err) {

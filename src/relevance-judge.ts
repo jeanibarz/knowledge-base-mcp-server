@@ -326,11 +326,25 @@ function contentTermsForOverlap(content: string): Set<string> {
   return new Set(tokenize(content));
 }
 
+const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
+
 function tokenize(input: string): string[] {
-  return input
-    .toLowerCase()
-    .match(/[a-z0-9_/-]{3,}/g)
-    ?.filter((term) => !STOP_WORDS.has(term)) ?? [];
+  const normalized = input.normalize('NFKC').toLowerCase();
+  const matches = normalized.match(/[\p{L}\p{N}_/-]{2,}/gu) ?? [];
+  const terms: string[] = [];
+  for (const term of matches) {
+    if (STOP_WORDS.has(term)) continue;
+    if (term.length < 3 && !/[^\x00-\x7f]/.test(term)) continue;
+    terms.push(term);
+    // Unspaced CJK scripts produce whole-sentence runs; add overlapping bigrams
+    // so quoting a multi-character phrase from the candidate counts as overlap.
+    for (const run of term.match(CJK_RUN_RE) ?? []) {
+      for (let i = 0; i + 1 < run.length; i += 1) {
+        terms.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return terms;
 }
 
 function deterministicShuffle<T>(items: readonly T[], seed: string): T[] {

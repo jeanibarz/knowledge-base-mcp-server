@@ -19,7 +19,8 @@ import { assertKbWritePolicyAllowsMutation } from './kb-write-policy.js';
 import { logger } from './logger.js';
 import { WriteLockContentionError, withWriteLock } from './write-lock.js';
 import { attachWriteLockHolder } from './write-lock-holder.js';
-import { writeFileAtomicDurable } from './file-utils.js';
+import { createFileAtomically } from './file-mutation.js';
+import { syncDirectoryBestEffort, writeFileAtomicDurable } from './file-utils.js';
 import { deadSourceGuard } from './deleted-sources.js';
 import type { MutationIndexStatus } from './retrieve-refresh.js';
 import type { WriteLockHolderInfo } from './errors.js';
@@ -322,6 +323,32 @@ function isDirectoryPathError(error: unknown): boolean {
   return code === 'EISDIR' || code === 'ERR_FS_EISDIR';
 }
 
+function isEexistError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST';
+}
+
+async function writeDocumentCreateNoOverwrite(
+  kbDir: string,
+  documentPath: string,
+  content: string,
+): Promise<void> {
+  try {
+    await createFileAtomically(documentPath, content, {
+      kbDir,
+      surface: 'mcp',
+      operation: 'create',
+    });
+  } catch (error: unknown) {
+    if (!isEexistError(error)) throw error;
+    await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+      surface: 'mcp',
+      operation: 'rewrite',
+    });
+    throw error;
+  }
+  await syncDirectoryBestEffort(path.dirname(documentPath));
+}
+
 function isTopLevelIndexLedgerCollision(relativePath: string): boolean {
   if (path.dirname(relativePath) !== '.') {
     return false;
@@ -530,6 +557,22 @@ export async function handleAddDocument(
 
       // Everything before the filesystem write: path resolution and the write
       // policy boundary. Identical on the locked and the lock-free path.
+      const checkWritePolicyAtTarget = async (kbDir: string): Promise<'create' | 'rewrite'> => {
+        let documentExists = false;
+        try {
+          await fsp.access(documentPath);
+          documentExists = true;
+        } catch (accessErr: unknown) {
+          if (!isMissingPathError(accessErr)) throw accessErr;
+        }
+        const operation: 'create' | 'rewrite' = documentExists ? 'rewrite' : 'create';
+        await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+          surface: 'mcp',
+          operation,
+        });
+        return operation;
+      };
+
       const prepareWrite = async (): Promise<{ kbDir: string }> => {
         documentPath = await resolveKbPath(
           knowledgeBasesRootDir,
@@ -544,17 +587,7 @@ export async function handleAddDocument(
           knowledgeBasesRootDir,
           args.knowledge_base_name,
         );
-        let documentExists = false;
-        try {
-          await fsp.access(documentPath);
-          documentExists = true;
-        } catch (accessErr: unknown) {
-          if (!isMissingPathError(accessErr)) throw accessErr;
-        }
-        await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
-          surface: 'mcp',
-          operation: documentExists ? 'rewrite' : 'create',
-        });
+        await checkWritePolicyAtTarget(kbDir);
         return { kbDir };
       };
 
@@ -562,11 +595,19 @@ export async function handleAddDocument(
         const { kbDir } = await prepareWrite();
         const writtenHash = crypto.createHash('sha256').update(args.content, 'utf-8').digest('hex');
         const written = await withDocumentWriteLock(documentPath, async () => {
+          // Re-check existence and write policy under the document lock so a
+          // policy flip while waiting cannot bypass the preflight check.
+          await checkWritePolicyAtTarget(kbDir);
           const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
           const snapshot = await snapshotDocumentForRollback(documentPath);
           await documentMutationTestHooks.afterAddDocumentSnapshot?.();
-          await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-          await fsp.writeFile(documentPath, args.content, 'utf-8');
+          const operation = await checkWritePolicyAtTarget(kbDir);
+          if (operation === 'create') {
+            await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content);
+          } else {
+            await fsp.mkdir(path.dirname(documentPath), { recursive: true });
+            await fsp.writeFile(documentPath, args.content, 'utf-8');
+          }
           deadSourceGuard.invalidate(documentPath);
           return {
             existingDirs,
@@ -608,21 +649,34 @@ export async function handleAddDocument(
       // hash sidecar still holds the old hash (or none), so the next walk of
       // this file re-embeds it. No rollback: the accepted write is never undone.
       const writeWithoutLock = async (): Promise<void> => {
-        await prepareWrite();
+        const { kbDir } = await prepareWrite();
         await withDocumentWriteLock(documentPath, async () => {
           // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
           // replacing the link: resolveKbPath already proved its target is inside
-          // the KB (and refuses dangling links).
+          // the KB (and refuses dangling links). Re-check existence and write policy
+          // under the document lock so concurrent creates on append-only shelves and
+          // mid-wait policy flips cannot bypass the preflight check.
           let target = documentPath;
           let mode: number | undefined;
+          let documentExists = false;
           try {
             target = await fsp.realpath(documentPath);
             mode = (await fsp.stat(target)).mode;
+            documentExists = true;
           } catch (statErr: unknown) {
             if (!isMissingPathError(statErr)) throw statErr;
           }
-          await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-          await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
+          const operation: 'create' | 'rewrite' = documentExists ? 'rewrite' : 'create';
+          await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+            surface: 'mcp',
+            operation,
+          });
+          if (operation === 'create') {
+            await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content);
+          } else {
+            await fsp.mkdir(path.dirname(documentPath), { recursive: true });
+            await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
+          }
           deadSourceGuard.invalidate(documentPath);
           if (target !== documentPath) deadSourceGuard.invalidate(target);
         });

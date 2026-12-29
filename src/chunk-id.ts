@@ -237,10 +237,12 @@ export function parseChunkReference(input: string): ChunkReference {
     throw new Error('reference must not be empty');
   }
 
-  // Form 1 — kb:// resource URI. `parseKnowledgeBaseResourceUri` strips the
-  // fragment itself; it is re-parsed here for the optional line range.
+  // Form 1 — kb:// resource URI. Strip any `#fragment` before strict URI
+  // parsing, then re-parse it here for the optional line range.
   if (/^kb:\/\//i.test(raw)) {
-    const { kbName, relativePath } = parseKnowledgeBaseResourceUri(raw);
+    const hashIndex = raw.indexOf('#');
+    const uriWithoutFragment = hashIndex === -1 ? raw : raw.slice(0, hashIndex);
+    const { kbName, relativePath } = parseKnowledgeBaseResourceUri(uriWithoutFragment);
     const fragment = parseReferenceFragment(raw, 'kb:// URI');
     return {
       raw,

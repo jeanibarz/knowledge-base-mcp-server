@@ -461,6 +461,15 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
     // Origin byte-exactly.
     const normalizedOrigin =
       originHeader !== null ? normalizeOrigin(originHeader) : null;
+    // Incoming browser Origin headers must already be in exact RFC 6454 origin
+    // serialization (no userinfo, path, query, fragment, default port, or
+    // trailing slash). Echo the normalized origin rather than the raw header.
+    const canonicalRequestOrigin =
+      originHeader !== null &&
+      normalizedOrigin !== null &&
+      normalizedOrigin === originHeader.toLowerCase()
+        ? normalizedOrigin
+        : null;
     const authPresent = Boolean(req.headers.authorization);
     const clientAddress = this.clientAddress(req);
 
@@ -486,7 +495,7 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
 
     // 1. CORS preflight short-circuits before auth.
     if (method === 'OPTIONS') {
-      const status = this.handlePreflight(res, originHeader, normalizedOrigin);
+      const status = this.handlePreflight(res, canonicalRequestOrigin);
       if (status === 403) this.originDenials += 1;
       finalize(status);
       return;
@@ -499,9 +508,12 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
     }
 
     // 3. Origin allow-list. Missing Origin is treated as a non-browser
-    //    caller and accepted; if Origin is present it must be in the
-    //    allow-list (after normalization).
-    if (normalizedOrigin !== null && !this.originAllowList.has(normalizedOrigin)) {
+    //    caller and accepted; if Origin is present it must match canonical
+    //    origin serialization and be in the allow-list.
+    if (
+      originHeader !== null &&
+      (canonicalRequestOrigin === null || !this.originAllowList.has(canonicalRequestOrigin))
+    ) {
       this.originDenials += 1;
       respond(res, 403, 'Origin not allowed');
       finalize(403);
@@ -554,8 +566,8 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
     }
 
     // 6. Apply CORS response headers for accepted cross-origin calls.
-    if (originHeader !== null) {
-      this.setCorsResponseHeaders(res, originHeader);
+    if (canonicalRequestOrigin !== null) {
+      this.setCorsResponseHeaders(res, canonicalRequestOrigin);
     }
 
     // 7. Shared operator routes. Kept behind the same auth/origin gates as
@@ -585,18 +597,14 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
 
   private handlePreflight(
     res: http.ServerResponse,
-    originHeader: string | null,
-    normalizedOrigin: string | null,
+    canonicalRequestOrigin: string | null,
   ): number {
-    // originHeader and normalizedOrigin are null together (see dispatch);
-    // this guard short-circuits both cases — including a preflight with no
-    // Origin header, which gets a 403.
-    if (originHeader === null || normalizedOrigin === null ||
-        !this.originAllowList.has(normalizedOrigin)) {
+    // Reject missing or non-canonical Origin headers as well as unlisted ones.
+    if (canonicalRequestOrigin === null || !this.originAllowList.has(canonicalRequestOrigin)) {
       respond(res, 403, 'Origin not allowed');
       return 403;
     }
-    this.setCorsResponseHeaders(res, originHeader);
+    this.setCorsResponseHeaders(res, canonicalRequestOrigin);
     res.setHeader('Access-Control-Allow-Methods', this.corsAllowedMethods());
     res.setHeader('Access-Control-Allow-Headers', this.corsAllowedHeaders());
     res.setHeader('Access-Control-Max-Age', '600');

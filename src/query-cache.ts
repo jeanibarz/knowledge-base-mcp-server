@@ -198,6 +198,12 @@ export class QueryEmbeddingCache {
       pending = (async () => {
         const embedding = await args.embed();
         const stableEmbedding = toFloat32Numbers(embedding);
+        if (!isValidEmbeddingVector(stableEmbedding)) {
+          logger.warn(
+            `query embedding cache skipped invalid vector for ${args.modelId}: length=${stableEmbedding.length}`,
+          );
+          return stableEmbedding;
+        }
         this.l1.set(paths.cacheKey, Array.from(stableEmbedding));
         try {
           await this.withDiskWriteQueue(async () => {
@@ -216,7 +222,7 @@ export class QueryEmbeddingCache {
       if (this.singleFlight) this.inFlight.set(paths.cacheKey, pending);
     }
     try {
-      return record(await pending, 'miss', 'miss');
+      return record((await pending).slice(), 'miss', 'miss');
     } finally {
       if (this.singleFlight && ownsFlight) this.inFlight.delete(paths.cacheKey);
     }
@@ -472,6 +478,10 @@ function queryCacheRoot(indexPath: string): string {
 
 function toFloat32Numbers(values: readonly number[]): number[] {
   return Array.from(Float32Array.from(values));
+}
+
+function isValidEmbeddingVector(values: readonly number[]): boolean {
+  return values.length > 0 && values.every(Number.isFinite);
 }
 
 function sha256Buffer(buffer: Buffer): string {

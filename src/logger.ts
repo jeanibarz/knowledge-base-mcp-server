@@ -31,9 +31,13 @@ const logFilePath = process.env.LOG_FILE;
 const maxBytes = KB_LOG_MAX_BYTES;
 const maxFiles = KB_LOG_MAX_FILES;
 
-// The active append stream for text logs; reopened after each rotation so that
-// subsequent writes target the fresh LOG_FILE inode rather than a rolled file.
+// The active append stream for text logs when rotation is disabled; reopened
+// after each rotation so that subsequent writes target the fresh LOG_FILE inode.
 let fileStream: NodeJS.WritableStream | undefined;
+// When rotation (KB_LOG_MAX_BYTES) is enabled, write text lines synchronously
+// with appendFileSync (matching writeCanonical) so maybeRotate() always observes
+// the true on-disk byte count instead of trailing behind a buffered WriteStream.
+let syncLogFileActive = false;
 
 function openFileStream(): void {
   if (!logFilePath) return;
@@ -112,17 +116,22 @@ if (logFilePath) {
       mkdirSync(parentDir, { recursive: true });
     }
     appendFileSync(logFilePath, '');
-    // Roll an oversized pre-existing log on startup before opening the stream.
+    // Roll an oversized pre-existing log on startup before writing new entries.
     maybeRotate();
-    openFileStream();
-    exitListener = () => {
-      try {
-        fileStream?.end();
-      } catch {
-        // noop – logging best effort on shutdown
-      }
-    };
-    process.on('exit', exitListener);
+    if (maxBytes !== undefined) {
+      appendFileSync(logFilePath, '');
+      syncLogFileActive = true;
+    } else {
+      openFileStream();
+      exitListener = () => {
+        try {
+          fileStream?.end();
+        } catch {
+          // noop – logging best effort on shutdown
+        }
+      };
+      process.on('exit', exitListener);
+    }
   } catch (error) {
     const message = `${new Date().toISOString()} [ERROR] Failed to initialize log file ${logFilePath}: ${format(error)}`;
     process.stderr.write(`${message}\n`);
@@ -143,7 +152,14 @@ function write(level: LogLevel, args: unknown[]): void {
   } catch {
     // stderr failures are unrecoverable here; swallow to protect the caller.
   }
-  if (fileStream) {
+  if (syncLogFileActive && logFilePath) {
+    maybeRotate();
+    try {
+      appendFileSync(logFilePath, line);
+    } catch (error) {
+      process.stderr.write(`${new Date().toISOString()} [ERROR] Failed to write log: ${format(error)}\n`);
+    }
+  } else if (fileStream) {
     maybeRotate();
     try {
       fileStream?.write(line);
@@ -181,6 +197,7 @@ function writeCanonical(jsonLine: string): void {
  * (issue #979). Canonical lines are already synchronous (appendFileSync).
  */
 export function closeLogFile(): Promise<void> {
+  syncLogFileActive = false;
   if (exitListener) {
     process.off('exit', exitListener);
     exitListener = undefined;

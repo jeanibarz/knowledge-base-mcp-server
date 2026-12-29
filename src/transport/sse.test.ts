@@ -724,12 +724,11 @@ describe('SseHost — endpoints', () => {
       },
     });
     expect(res.statusCode).toBe(204);
-    // The echo reflects the raw header the browser sent — that is what the
-    // browser byte-compares against its own Origin for CORS validation.
-    expect(res.headers['access-control-allow-origin']).toBe('HTTP://LOCALHOST');
+    // #1516: echo the normalized canonical origin rather than the raw header.
+    expect(res.headers['access-control-allow-origin']).toBe('http://localhost');
   });
 
-  it('(#77) OPTIONS from Origin with trailing slash matches a no-slash allow-list entry', async () => {
+  it('(#1516) OPTIONS from Origin with trailing slash is rejected under exact origin serialization', async () => {
     const started = await startHost({
       allowedOrigins: ['https://app.example.com'],
     });
@@ -738,14 +737,12 @@ describe('SseHost — endpoints', () => {
       method: 'OPTIONS',
       path: '/sse',
       headers: {
-        // Real browsers never send a trailing slash, but embedded/non-browser
-        // callers sometimes do — accept it so the allow-list is the single
-        // source of truth for what's permitted.
         Origin: 'https://app.example.com/',
         'Access-Control-Request-Method': 'GET',
       },
     });
-    expect(res.statusCode).toBe(204);
+    expect(res.statusCode).toBe(403);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('(#77) normalization does NOT widen the allow-list — unrelated origin still 403', async () => {

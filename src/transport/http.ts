@@ -27,14 +27,44 @@ import { logger } from '../logger.js';
 import {
   BaseHttpHost,
   respond,
+  type BaseHttpHostOptions,
 } from './base-http-host.js';
 
 const MCP_ENDPOINT = '/mcp';
 const MAXIMUM_MESSAGE_SIZE_BYTES = 4 * 1024 * 1024;
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Reclaim sessions abandoned without DELETE /mcp after 30 minutes of inactivity,
+// while letting brief GET /mcp SSE disconnects reconnect safely.
+export const DEFAULT_HTTP_SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+export interface StreamableHttpHostOptions extends BaseHttpHostOptions {
+  /** Idle TTL (ms) before a session with no open SSE stream or active POST is closed. */
+  sessionIdleTimeoutMs?: number;
+}
 
 export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTransport> {
+  private readonly sessionIdleTimeoutMs: number;
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly activeSessionActivity = new Map<string, number>();
+
+  constructor(options: StreamableHttpHostOptions) {
+    super(options);
+    const configuredIdle = options.sessionIdleTimeoutMs;
+    this.sessionIdleTimeoutMs =
+      configuredIdle !== undefined && Number.isFinite(configuredIdle) && configuredIdle > 0
+        ? configuredIdle
+        : DEFAULT_HTTP_SESSION_IDLE_TIMEOUT_MS;
+  }
+
+  override async stop(): Promise<void> {
+    for (const timer of this.idleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.idleTimers.clear();
+    this.activeSessionActivity.clear();
+    await super.stop();
+  }
   protected get logPrefix(): string {
     return 'http';
   }
@@ -144,7 +174,12 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
         respondJsonRpcError(res, 404, -32001, 'Session not found');
         return 404;
       }
-      await entry.transport.handleRequest(req, res, parsedBody);
+      this.beginSessionActivity(sessionId);
+      try {
+        await entry.transport.handleRequest(req, res, parsedBody);
+      } finally {
+        this.endSessionActivity(sessionId);
+      }
       return res.statusCode || 200;
     }
 
@@ -165,13 +200,29 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
     }
 
     if (method === 'GET') {
-      res.once('close', () => {
-        void this.closeSession(sessionId);
-      });
+      // Keep the session alive while the SSE stream is open, and start the idle
+      // TTL (not an immediate close) when it disconnects so reconnects work
+      // while abandoned sessions are still reclaimed without DELETE /mcp.
+      this.beginSessionActivity(sessionId);
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        this.endSessionActivity(sessionId);
+      };
+      res.once('close', release);
+      try {
+        await entry.transport.handleRequest(req, res);
+      } catch (err) {
+        release();
+        throw err;
+      }
+      return res.statusCode || 200;
     }
 
     await entry.transport.handleRequest(req, res);
     if (method === 'DELETE') {
+      this.clearSessionTimers(sessionId);
       await entry.mcp.close();
     }
     return res.statusCode || 200;
@@ -207,11 +258,13 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sessionId) => {
         this.registerSession(sessionId, { transport, mcp });
+        this.scheduleSessionIdleClose(sessionId);
         releaseSlot();
       },
     });
     transport.onclose = () => {
       if (transport.sessionId) {
+        this.clearSessionTimers(transport.sessionId);
         this.unregisterSession(transport.sessionId);
       }
     };
@@ -230,6 +283,7 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
       }
     } catch (err) {
       if (transport.sessionId) {
+        this.clearSessionTimers(transport.sessionId);
         this.unregisterSession(transport.sessionId);
       }
       try {
@@ -246,7 +300,51 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
     }
   }
 
+  private beginSessionActivity(sessionId: string): void {
+    const existingTimer = this.idleTimers.get(sessionId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.idleTimers.delete(sessionId);
+    }
+    this.activeSessionActivity.set(sessionId, (this.activeSessionActivity.get(sessionId) ?? 0) + 1);
+  }
+
+  private endSessionActivity(sessionId: string): void {
+    const remaining = (this.activeSessionActivity.get(sessionId) ?? 1) - 1;
+    if (remaining > 0) {
+      this.activeSessionActivity.set(sessionId, remaining);
+      return;
+    }
+    this.activeSessionActivity.delete(sessionId);
+    this.scheduleSessionIdleClose(sessionId);
+  }
+
+  private scheduleSessionIdleClose(sessionId: string): void {
+    if (!this.sessions.has(sessionId)) return;
+    if ((this.activeSessionActivity.get(sessionId) ?? 0) > 0) return;
+    const existingTimer = this.idleTimers.get(sessionId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+    }
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(sessionId);
+      void this.closeSession(sessionId);
+    }, this.sessionIdleTimeoutMs);
+    timer.unref?.();
+    this.idleTimers.set(sessionId, timer);
+  }
+
+  private clearSessionTimers(sessionId: string): void {
+    const existingTimer = this.idleTimers.get(sessionId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.idleTimers.delete(sessionId);
+    }
+    this.activeSessionActivity.delete(sessionId);
+  }
+
   private async closeSession(sessionId: string): Promise<void> {
+    this.clearSessionTimers(sessionId);
     const entry = this.sessions.get(sessionId);
     if (!entry) return;
     await this.closeEntry(sessionId, entry);

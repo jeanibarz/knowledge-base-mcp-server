@@ -339,4 +339,34 @@ describe('LexicalIndexCache', () => {
       'beta',
     ]);
   });
+
+  it('reloads when an index file is atomically replaced with identical size and mtime (#1511)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-cache-inode-'));
+    const faissDir = path.join(tempDir, 'faiss');
+    const fixedMtime = new Date('2026-01-01T00:00:00Z');
+    const indexPath = path.join(faissDir, 'lexical', 'alpha', 'index.json');
+    const tempPath = `${indexPath}.replacement`;
+    await writePersistedIndex(faissDir, 'alpha', '{"k":"AAAA"}', fixedMtime);
+    const { LexicalIndexCache } = await freshCache(faissDir);
+    const first = fakeIndex(1);
+    const second = fakeIndex(1);
+    const loadIndex = jest.fn<() => Promise<LexicalIndex>>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    const cache = new LexicalIndexCache({ loadIndex });
+
+    const beforeStat = await fsp.stat(indexPath, { bigint: true });
+    await expect(cache.load('alpha', '/kb/alpha')).resolves.toBe(first);
+
+    await fsp.writeFile(tempPath, '{"k":"BBBB"}', 'utf-8');
+    await fsp.utimes(tempPath, fixedMtime, fixedMtime);
+    await fsp.rename(tempPath, indexPath);
+    const afterStat = await fsp.stat(indexPath, { bigint: true });
+    expect(afterStat.ino).not.toBe(beforeStat.ino);
+    expect(afterStat.size).toBe(beforeStat.size);
+    expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs);
+
+    await expect(cache.load('alpha', '/kb/alpha')).resolves.toBe(second);
+    expect(loadIndex).toHaveBeenCalledTimes(2);
+  });
 });

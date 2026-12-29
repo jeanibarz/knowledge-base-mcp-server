@@ -1248,4 +1248,95 @@ describe('relevance gate', () => {
       stderr.mockRestore();
     }
   });
+
+  it('includes candidate.score and minTaskContextTokens in the verdict cache key (#1514)', async () => {
+    __resetRelevanceGateVerdictCacheForTests();
+    const firstNoDistance = await applyRelevanceGate({
+      query: 'score sensitivity',
+      taskContext: '',
+      candidates: [
+        candidate('/kb/a.md', 0, 0.1, 'alpha'),
+        candidate('/kb/b.md', 0, 0.12, 'beta'),
+        candidate('/kb/c.md', 0, 0.9, 'gamma'),
+      ],
+      config: config({ minTaskContextTokens: 8 }),
+    });
+    const secondDifferentScores = await applyRelevanceGate({
+      query: 'score sensitivity',
+      taskContext: '',
+      candidates: [
+        candidate('/kb/a.md', 0, 0.1, 'alpha'),
+        candidate('/kb/b.md', 0, 0.11, 'beta'),
+        candidate('/kb/c.md', 0, 0.12, 'gamma'),
+      ],
+      config: config({ minTaskContextTokens: 8 }),
+    });
+    expect(firstNoDistance.results.length).toBeLessThan(3);
+    expect(secondDifferentScores.results).toHaveLength(3);
+
+    __resetRelevanceGateVerdictCacheForTests();
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'judge-model',
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            overall: 'relevant',
+            verdicts: [{ id: '/kb/a.md#0', decision: 'keep', reason: 'alpha matches' }],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const skippedFirst = await applyRelevanceGate({
+      query: 'min tokens',
+      taskContext: 'short task context',
+      candidates: [candidate('/kb/a.md', 0, 0.1, 'alpha')],
+      config: config({ minTaskContextTokens: 8 }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(skippedFirst.verdict.judge.status).toBe('skipped');
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+
+    const judgedSecond = await applyRelevanceGate({
+      query: 'min tokens',
+      taskContext: 'short task context',
+      candidates: [candidate('/kb/a.md', 0, 0.1, 'alpha')],
+      config: config({ minTaskContextTokens: 2 }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(judgedSecond.verdict.judge.status).toBe('succeeded');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves unjudged overflow candidates when Stage B returns no-relevant-context (#1514)', async () => {
+    __resetRelevanceGateVerdictCacheForTests();
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      model: 'judge-model',
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            overall: 'no-relevant-context',
+            verdicts: [{ id: '/kb/a.md#0', decision: 'drop', reason: 'alpha unrelated' }],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const result = await applyRelevanceGate({
+      query: 'overflow empty verdict',
+      taskContext: 'please answer a deployment rollback question with precise operational context',
+      candidates: [
+        candidate('/kb/a.md', 0, 0.1, 'alpha'),
+        candidate('/kb/b.md', 0, 0.2, 'beta'),
+        candidate('/kb/c.md', 0, 0.3, 'gamma'),
+      ],
+      config: config({ judgeInputLimit: 1, emptyVerdictEnabled: true }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.verdict.state).toBe('injected');
+    expect(result.verdict.low_confidence).toBe(true);
+    expect(result.results.map((doc) => doc.metadata.source)).toEqual(['/kb/b.md', '/kb/c.md']);
+    expect(result.verdict.dropped.map((d) => d.id)).toEqual(['/kb/a.md#0']);
+  });
 });

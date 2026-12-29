@@ -236,7 +236,7 @@ export class AnswerCache {
     const dir = this.cacheDir();
     let release: (() => Promise<void>) | null = null;
     const file = this.entryPath(key);
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    let tmp: string | null = null;
     try {
       await fsp.mkdir(dir, { recursive: true });
       release = await properLockfile.lock(dir, {
@@ -244,6 +244,9 @@ export class AnswerCache {
         stale: 30_000,
         retries: { retries: 5, factor: 1.5, minTimeout: 25, maxTimeout: 250 },
       });
+      // Allocate the temp filename only while holding the lock and with random
+      // entropy so a contending caller can never unlink another writer's file.
+      tmp = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(8).toString('hex')}.tmp`;
       // Size of any existing entry for this key (overwrite), captured under the
       // lock so the incremental delta reflects what this write replaces.
       const previousSize = await fileSizeIfPresentAsync(file);
@@ -265,7 +268,9 @@ export class AnswerCache {
       this.diskBytes = undefined;
       logger.warn(`answer cache write skipped: ${(err as Error).message}`);
     } finally {
-      await fsp.unlink(tmp).catch(() => undefined);
+      if (tmp !== null) {
+        await fsp.unlink(tmp).catch(() => undefined);
+      }
       if (release !== null) {
         await release().catch((err) => {
           logger.warn(`answer cache lock release failed: ${(err as Error).message}`);

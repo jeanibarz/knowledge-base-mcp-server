@@ -170,7 +170,7 @@ export async function runDaemonCommand(
       const text = await response.text().catch(() => '');
       throw new DaemonProtocolError(`daemon returned HTTP ${response.status}${text ? `: ${text}` : ''}`);
     }
-    const payload = await response.json();
+    const payload = await parseDaemonJsonResponse(response, '/v1/run');
     return parseDaemonRunResult(payload);
   } catch (err) {
     rethrowDaemonFetchError(err, baseEndpoint.url.href);
@@ -203,7 +203,7 @@ export async function fetchDaemonHealth(
       const text = await response.text().catch(() => '');
       throw new DaemonProtocolError(`daemon returned HTTP ${response.status}${text ? `: ${text}` : ''}`);
     }
-    return parseDaemonHealth(await response.json());
+    return parseDaemonHealth(await parseDaemonJsonResponse(response, '/health'));
   } catch (err) {
     rethrowDaemonFetchError(err, baseEndpoint.url.href);
   } finally {
@@ -375,6 +375,22 @@ function rethrowDaemonFetchError(err: unknown, endpointHref: string): never {
     throw new DaemonUnavailableError(`kb daemon is not reachable at ${endpointHref}`, { cause: err });
   }
   throw err;
+}
+
+async function parseDaemonJsonResponse(
+  response: DaemonResponse,
+  context: string,
+): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (err) {
+    // Check `err.name` as well as `instanceof` because fetch/Response bodies
+    // created outside the current VM realm (e.g. Jest) throw host SyntaxError.
+    if (err instanceof SyntaxError || (err as Error | undefined)?.name === 'SyntaxError') {
+      throw new DaemonProtocolError(`daemon ${context} returned invalid JSON: ${(err as Error).message}`);
+    }
+    throw err;
+  }
 }
 
 function parseDaemonRunResult(payload: unknown): DaemonRunResult {

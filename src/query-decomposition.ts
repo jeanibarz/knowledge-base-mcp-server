@@ -359,10 +359,15 @@ export async function runQueryDecomposition(
     totalCandidates += retrieved.length;
 
     const evidenceIds: string[] = [];
+    const seenInSubquery = new Set<string>();
     let newEvidenceCount = 0;
     let redundantEvidenceCount = 0;
     for (const candidate of retrieved) {
       const id = chunkIdFromMetadata(candidate.metadata);
+      if (seenInSubquery.has(id)) {
+        continue;
+      }
+      seenInSubquery.add(id);
       evidenceIds.push(id);
       const existing = evidenceById.get(id);
       if (existing !== undefined) {

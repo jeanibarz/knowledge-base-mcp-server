@@ -134,4 +134,17 @@ describe('loadTransportConfig — whitespace backoff & CSV wildcard origins (#13
       MCP_ALLOWED_ORIGINS: '*,https://app.example.com',
     })).toThrow(/MCP_ALLOWED_ORIGINS='\*' is rejected/);
   });
+
+  it('does not strip userinfo, path, query, or fragment when normalizing origins (#1516)', () => {
+    const config = loadTransportConfig({
+      MCP_TRANSPORT: 'stdio',
+      MCP_ALLOWED_ORIGINS: 'https://user:pass@app.example,https://app.example/evil,https://app.example?x=1,https://app.example#frag',
+    });
+    expect(config.allowedOrigins).toEqual([
+      'https://user:pass@app.example',
+      'https://app.example/evil',
+      'https://app.example?x=1',
+      'https://app.example#frag',
+    ]);
+  });
 });

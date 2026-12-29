@@ -163,6 +163,16 @@ export function normalizeOrigin(origin: string): string {
   const trimmed = origin.endsWith('/') ? origin.slice(0, -1) : origin;
   try {
     const url = new URL(trimmed);
+    const hasUnexpectedComponent =
+      url.username !== '' ||
+      url.password !== '' ||
+      url.search !== '' ||
+      url.hash !== '' ||
+      (url.pathname !== '/' && url.pathname !== '') ||
+      /^https?:\/\/[^/?#]*@/i.test(trimmed);
+    if (hasUnexpectedComponent) {
+      return trimmed.toLowerCase();
+    }
     return `${url.protocol}//${url.host}`;
   } catch {
     return trimmed.toLowerCase();

@@ -126,7 +126,9 @@ export function reciprocalRankFusion(
   const accum: Map<string, FusedResult> = new Map();
 
   for (const list of lists) {
-    const w = weights[list.retriever] ?? 1;
+    const w = Object.prototype.hasOwnProperty.call(weights, list.retriever)
+      ? weights[list.retriever]
+      : 1;
     if (w === 0) continue;
 
     // Within-list dedupe: keep the smallest rank we see for each id.
@@ -149,7 +151,11 @@ export function reciprocalRankFusion(
       const contribution = w * (1 / (c + rank));
       let entry = accum.get(id);
       if (entry === undefined) {
-        entry = { id, fusedScore: 0, contributions: {} };
+        entry = {
+          id,
+          fusedScore: 0,
+          contributions: Object.create(null) as Record<string, number>,
+        };
         accum.set(id, entry);
         order.push(id);
       }

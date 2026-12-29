@@ -552,6 +552,18 @@ describe('daemon client', () => {
       jest.useRealTimers();
     }
   });
+
+  it('wraps non-JSON HTTP 200 responses as DaemonProtocolError (#1516)', async () => {
+    const badJsonFetch = jest.fn(async () => new Response('not json {{{', {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as unknown as jest.MockedFunction<typeof fetch>;
+
+    await expect(runDaemonCommand('list', [], { fetchImpl: badJsonFetch }))
+      .rejects.toBeInstanceOf(DaemonProtocolError);
+    await expect(fetchDaemonHealth({ fetchImpl: badJsonFetch }))
+      .rejects.toBeInstanceOf(DaemonProtocolError);
+  });
 });
 
 function jsonResponse(payload: unknown, init: { status?: number } = {}): Response {
