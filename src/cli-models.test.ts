@@ -275,4 +275,39 @@ describe('runModels active-model error handling (#1486)', () => {
       models: [expect.objectContaining({ model_id: MODEL_ID, active: false })],
     });
   });
+
+  it('remove refuses to delete a model named by active.txt even when KB_ACTIVE_MODEL overrides it (#1543)', async () => {
+    const otherId = 'ollama__nomic-embed-text-latest';
+    await fsp.mkdir(path.join(faissDir, 'models', otherId), { recursive: true });
+    await fsp.writeFile(path.join(faissDir, 'models', otherId, 'model_name.txt'), 'nomic-embed-text:latest');
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), `${MODEL_ID}\n`);
+    process.env.KB_ACTIVE_MODEL = otherId;
+
+    const res = await invokeModels(['remove', MODEL_ID, '--yes']);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('active.txt names it');
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+  });
+
+  it('add does not overwrite malformed active.txt after building a model (#1543)', async () => {
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../corrupt\n');
+    jest.resetModules();
+    jest.doMock('./FaissIndexManager.js', () => ({
+      FaissIndexManager: class {
+        static async bootstrapLayout() { return undefined; }
+        async initialize() { return undefined; }
+        async updateIndex() { return undefined; }
+      },
+    }));
+    try {
+      const res = await invokeModels(['add', 'ollama', 'nomic-embed-text:latest', '--yes']);
+      expect(res.code).toBe(0);
+      expect(res.stderr).toContain('leaving active model unchanged');
+      expect(res.stderr).not.toContain('Marked ');
+      expect(await fsp.readFile(path.join(faissDir, 'active.txt'), 'utf-8')).toBe('../corrupt\n');
+    } finally {
+      jest.dontMock('./FaissIndexManager.js');
+    }
+  });
 });
