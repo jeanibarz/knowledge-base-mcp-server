@@ -17,6 +17,7 @@ import {
   FAISS_INDEX_PATH,
 } from './config/paths.js';
 import { pathExists, writeFileAtomicDurable } from './file-utils.js';
+import { withWriteLock } from './write-lock.js';
 import { EmbeddingProvider, isValidModelId, parseModelId } from './model-id.js';
 import {
   parseIndexVersionDirName,
@@ -479,22 +480,27 @@ export async function writeActiveModelAtomic(modelId: string): Promise<void> {
  */
 export async function registerFirstModelIfPristine(modelId: string, modelName: string): Promise<boolean> {
   if (!isValidModelId(modelId) || modelName.trim() === '') return false;
+  // Unlocked fast path: avoid acquiring the root write lock (and emitting a
+  // write_lock log event) on every initialized read that checks registration.
   if ((await readActiveRaw()).kind !== 'absent') return false;
-  let entries: string[] = [];
-  try {
-    entries = await fsp.readdir(MODELS_DIR);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
-  // Any existing model directory (registered or mid-add) means this is not a
-  // first run; leave it to the explicit commands.
-  if (entries.some((e) => isValidModelId(e) && e !== modelId)) return false;
-  if (await isRegisteredModel(modelId)) return false;
-  if (await pathExists(addingSentinelPath(modelId))) return false;
-  await fsp.mkdir(modelDir(modelId), { recursive: true });
-  await writeFileAtomicDurable(modelNameFilePath(modelId), modelName);
-  await writeActiveModelAtomic(modelId);
-  return true;
+  return withWriteLock(FAISS_INDEX_PATH, async () => {
+    if ((await readActiveRaw()).kind !== 'absent') return false;
+    let entries: string[] = [];
+    try {
+      entries = await fsp.readdir(MODELS_DIR);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    // Any existing model directory (registered, mid-add, or partial same-id)
+    // means this is not a first run; leave it to the explicit commands.
+    if (entries.some((e) => isValidModelId(e))) return false;
+    if (await isRegisteredModel(modelId)) return false;
+    if (await pathExists(addingSentinelPath(modelId))) return false;
+    await fsp.mkdir(modelDir(modelId), { recursive: true });
+    await writeFileAtomicDurable(modelNameFilePath(modelId), modelName);
+    await writeActiveModelAtomic(modelId);
+    return true;
+  });
 }
 
 export async function activeFileExists(): Promise<boolean> {

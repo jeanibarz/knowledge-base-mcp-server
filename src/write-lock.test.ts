@@ -226,4 +226,31 @@ describe('withSidecarLock', () => {
 
     await expect(fsp.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it('canonicalizes symlink aliases for re-entrancy and isWriteLockHeld (#1512)', async () => {
+    jest.resetModules();
+    const { isWriteLockHeld, withWriteLock } = await import('./write-lock.js');
+    const realDir = path.join(tempDir, 'real-model');
+    const linkDir = path.join(tempDir, 'link-model');
+    await fsp.mkdir(realDir, { recursive: true });
+    await fsp.symlink(realDir, linkDir);
+
+    const observed = await withWriteLock(realDir, async () => {
+      const heldViaLink = isWriteLockHeld(linkDir);
+      const inner = await withWriteLock(linkDir, async () => 're-entered');
+      return { heldViaLink, inner };
+    });
+
+    expect(observed).toEqual({ heldViaLink: true, inner: 're-entered' });
+
+    // Also handle creating a non-existent child directory under a symlinked parent.
+    const nestedReal = path.join(realDir, 'child');
+    const nestedLink = path.join(linkDir, 'child');
+    const nestedObserved = await withWriteLock(nestedLink, async () => {
+      const heldViaReal = isWriteLockHeld(nestedReal);
+      const inner = await withWriteLock(nestedReal, async () => 'nested-re-entered');
+      return { heldViaReal, inner };
+    });
+    expect(nestedObserved).toEqual({ heldViaReal: true, inner: 'nested-re-entered' });
+  });
 });

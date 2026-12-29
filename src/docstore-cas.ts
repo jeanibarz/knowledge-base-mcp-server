@@ -83,6 +83,7 @@ export interface GcResult {
  */
 export interface DedupTestHooks {
   link?: (existing: string, newPath: string) => Promise<void>;
+  rename?: (oldPath: string, newPath: string) => Promise<void>;
 }
 
 /**
@@ -203,6 +204,7 @@ export async function dedupeDocstoreOnSave(opts: {
 }): Promise<DedupOutcome> {
   const { stagingDir, casRoot, swapCounter, hooks = {} } = opts;
   const linkFn = hooks.link ?? fsp.link;
+  const renameFn = hooks.rename ?? fsp.rename;
   if (casRoot === null || dedupDisabled) {
     return { status: 'skipped', hash: null, bytes: 0, skipReason: 'disabled' };
   }
@@ -281,7 +283,12 @@ export async function dedupeDocstoreOnSave(opts: {
         }
         throw err;
       }
-      await fsp.rename(tmpLink, docstorePath);
+      try {
+        await renameFn(tmpLink, docstorePath);
+      } catch (err) {
+        await fsp.unlink(tmpLink).catch(() => {});
+        throw err;
+      }
       return {
         status,
         hash: canonical.hash,
@@ -456,8 +463,16 @@ function sortObjectKeys(value: unknown): unknown {
   }
   if (value !== null && typeof value === 'object') {
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort((a, b) => a.localeCompare(b))) {
-      sorted[key] = sortObjectKeys((value as Record<string, unknown>)[key]);
+    const keys = Object.keys(value as Record<string, unknown>).sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (const key of keys) {
+      Object.defineProperty(sorted, key, {
+        value: sortObjectKeys((value as Record<string, unknown>)[key]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return sorted;
   }

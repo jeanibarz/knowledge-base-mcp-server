@@ -257,4 +257,26 @@ describe('model-storage-layout: resolveFaissIndexBinaryPath (HNSW-aware, #1351)'
     const expected = path.join(await fsp.realpath(versionDir), 'faiss.index');
     await expect(resolveFaissIndexBinaryPath(REGISTERED_ID)).resolves.toBe(expected);
   });
+
+  it('rejects partial same-id directory and serializes concurrent registerFirstModelIfPristine calls (#1512)', async () => {
+    jest.resetModules();
+    const { registerFirstModelIfPristine, modelsRoot } = await import('./model-storage-layout.js');
+
+    // Case 1: incomplete directory with the same modelId (no model_name.txt or .adding) is non-pristine.
+    await fsp.mkdir(path.join(modelsRoot(), 'ollama__model-a'), { recursive: true });
+    await expect(registerFirstModelIfPristine('ollama__model-a', 'model-a')).resolves.toBe(false);
+    await expect(
+      fsp.stat(path.join(modelsRoot(), 'ollama__model-a', 'model_name.txt')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Case 2: concurrent pristine registrations serialize under the root write lock.
+    await fsp.rm(faissDir, { recursive: true, force: true });
+    const [resA, resB] = await Promise.all([
+      registerFirstModelIfPristine('ollama__model-a', 'model-a'),
+      registerFirstModelIfPristine('ollama__model-b', 'model-b'),
+    ]);
+    expect([resA, resB].filter(Boolean)).toHaveLength(1);
+    const dirs = (await fsp.readdir(modelsRoot())).filter((d) => d.startsWith('ollama__'));
+    expect(dirs).toHaveLength(1);
+  });
 });

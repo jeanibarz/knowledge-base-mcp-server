@@ -365,4 +365,40 @@ describe('dedupeDocstoreOnSave — filesystem failure modes', () => {
     expect(second.skipReason).toBe('disabled');
     expect(secondaryHookCalled).toBe(false);
   });
+
+  it('preserves own __proto__ keys when canonicalizing docstore metadata (#1512)', () => {
+    const raw =
+      '[[["u1",{"pageContent":"hi","metadata":{"__proto__":{"polluted":true},"z":1,"a":2}}]],{"0":"u1"}]';
+    const result = canonicalizeDocstore(raw);
+    const parsed = JSON.parse(result.bytes.toString('utf-8')) as [[string, { metadata: Record<string, unknown> }][], Record<string, string>];
+    const metadata = parsed[0][0][1].metadata;
+    expect(Object.prototype.hasOwnProperty.call(metadata, '__proto__')).toBe(true);
+    expect(Object.keys(metadata)).toEqual(['__proto__', 'a', 'z']);
+  });
+
+  it('unlinks tmpLink when rename fails in dedupeDocstoreOnSave (#1512)', async () => {
+    const root = await makeTmpDir('kb-cas-rename-fail-');
+    const casRoot = casRootForIndexPath(root);
+    const stagingDir = path.join(root, 'models', 'm1', 'index.v0');
+    await writeDocstoreToStaging(
+      stagingDir,
+      makeDocstoreJson([{ uuid: 'u1', pageContent: 'x', metadata: { source: 'a.md', chunkIndex: 0 } }]),
+    );
+
+    const outcome = await dedupeDocstoreOnSave({
+      stagingDir,
+      casRoot,
+      swapCounter: 7,
+      hooks: {
+        rename: async () => {
+          const err = new Error('simulated rename failure') as NodeJS.ErrnoException;
+          err.code = 'EIO';
+          throw err;
+        },
+      },
+    });
+    expect(outcome).toMatchObject({ status: 'skipped', skipReason: 'error' });
+
+    expect(await fsp.readdir(stagingDir)).toEqual(['docstore.json']);
+  });
 });
