@@ -61,8 +61,12 @@ describe('query embedding cache (#214)', () => {
       expect((await cache.stats()).coalesced).toBe(2);
 
       const paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'same query' });
+      const meta = JSON.parse(await fsp.readFile(paths.metaPath, 'utf-8')) as { vector_file: string };
       cache.clearMemory();
-      await Promise.all([fsp.unlink(paths.metaPath), fsp.unlink(paths.vectorPath)]);
+      await Promise.all([
+        fsp.unlink(paths.metaPath),
+        fsp.unlink(path.join(paths.modelCacheDir, meta.vector_file)),
+      ]);
       await cache.getOrCompute({ modelId: 'fake__one', query: 'same query', embed });
       expect(calls).toBe(2);
       // The sequential retry owned its flight, so no further coalescing occurred.
@@ -255,9 +259,15 @@ describe('query embedding cache (#214)', () => {
       expect((await second.stats()).outcomes).toEqual({ hit: 1, miss: 0, not_applicable: 0 });
 
       const paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'hello world' });
-      const meta = JSON.parse(await fsp.readFile(paths.metaPath, 'utf-8')) as { vector_sha256?: string };
+      const meta = JSON.parse(await fsp.readFile(paths.metaPath, 'utf-8')) as {
+        vector_sha256?: string;
+        vector_file: string;
+      };
       expect(meta.vector_sha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(meta.vector_sha256).toBe(sha256(await fsp.readFile(paths.vectorPath)));
+      expect(meta.vector_file).toBe(`${paths.cacheKey}.${meta.vector_sha256}.f32`);
+      expect(meta.vector_sha256).toBe(
+        sha256(await fsp.readFile(path.join(paths.modelCacheDir, meta.vector_file))),
+      );
     } finally {
       await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
     }
@@ -329,6 +339,7 @@ describe('query embedding cache (#214)', () => {
         lruMax: 0,
         diskMaxBytes: Math.floor(entryBytes * 2.5),
       });
+      let q1VectorPath = '';
       for (const [query, embedding] of [
         ['q1', [0.11, 0.12, 0.13]],
         ['q2', [0.21, 0.22, 0.23]],
@@ -339,12 +350,17 @@ describe('query embedding cache (#214)', () => {
           query,
           embed: async () => Array.from(embedding),
         });
+        if (query === 'q1') {
+          const q1MetaPaths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'q1' });
+          const q1Meta = JSON.parse(await fsp.readFile(q1MetaPaths.metaPath, 'utf-8')) as { vector_file: string };
+          q1VectorPath = path.join(q1MetaPaths.modelCacheDir, q1Meta.vector_file);
+        }
         expect((await cache.stats()).disk_size_bytes).toBe(await queryCacheDiskSizeBytes(indexPath));
       }
 
       expect((await cache.stats()).disk_size_bytes).toBeLessThanOrEqual(Math.floor(entryBytes * 2.5));
       const q1Paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'q1' });
-      await expect(fsp.access(q1Paths.vectorPath)).rejects.toThrow();
+      await expect(fsp.access(q1VectorPath)).rejects.toThrow();
       await expect(fsp.access(q1Paths.metaPath)).rejects.toThrow();
       await expect(cache.getOrCompute({
         modelId: 'fake__one',
@@ -430,7 +446,8 @@ describe('query embedding cache (#214)', () => {
       expect(result.embedding).toEqual([4]);
       const stats = await cache.stats();
       expect(stats.corruptions).toBe(1);
-      expect(await fsp.readFile(paths.vectorPath)).toHaveLength(4);
+      const updatedMeta = JSON.parse(await fsp.readFile(paths.metaPath, 'utf-8')) as { vector_file: string };
+      expect(await fsp.readFile(path.join(paths.modelCacheDir, updatedMeta.vector_file))).toHaveLength(4);
     } finally {
       await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
     }
@@ -447,7 +464,9 @@ describe('query embedding cache (#214)', () => {
       });
       const paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'transient' });
       const originalMeta = await fsp.readFile(paths.metaPath);
-      const originalVector = await fsp.readFile(paths.vectorPath);
+      const metaObj = JSON.parse(originalMeta.toString('utf-8')) as { vector_file: string };
+      const vectorPath = path.join(paths.modelCacheDir, metaObj.vector_file);
+      const originalVector = await fsp.readFile(vectorPath);
       cache.clearMemory();
       await fsp.chmod(paths.metaPath, 0o000);
       try {
@@ -468,7 +487,7 @@ describe('query embedding cache (#214)', () => {
         }
       }
       expect(await fsp.readFile(paths.metaPath)).toEqual(originalMeta);
-      expect(await fsp.readFile(paths.vectorPath)).toEqual(originalVector);
+      expect(await fsp.readFile(vectorPath)).toEqual(originalVector);
     } finally {
       await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
     }
@@ -485,9 +504,11 @@ describe('query embedding cache (#214)', () => {
       });
       const paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'transient vector' });
       const originalMeta = await fsp.readFile(paths.metaPath);
-      const originalVector = await fsp.readFile(paths.vectorPath);
+      const metaObj = JSON.parse(originalMeta.toString('utf-8')) as { vector_file: string };
+      const vectorPath = path.join(paths.modelCacheDir, metaObj.vector_file);
+      const originalVector = await fsp.readFile(vectorPath);
       cache.clearMemory();
-      await fsp.chmod(paths.vectorPath, 0o000);
+      await fsp.chmod(vectorPath, 0o000);
       try {
         let embedCalls = 0;
         await expect(cache.getOrCompute({
@@ -501,12 +522,12 @@ describe('query embedding cache (#214)', () => {
         expect(embedCalls).toBe(1);
         expect((await cache.stats()).corruptions).toBe(0);
       } finally {
-        if (await fsp.access(paths.vectorPath).then(() => true).catch(() => false)) {
-          await fsp.chmod(paths.vectorPath, 0o600);
+        if (await fsp.access(vectorPath).then(() => true).catch(() => false)) {
+          await fsp.chmod(vectorPath, 0o600);
         }
       }
       expect(await fsp.readFile(paths.metaPath)).toEqual(originalMeta);
-      expect(await fsp.readFile(paths.vectorPath)).toEqual(originalVector);
+      expect(await fsp.readFile(vectorPath)).toEqual(originalVector);
     } finally {
       await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
     }
@@ -702,6 +723,48 @@ describe('query embedding cache (#214)', () => {
   it('normalizes queries with NFKC trim and whitespace collapse but preserves case', () => {
     expect(normalizeQueryForCache('  A\u00a0B\nC  ')).toBe('A B C');
     expect(normalizeQueryForCache('Case')).not.toBe(normalizeQueryForCache('case'));
+  });
+
+  it('length-prefixes cache key fields so embedded \\x1f cannot collide (#1569)', () => {
+    const a = queryCachePaths({ indexPath: '/tmp/idx', modelId: 'fake__one', query: 'a\x1fb', queryPrefix: 'c' });
+    const b = queryCachePaths({ indexPath: '/tmp/idx', modelId: 'fake__one', query: 'a', queryPrefix: 'b\x1fc' });
+    expect(a.cacheKey).not.toBe(b.cacheKey);
+  });
+
+  it('keeps overwritten entries readable without false corruption via content-versioned vector files (#1569)', async () => {
+    const indexPath = await tempIndexPath('kb-query-cache-versioned-overwrite-');
+    try {
+      const cache = new QueryEmbeddingCache({ indexPath, lruMax: 0 });
+      const paths = queryCachePaths({ indexPath, modelId: 'fake__one', query: 'q' });
+      const writeDisk = (cache as unknown as {
+        writeDisk(p: typeof paths, embedding: readonly number[]): Promise<unknown>;
+      }).writeDisk.bind(cache);
+
+      await writeDisk(paths, [1, 2]);
+      const oldMetaRaw = await fsp.readFile(paths.metaPath, 'utf-8');
+      const oldMeta = JSON.parse(oldMetaRaw) as { vector_file: string };
+
+      await writeDisk(paths, [3, 4, 5]);
+      const newMetaRaw = await fsp.readFile(paths.metaPath, 'utf-8');
+      const newMeta = JSON.parse(newMetaRaw) as { vector_file: string };
+      expect(newMeta.vector_file).not.toBe(oldMeta.vector_file);
+      await expect(fsp.access(path.join(paths.modelCacheDir, oldMeta.vector_file))).rejects.toThrow();
+
+      // Simulate a lockless reader that captured oldMetaRaw before the swap:
+      // reading the superseded file must return null without deleting the new entry.
+      const readFileSpy = jest.spyOn(fsp, 'readFile');
+      readFileSpy.mockImplementationOnce(async () => oldMetaRaw);
+      try {
+        const missed = await cache.getOrCompute({ modelId: 'fake__one', query: 'q', embed: async () => [6, 7] });
+        expect(missed.status).toBe('miss');
+      } finally {
+        readFileSpy.mockRestore();
+      }
+      expect((await cache.stats()).corruptions).toBe(0);
+      expect(await fsp.access(paths.metaPath).then(() => true).catch(() => false)).toBe(true);
+    } finally {
+      await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
+    }
   });
 });
 

@@ -82,6 +82,16 @@ describe('rerankFusedResults (RFC 019)', () => {
     expect(second.results.map((r) => r.rerankScore)).toEqual([0.75, 0.25]);
   });
 
+  it('normalizes NFKC queries and rejects non-finite scores in InMemoryRerankScoreCache (#1569)', () => {
+    const cache = new InMemoryRerankScoreCache({ maxEntries: 10 });
+    cache.set('m', 'ＡＢＣ', 'body', 0.9);
+    expect(cache.get('m', 'abc', 'body')).toBe(0.9);
+    cache.set('m', 'bad-nan', 'body', Number.NaN);
+    cache.set('m', 'bad-inf', 'body', Number.POSITIVE_INFINITY);
+    expect(cache.get('m', 'bad-nan', 'body')).toBeNull();
+    expect(cache.get('m', 'bad-inf', 'body')).toBeNull();
+  });
+
   it('degrades to the original fused order when the provider fails', async () => {
     const reranker: Reranker = {
       id: 'throwing',

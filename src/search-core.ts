@@ -99,36 +99,37 @@ export interface AutoThresholdDecision {
  * everything (no clear knee).
  */
 export function computeAutoThreshold(scores: readonly number[]): AutoThresholdDecision {
-  if (scores.length === 0) {
+  const finiteScores = scores.filter(Number.isFinite);
+  if (finiteScores.length === 0) {
     return { threshold: 0, kneeIndex: null, kept: 0 };
   }
-  if (scores.length === 1) {
-    return { threshold: scores[0], kneeIndex: null, kept: 1 };
+  if (finiteScores.length === 1) {
+    return { threshold: finiteScores[0], kneeIndex: null, kept: 1 };
   }
 
   let sumDiff = 0;
   let maxDiff = -Infinity;
   let maxIdx = 0;
-  for (let i = 0; i < scores.length - 1; i += 1) {
-    const d = scores[i + 1] - scores[i];
+  for (let i = 0; i < finiteScores.length - 1; i += 1) {
+    const d = finiteScores[i + 1] - finiteScores[i];
     sumDiff += d;
     if (d > maxDiff) {
       maxDiff = d;
       maxIdx = i;
     }
   }
-  const meanDiff = sumDiff / (scores.length - 1);
+  const meanDiff = sumDiff / (finiteScores.length - 1);
 
   if (maxDiff <= meanDiff * 1.1) {
     return {
-      threshold: scores[scores.length - 1],
+      threshold: finiteScores[finiteScores.length - 1],
       kneeIndex: null,
-      kept: scores.length,
+      kept: finiteScores.length,
     };
   }
 
   return {
-    threshold: scores[maxIdx],
+    threshold: finiteScores[maxIdx],
     kneeIndex: maxIdx,
     kept: maxIdx + 1,
   };
@@ -332,7 +333,7 @@ function stalenessFromManifest(
       }),
     };
   }
-  const scopedEntry = manifest.kbs[scopedKb];
+  const scopedEntry = Object.hasOwn(manifest.kbs, scopedKb) ? manifest.kbs[scopedKb] : undefined;
   if (scopedEntry === undefined) return null;
   const globalFiles = Object.values(manifest.kbs)
     .reduce((sum, entry) => sum + entry.file_count, 0);
@@ -626,7 +627,7 @@ function classifyDropReason(input: {
   if (input.scopedKb !== undefined && input.kb !== input.scopedKb) {
     return 'kb_scope';
   }
-  if (input.score > input.threshold) {
+  if (!Number.isFinite(input.score) || input.score > input.threshold) {
     return 'threshold';
   }
   const filterDrop = input.filterMatcher.classifyMetadataOrRecencyDrop(input.metadata);

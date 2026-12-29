@@ -121,4 +121,41 @@ describe('retrieval views', () => {
     ]);
     expect(collapsed[0].score).toBeGreaterThan(7);
   });
+
+  it('treats missing scores as worst-case for both directions and strengthens negative scores correctly (#1569)', () => {
+    const makeDoc = (source: string, score?: number) => ({
+      ...new Document({
+        pageContent: source,
+        metadata: { source, relativePath: source, knowledgeBase: 'ops', extension: '.md', chunkIndex: 0 },
+      }),
+      ...(score !== undefined ? { score } : {}),
+    });
+
+    const lower = collapseRetrievalViewResults(
+      [makeDoc('missing.md'), makeDoc('good.md', 0.1)],
+      { scoreDirection: 'lower' },
+    );
+    expect(lower.map((d) => d.metadata.source)).toEqual(['good.md', 'missing.md']);
+    expect(lower[1].score).toBe(Number.POSITIVE_INFINITY);
+
+    const higher = collapseRetrievalViewResults(
+      [makeDoc('missing.md'), makeDoc('good.md', -10)],
+      { scoreDirection: 'higher' },
+    );
+    expect(higher.map((d) => d.metadata.source)).toEqual(['good.md', 'missing.md']);
+    expect(higher[1].score).toBe(Number.NEGATIVE_INFINITY);
+
+    const negHigher = collapseRetrievalViewResults(
+      [makeDoc('neg.md', -0.5), makeDoc('neg.md', -0.5)],
+      { scoreDirection: 'higher' },
+    );
+    expect(negHigher[0].score).toBeGreaterThan(-0.5);
+    expect(negHigher[0].score).toBeLessThan(0);
+
+    const negLower = collapseRetrievalViewResults(
+      [makeDoc('neg.md', -0.5), makeDoc('neg.md', -0.5)],
+      { scoreDirection: 'lower' },
+    );
+    expect(negLower[0].score).toBeLessThan(-0.5);
+  });
 });

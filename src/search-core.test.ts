@@ -184,6 +184,23 @@ describe('computeAutoThreshold', () => {
     expect(d.kept).toBe(2);
     expect(d.threshold).toBeCloseTo(0.35, 6);
   });
+  it('rejects non-finite scores in knee detection (#1569)', () => {
+    expect(computeAutoThreshold([Number.NaN, 1.0])).toEqual({
+      threshold: 1.0,
+      kneeIndex: null,
+      kept: 1,
+    });
+    expect(computeAutoThreshold([Number.NaN, Number.POSITIVE_INFINITY])).toEqual({
+      threshold: 0,
+      kneeIndex: null,
+      kept: 0,
+    });
+    expect(computeAutoThreshold([0.2, Number.NaN, 0.9])).toEqual({
+      threshold: 0.9,
+      kneeIndex: null,
+      kept: 2,
+    });
+  });
 });
 
 describe('formatAutoThresholdHeader', () => {
@@ -530,5 +547,26 @@ describe('formatExplainEmptyDiagnosticsMarkdown (#328)', () => {
       nearestCandidates: [],
     });
     expect(out).toContain('Nearest candidates: none (index may be empty or never built)');
+  });
+});
+
+describe('buildExplainEmptyDiagnostics non-finite scores (#1569)', () => {
+  it('classifies NaN and Infinity scores as threshold drops', () => {
+    const d = buildExplainEmptyDiagnostics({
+      rawCandidates: [
+        { score: Number.NaN, metadata: { source: '/kb-root/work/nan.md' } },
+        { score: Number.POSITIVE_INFINITY, metadata: { source: '/kb-root/work/inf.md' } },
+        { score: 0.2, metadata: { source: '/kb-root/work/ok.md' } },
+      ],
+      threshold: 0.5,
+      scopedKb: 'work',
+      allKbs: ['work'],
+      staleness: null,
+      kbRoot: '/kb-root',
+    });
+    expect(d.candidatesPostFilter).toBe(1);
+    expect(d.filterDrops.threshold).toBe(2);
+    expect(d.nearestCandidates[0]?.droppedBy).toBe('threshold');
+    expect(d.nearestCandidates[1]?.droppedBy).toBe('threshold');
   });
 });

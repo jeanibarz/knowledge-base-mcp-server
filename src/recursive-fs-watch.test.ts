@@ -78,6 +78,10 @@ describe('RecursiveKbWatcher (RFC 007 §6.6 / issue #212)', () => {
     watcher.handleFsEvent(KB, '.reindex-trigger');
     watcher.handleFsEvent(KB, '.index/whatever.sha256');
     watcher.handleFsEvent(KB, '.git/HEAD');
+    // Dot-prefixed paths with ingestable extensions must also be dropped (#1569).
+    watcher.handleFsEvent(KB, '.index/note.md');
+    watcher.handleFsEvent(KB, '.hidden.md');
+    watcher.handleFsEvent(KB, '.git/HEAD.md');
     await drain(80);
     await watcher.stop();
 

@@ -137,4 +137,20 @@ describe('applyHighRecallCandidateFilters', () => {
       recall_candidates: { dense: 2, lexical: 1, both: 1 },
     });
   });
+
+  it('does not treat blank string chunkIndex values as chunk 0 (#1569)', () => {
+    const input: HybridChunk[] = [
+      { pageContent: 'Direct anchor chunk.', metadata: { source: 'doc.md', chunkIndex: '' }, score: 1 },
+      { pageContent: 'Unrelated chunk one.', metadata: { source: 'doc.md', chunkIndex: 1 }, score: 0.9 },
+      { pageContent: 'Unrelated whitespace.', metadata: { source: 'doc.md', chunkIndex: '   ' }, score: 0.8 },
+    ];
+    const out = applyHighRecallCandidateFilters({
+      query: 'direct anchor',
+      candidates: input,
+      k: 1,
+      candidatePoolK: 3,
+    });
+    expect(out.diagnostics.neighborExpansionMatches).toBe(0);
+    expect(out.results.map((hit) => hit.metadata.chunkIndex)).toEqual(['']);
+  });
 });

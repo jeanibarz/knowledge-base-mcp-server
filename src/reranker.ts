@@ -19,7 +19,7 @@ import {
   type RerankerConfig,
 } from './config/reranker.js';
 import { LruMap } from './disk-cache-utils.js';
-import { DiskTieredRerankScoreCache } from './rerank-cache-disk.js';
+import { DiskTieredRerankScoreCache, normalizeRerankQuery } from './rerank-cache-disk.js';
 import { logger } from './logger.js';
 import { rerankMetrics } from './metrics-recording.js';
 import type { RerankScoreCache } from './rerank-types.js';
@@ -113,10 +113,11 @@ export class InMemoryRerankScoreCache implements RerankScoreCache {
   get(modelId: string, query: string, candidateText: string): number | null {
     const key = rerankCacheKey(modelId, query, candidateText);
     const value = this.values.get(key);
-    return value === undefined ? null : value;
+    return value === undefined || !Number.isFinite(value) ? null : value;
   }
 
   set(modelId: string, query: string, candidateText: string, score: number): void {
+    if (!Number.isFinite(score)) return;
     const key = rerankCacheKey(modelId, query, candidateText);
     this.values.set(key, score);
   }
@@ -344,15 +345,11 @@ function warnOnce(reason: string, model: string): void {
   logger.warn(`reranker ${model} degraded to fused order: ${reason}`);
 }
 
-function normalizeQuery(query: string): string {
-  return query.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
 function rerankCacheKey(modelId: string, query: string, candidateText: string): string {
   return createHash('sha256')
     .update(modelId)
     .update('\0')
-    .update(normalizeQuery(query))
+    .update(normalizeRerankQuery(query))
     .update('\0')
     .update(createHash('sha256').update(candidateText, 'utf-8').digest('hex'))
     .digest('hex');

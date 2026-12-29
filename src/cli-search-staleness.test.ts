@@ -211,6 +211,43 @@ describe('computeStaleness', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('ignores prototype keys like "toString" when reading manifest.kbs (#1569)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-staleness-proto-'));
+    try {
+      const kbRoot = path.join(tempDir, 'kbs');
+      const faissDir = path.join(tempDir, 'faiss');
+      const modelId = 'ollama__nomic-embed-text-latest';
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+      process.env.FAISS_INDEX_PATH = faissDir;
+
+      const indexBinaryPath = path.join(faissDir, 'models', modelId, 'faiss.index', 'faiss.index');
+      await fsp.mkdir(path.dirname(indexBinaryPath), { recursive: true });
+      await fsp.writeFile(indexBinaryPath, 'index', 'utf-8');
+      await fsp.mkdir(path.join(kbRoot, 'alpha'), { recursive: true });
+      await fsp.writeFile(path.join(kbRoot, 'alpha', 'a.md'), '# A\n', 'utf-8');
+      const indexTime = new Date('2026-05-03T15:30:00.000Z');
+      await fsp.utimes(indexBinaryPath, indexTime, indexTime);
+
+      await writeFreshnessManifest({
+        modelId,
+        modelDir: path.join(faissDir, 'models', modelId),
+        kbRootDir: kbRoot,
+        indexMtimeMs: indexTime.getTime(),
+      });
+
+      jest.resetModules();
+      const { computeStaleness } = await import('./search-core.js');
+      await expect(computeStaleness(modelId, 'toString')).resolves.toMatchObject({
+        modifiedFiles: 0,
+        newFiles: 0,
+        scope: { kb: 'toString', modifiedFiles: 0, newFiles: 0 },
+        scan: { scope: 'scoped', source: 'filesystem' },
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('refresh preflight estimate (issue #318)', () => {

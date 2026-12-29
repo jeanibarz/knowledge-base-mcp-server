@@ -372,43 +372,56 @@ export class LexicalIndex {
    * chunks wasting the top-k budget for document-shaped retrieval.
    */
   async query(query: string, k: number, options: LexicalQueryOptions = {}): Promise<LexicalSearchResult[]> {
+    if (k <= 0 || this.entries.size === 0) return [];
     const unit = options.unit ?? 'chunk';
-    // Issue #1401 — a file deleted since the last `refresh()` must not be
-    // returned. Dead files found in the hits are evicted from the in-memory
-    // entries and the query is re-ranked, so the remaining top-k is still
-    // full. A pass that evicts nothing returns, and every eviction shrinks the
-    // entries, so the loop terminates.
+    // Issue #1401 / #1569 — hide files deleted since the last `refresh()`
+    // without mutating `this.entries` on a shared cached instance. A
+    // transiently missing file (non-atomic editor save, `git checkout`) must
+    // reappear once it is back on disk.
     const deadSourceOperation = deadSourceGuard.beginOperation();
+    const excludedSources = new Set<string>();
+    const maxCandidates = unit === 'source' ? this.numFiles() : this.numChunks();
+    let searchK = Math.min(k, maxCandidates);
     for (;;) {
-      if (k <= 0 || this.entries.size === 0) return [];
-      const hits = unit === 'source'
-        ? this.querySources(query, k, options)
-        : this.queryChunks(query, k, options);
+      const rawHits = unit === 'source'
+        ? this.querySources(query, searchK, options)
+        : this.queryChunks(query, searchK, options);
+      const surviving = excludedSources.size === 0
+        ? rawHits
+        : rawHits.filter((hit) => !excludedSources.has(hit.metadata?.source as string));
+      const visibleHits = surviving.slice(0, k);
       const { dead, unverified } = await deadSourceGuard.check(
-        hits.map((hit) => hit.metadata?.source),
+        visibleHits.map((hit) => hit.metadata?.source),
         undefined,
         deadSourceOperation,
       );
-      if (dead.size === 0 && unverified.size === 0) return hits;
-      let evicted = 0;
+      if (dead.size === 0 && unverified.size === 0) {
+        if (visibleHits.length >= k || rawHits.length < searchK || searchK >= maxCandidates) {
+          return visibleHits;
+        }
+        searchK = Math.min(maxCandidates, Math.max(searchK * 2, searchK + k));
+        continue;
+      }
+      let added = 0;
       for (const source of dead) {
-        const relPath = path.relative(this.kbPath, source).split(path.sep).join('/');
-        if (this.entries.delete(relPath)) {
-          this.needsSave = true;
-          evicted += 1;
+        if (!excludedSources.has(source)) {
+          excludedSources.add(source);
+          added += 1;
         }
       }
-      if (evicted === 0) {
-        // Nothing could be evicted (a dead hit maps to no entry key, or only
-        // unverified hits remain): re-ranking would return the same hits
-        // forever. Return the hits that are neither dead nor unverified.
-        return hits.filter((hit) => {
+      for (const source of unverified) {
+        if (!excludedSources.has(source)) {
+          excludedSources.add(source);
+          added += 1;
+        }
+      }
+      if (added === 0 || (rawHits.length < searchK && surviving.length <= k)) {
+        return visibleHits.filter((hit) => {
           const source = hit.metadata?.source as string;
           return !dead.has(source) && !unverified.has(source);
         });
       }
-      this.chunkRankerCache.clear();
-      this.sourceRankerCache.clear();
+      searchK = Math.min(maxCandidates, Math.max(searchK + added, searchK * 2));
     }
   }
 
