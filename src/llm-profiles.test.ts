@@ -5,6 +5,7 @@ import fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  assertProfileName,
   createExternalProfile,
   createManagedProfile,
   listProfiles,
@@ -78,6 +79,13 @@ describe('llm-profiles', () => {
       expect(new Set(tmpPaths).size).toBe(tmpPaths.length);
       expect(tmpPaths).toHaveLength(4);
     });
+  });
+
+  it('rejects dot-prefixed and double-dot profile names while allowing single interior dots (#1517)', () => {
+    for (const bad of ['.', '..', '.hidden', 'a..b']) {
+      expect(() => assertProfileName(bad)).toThrow(/invalid LLM profile name/);
+    }
+    expect(() => assertProfileName('v1.2_local-1')).not.toThrow();
   });
 });
 

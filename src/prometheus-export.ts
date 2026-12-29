@@ -1204,8 +1204,12 @@ function formatLabels(labels: Record<string, string> | undefined): string {
 }
 
 function escapeLabelValue(value: string): string {
+  // Prometheus / OpenMetrics text exposition only defines `\\`, `\n`, and `\"`
+  // escapes (`\r` is invalid and rejected by parsers). Normalize CR/CRLF to
+  // LF first so no raw carriage return or invalid escape sequence is emitted.
   return value
     .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r/g, '\n')
     .replace(/\n/g, '\\n')
     .replace(/"/g, '\\"');
 }

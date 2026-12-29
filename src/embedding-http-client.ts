@@ -62,7 +62,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isVector(value: unknown): value is number[] {
-  return Array.isArray(value) && value.every((n) => typeof n === 'number');
+  return Array.isArray(value) && value.every((n) => typeof n === 'number' && Number.isFinite(n));
 }
 
 /** Rejects empty vectors and vectors of differing length within one response. */

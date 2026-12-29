@@ -91,6 +91,27 @@ describe('contextual preface sidecar gc (#1203)', () => {
     expect(plan.summary.orphan_count).toBe(0);
   });
 
+  it('checks KB directory per entry when colliding KB names share a slug dir (#1517)', async () => {
+    await fsp.mkdir(path.join(kbRoot, 'a_b'), { recursive: true });
+    const live = path.join(kbRoot, 'a_b', 'live.md');
+    await fsp.writeFile(live, 'ok');
+    const gone = path.join(kbRoot, 'a_b', 'gone.md');
+    await writeSidecar('a_b', 'live-ab', { source: live, knowledge_base: 'a_b' });
+    const goneAb = await writeSidecar('a_b', 'gone-ab', { source: gone, knowledge_base: 'a_b' });
+    // "a b" shares the slug dir "a_b", but its KB dir is absent/unmounted.
+    const unmountedSpaceKb = await writeSidecar('a_b', 'unmounted-space', {
+      source: path.join(kbRoot, 'a b', 'doc.md'),
+      knowledge_base: 'a b',
+    });
+
+    const plan = await planPrefaceGc({ sidecarRoot, knowledgeBasesRoot: kbRoot });
+    expect(plan.orphans.map((o) => o.path)).toEqual([goneAb]);
+    expect(plan.skipped_kbs).toEqual([
+      { kb: 'a b', kb_dir: path.join(kbRoot, 'a b'), sidecar_count: 1 },
+    ]);
+    expect(await exists(unmountedSpaceKb)).toBe(true);
+  });
+
   describe('kb cache contextual-prefaces', () => {
     function cap(plan = planPrefaceGc, apply = applyPrefaceGc) {
       let stdout = '';

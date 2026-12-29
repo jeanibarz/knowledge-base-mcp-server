@@ -814,6 +814,89 @@ describe('llm-client', () => {
     expect(headers.Authorization).toBeUndefined();
     expect(headers['X-Title']).toBeUndefined();
     expect(headers['HTTP-Referer']).toBeUndefined();
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body).toHaveProperty('chat_template_kwargs');
+    expect(body).not.toHaveProperty('provider');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(providerBreakerRegistry.snapshot()).toEqual([expect.objectContaining({
+      key: llmProviderBreakerKey('local', 'http://127.0.0.1:8080/v1/chat/completions', 'deepseek/deepseek-v4.1-flash-1214'),
+    })]);
+    expect(llmCallMetrics.snapshot().ask?.attribution).toEqual([
+      expect.objectContaining({ provider: 'local' }),
+    ]);
+  });
+
+  it('omits chat_template_kwargs when targeting OpenRouter even without an API key (#1517)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    process.env.KB_LLM_PROVIDER = 'openrouter';
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.KB_LLM_MODEL;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await callChatCompletion({
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      messages: [{ role: 'user', content: 'q' }],
+      retry: false,
+    }, fetchMock as unknown as typeof fetch);
+
+    const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('chat_template_kwargs');
+    expect(body.provider).toEqual({ only: ['cohere'], allow_fallbacks: false });
+    expect(body.reasoning).toEqual({ enabled: false });
+    expect(llmCallMetrics.snapshot().ask?.attribution).toEqual([
+      expect.objectContaining({ provider: 'openrouter' }),
+    ]);
+  });
+
+  it('clamps timeoutMs and probe healthTimeoutMs above 32-bit setTimeout limit (#1517)', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+    const abortTimeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    const fetchMock = jest.fn(async (url: string) => {
+      if (url.endsWith('/health')) return new Response('{"status":"ok"}', { status: 200 });
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    try {
+      await callChatCompletion({
+        endpoint: 'http://127.0.0.1:8080',
+        messages: [{ role: 'user', content: 'q' }],
+        timeoutMs: 3_000_000_000,
+        retry: false,
+      }, fetchMock as unknown as typeof fetch);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647);
+
+      setTimeoutSpy.mockClear();
+      await callChatCompletion({
+        endpoint: 'http://127.0.0.1:8080',
+        messages: [{ role: 'user', content: 'q' }],
+        timeoutMs: 3_000_000_000,
+        stream: { onToken: () => {} },
+        retry: false,
+      }, jest.fn(async () => new Response(streamBody([
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })) as unknown as typeof fetch);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647);
+
+      await probeLlmEndpoint(
+        'http://127.0.0.1:8080',
+        fetchMock as unknown as typeof fetch,
+        { healthTimeoutMs: 3_000_000_000, chatTimeoutMs: 3_000_000_000 },
+      );
+      expect(abortTimeoutSpy).toHaveBeenCalledWith(2_147_483_647);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      abortTimeoutSpy.mockRestore();
+    }
   });
 
   it('still sends an explicitly supplied apiKey to non-OpenRouter endpoints (#1346)', async () => {
