@@ -500,6 +500,36 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(parsed).toEqual([]);
   });
 
+  it('handleListModels logs a warning when active.txt is malformed instead of swallowing silently (#1543)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-server-listmodels-warn-'));
+    const faissDir = path.join(tempDir, '.faiss');
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = tempDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    const idA = 'huggingface__BAAI-bge-small-en-v1.5';
+    await fsp.mkdir(path.join(faissDir, 'models', idA), { recursive: true });
+    await fsp.writeFile(path.join(faissDir, 'models', idA, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../corrupt\n');
+
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const server = await freshServer();
+      const result = await server['handleListModels']();
+      expect(result.isError).toBeUndefined();
+      const parsed = JSON.parse(result.content[0].text);
+      expect(parsed).toEqual([
+        expect.objectContaining({ model_id: idA, active: false }),
+      ]);
+      const warnings = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(warnings).toContain('list_models: could not resolve active model');
+      expect(warnings).toContain('active.txt is malformed');
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
   // --- handleRetrieveKnowledge model_name override (RFC 013 M3) -------------
 
   it('handleRetrieveKnowledge with model_name=<unregistered> returns isError: true with hint', async () => {

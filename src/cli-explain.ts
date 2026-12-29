@@ -158,12 +158,12 @@ export function parseExplainArgs(rest: string[]): ExplainArgs {
     if (raw.startsWith('--model=')) { out.model = raw.slice('--model='.length); continue; }
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = n; continue;
     }
     if (raw.startsWith('--candidates=')) {
       const n = Number(raw.slice('--candidates='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
       out.candidates = n;
       candidatesExplicit = true;
       continue;

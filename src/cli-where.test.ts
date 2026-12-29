@@ -53,6 +53,8 @@ describe('parseWhereArgs', () => {
     expect(() => parseWhereArgs(['--threshold=0'])).toThrow(/invalid --threshold/);
     expect(() => parseWhereArgs(['--k=0'])).toThrow(/invalid --k/);
     expect(() => parseWhereArgs(['--k=2.5'])).toThrow(/invalid --k/);
+    expect(() => parseWhereArgs(['--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parseWhereArgs(['--k=9007199254740992'])).toThrow(/invalid --k/);
   });
 
   it('rejects invalid --format', () => {

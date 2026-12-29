@@ -253,13 +253,13 @@ function parseCommonArgs(action: FeedbackArgs['action'], args: readonly string[]
     }
     if (action === 'list' && raw.startsWith('--limit=')) {
       const value = Number(nonEmptyValue(raw, '--limit='));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --limit: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --limit: ${raw}`);
       out.limit = value;
       continue;
     }
     if (action === 'summary' && raw.startsWith('--top=')) {
       const value = Number(nonEmptyValue(raw, '--top='));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --top: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --top: ${raw}`);
       out.top = value;
       continue;
     }
@@ -269,7 +269,7 @@ function parseCommonArgs(action: FeedbackArgs['action'], args: readonly string[]
     }
     if (action === 'promote' && raw.startsWith('--k=')) {
       const value = Number(nonEmptyValue(raw, '--k='));
-      if (!Number.isInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = value;
       continue;
     }

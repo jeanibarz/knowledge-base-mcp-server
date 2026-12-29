@@ -60,7 +60,10 @@ describe('parseAskArgs', () => {
 
   it('rejects invalid flags', () => {
     expect(() => parseAskArgs(['q', '--k=0'])).toThrow(/invalid --k/);
+    expect(() => parseAskArgs(['q', '--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parseAskArgs(['q', '--k=9007199254740992'])).toThrow(/invalid --k/);
     expect(() => parseAskArgs(['q', '--context-budget-tokens=63'])).toThrow(/invalid --context-budget-tokens/);
+    expect(() => parseAskArgs(['q', '--context-budget-tokens=1e308'])).toThrow(/invalid --context-budget-tokens/);
     expect(() => parseAskArgs(['q', '--format=yaml'])).toThrow(/invalid --format/);
     expect(() => parseAskArgs(['q', '--bad'])).toThrow(/unknown flag/);
     expect(() => parseAskArgs(['q', 'extra'])).toThrow(/unexpected argument/);

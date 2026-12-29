@@ -500,12 +500,12 @@ export function parseAskArgs(rest: string[]): AskArgs {
     }
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = n; continue;
     }
     if (raw.startsWith('--context-budget-tokens=')) {
       const n = Number(raw.slice('--context-budget-tokens='.length));
-      if (!Number.isInteger(n) || n < MIN_ASK_CONTEXT_BUDGET_TOKENS) {
+      if (!Number.isSafeInteger(n) || n < MIN_ASK_CONTEXT_BUDGET_TOKENS) {
         throw new Error(`invalid --context-budget-tokens: ${raw}`);
       }
       out.contextBudgetTokens = n;

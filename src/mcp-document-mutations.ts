@@ -327,26 +327,63 @@ function isEexistError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST';
 }
 
+interface CreateFallbackResult {
+  targetPath: string;
+  snapshot: AddDocumentSnapshot;
+}
+
 async function writeDocumentCreateNoOverwrite(
   kbDir: string,
   documentPath: string,
   content: string,
-): Promise<void> {
+): Promise<CreateFallbackResult | null> {
   try {
     await createFileAtomically(documentPath, content, {
       kbDir,
       surface: 'mcp',
       operation: 'create',
     });
+    await syncDirectoryBestEffort(path.dirname(documentPath));
+    return null;
   } catch (error: unknown) {
     if (!isEexistError(error)) throw error;
     await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
       surface: 'mcp',
       operation: 'rewrite',
     });
-    throw error;
+    // A non-locking writer may have created the target between our existence
+    // check and hard-link. When rewrite is allowed, snapshot the resolved
+    // regular file before replacing it atomically so locked-path rollback
+    // restores the concurrent write instead of deleting it (or leaving a
+    // symlink target overwritten).
+    const kbReal = await fsp.realpath(kbDir);
+    let target: string;
+    let stat: Awaited<ReturnType<typeof fsp.stat>>;
+    let previousContent: Buffer;
+    try {
+      target = await fsp.realpath(documentPath);
+      stat = await fsp.stat(target);
+      const kbPrefix = kbReal.endsWith(path.sep) ? kbReal : `${kbReal}${path.sep}`;
+      if (!target.startsWith(kbPrefix) || !stat.isFile()) {
+        throw error;
+      }
+      previousContent = await fsp.readFile(target);
+    } catch (statError: unknown) {
+      if (isMissingPathError(statError)) throw error;
+      throw statError;
+    }
+    await writeFileAtomicDurable(target, content, { encoding: 'utf-8', mode: stat.mode });
+    if (target !== documentPath) deadSourceGuard.invalidate(target);
+    await syncDirectoryBestEffort(path.dirname(documentPath));
+    return {
+      targetPath: target,
+      snapshot: {
+        existed: true,
+        content: previousContent,
+        mode: stat.mode,
+      },
+    };
   }
-  await syncDirectoryBestEffort(path.dirname(documentPath));
 }
 
 function isTopLevelIndexLedgerCollision(relativePath: string): boolean {
@@ -599,11 +636,17 @@ export async function handleAddDocument(
           // policy flip while waiting cannot bypass the preflight check.
           await checkWritePolicyAtTarget(kbDir);
           const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
-          const snapshot = await snapshotDocumentForRollback(documentPath);
+          const initialSnapshot = await snapshotDocumentForRollback(documentPath);
           await documentMutationTestHooks.afterAddDocumentSnapshot?.();
           const operation = await checkWritePolicyAtTarget(kbDir);
+          let rollbackPath = documentPath;
+          let snapshot = initialSnapshot;
           if (operation === 'create') {
-            await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content);
+            const fallback = await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content);
+            if (fallback !== null) {
+              rollbackPath = fallback.targetPath;
+              snapshot = fallback.snapshot;
+            }
           } else {
             await fsp.mkdir(path.dirname(documentPath), { recursive: true });
             await fsp.writeFile(documentPath, args.content, 'utf-8');
@@ -611,8 +654,9 @@ export async function handleAddDocument(
           deadSourceGuard.invalidate(documentPath);
           return {
             existingDirs,
+            rollbackPath,
             snapshot,
-            fingerprint: await fingerprintWrittenFile(documentPath),
+            fingerprint: await fingerprintWrittenFile(rollbackPath),
           };
         });
         try {
@@ -624,14 +668,14 @@ export async function handleAddDocument(
           // file while we embedded. Undo only our own write: never overwrite or
           // resurrect a change that was accepted after it.
           const fileRollback = await withDocumentWriteLock(documentPath, async () => {
-            const unchanged = (await sha256OfFileOrNull(documentPath)) === writtenHash &&
+            const unchanged = (await sha256OfFileOrNull(written.rollbackPath)) === writtenHash &&
               sameWrittenFileFingerprint(
                 written.fingerprint,
-                await fingerprintWrittenFile(documentPath),
+                await fingerprintWrittenFile(written.rollbackPath),
               );
             if (!unchanged) return leftModifiedFileRollback();
             return rollbackAddDocumentWrite({
-              documentPath,
+              documentPath: written.rollbackPath,
               kbDir,
               snapshot: written.snapshot,
               existingDirs: written.existingDirs,

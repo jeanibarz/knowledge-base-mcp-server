@@ -86,6 +86,9 @@ describe('parseExplainArgs', () => {
   it('rejects invalid --k', () => {
     expect(() => parseExplainArgs(['q', '--k=0'])).toThrow(/invalid --k/);
     expect(() => parseExplainArgs(['q', '--k=abc'])).toThrow(/invalid --k/);
+    expect(() => parseExplainArgs(['q', '--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parseExplainArgs(['q', '--k=9007199254740992'])).toThrow(/invalid --k/);
+    expect(() => parseExplainArgs(['q', '--candidates=1e308'])).toThrow(/invalid --candidates/);
   });
 
   it('rejects invalid --threshold', () => {

@@ -136,15 +136,42 @@ describe('loadTransportConfig — whitespace backoff & CSV wildcard origins (#13
   });
 
   it('does not strip userinfo, path, query, or fragment when normalizing origins (#1516)', () => {
-    const config = loadTransportConfig({
-      MCP_TRANSPORT: 'stdio',
-      MCP_ALLOWED_ORIGINS: 'https://user:pass@app.example,https://app.example/evil,https://app.example?x=1,https://app.example#frag',
-    });
-    expect(config.allowedOrigins).toEqual([
-      'https://user:pass@app.example',
-      'https://app.example/evil',
-      'https://app.example?x=1',
-      'https://app.example#frag',
-    ]);
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const config = loadTransportConfig({
+        MCP_TRANSPORT: 'stdio',
+        MCP_ALLOWED_ORIGINS: 'https://user:pass@app.example,https://app.example/evil,https://app.example?x=1,https://app.example#frag',
+      });
+      expect(config.allowedOrigins).toEqual([
+        'https://user:pass@app.example',
+        'https://app.example/evil',
+        'https://app.example?x=1',
+        'https://app.example#frag',
+      ]);
+      const warnings = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(warnings).toContain('https://user:pass@app.example');
+      expect(warnings).toContain('https://app.example/evil');
+      expect(warnings).toContain('https://app.example?x=1');
+      expect(warnings).toContain('https://app.example#frag');
+      expect(warnings).toContain('not a canonical origin');
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('warns on unparseable MCP_ALLOWED_ORIGINS entries without warning on valid origins (#1529)', () => {
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const config = loadTransportConfig({
+        MCP_TRANSPORT: 'stdio',
+        MCP_ALLOWED_ORIGINS: 'https://app.example/,not-an-origin',
+      });
+      expect(config.allowedOrigins).toEqual(['https://app.example', 'not-an-origin']);
+      const warnings = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(warnings).toContain('not-an-origin');
+      expect(warnings).not.toContain('https://app.example/');
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });

@@ -294,7 +294,7 @@ function parseCaptureArgs(rest: string[]): CaptureArgs {
     if (raw.startsWith('--max-bytes=')) {
       const valueStr = raw.slice('--max-bytes='.length);
       const n = Number(valueStr);
-      if (!Number.isInteger(n) || n <= 0) {
+      if (!Number.isSafeInteger(n) || n <= 0) {
         throw new Error(`invalid --max-bytes: ${JSON.stringify(valueStr)}`);
       }
       out.maxBytes = n;

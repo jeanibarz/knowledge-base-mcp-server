@@ -975,8 +975,11 @@ function alphaNdcgAt(
   });
   const dcg = alphaDcg(groupSets, cutoff, alpha);
   const ideal = idealAlphaDcg(judgments, cutoff, alpha);
-  return ideal === 0 ? 0 : dcg / ideal;
+  // Clamp as a safeguard against floating-point overshoot or exact-search node-budget fallback.
+  return ideal === 0 ? 0 : Math.min(1, dcg / ideal);
 }
+
+const MAX_EXACT_IDEAL_ALPHA_DCG_NODES = 20_000;
 
 function alphaDcg(
   groupSets: readonly string[][],
@@ -1004,17 +1007,22 @@ function idealAlphaDcg(
   cutoff: number,
   alpha: number,
 ): number {
-  const remaining = judgments
-    .map((judgment) => Array.from(new Set(judgment.groups ?? [])))
+  const groupSets = judgments
+    .map((judgment) => Array.from(new Set(judgment.groups ?? [])).sort())
     .filter((groups) => groups.length > 0);
-  const chosen: string[][] = [];
-  const seenByGroup = new Map<string, number>();
-  while (chosen.length < cutoff && remaining.length > 0) {
+  const limit = Math.min(cutoff, groupSets.length);
+  if (limit <= 0) return 0;
+
+  // Greedy warm-start gives a tight lower bound (and fallback if the exact search hits its budget).
+  const remaining = groupSets.slice();
+  const greedyChosen: string[][] = [];
+  const greedySeen = new Map<string, number>();
+  while (greedyChosen.length < limit && remaining.length > 0) {
     let bestIdx = 0;
     let bestGain = Number.NEGATIVE_INFINITY;
     remaining.forEach((groups, idx) => {
       const gain = groups.reduce((sum, group) => {
-        const seen = seenByGroup.get(group) ?? 0;
+        const seen = greedySeen.get(group) ?? 0;
         return sum + ((1 - alpha) ** seen);
       }, 0);
       if (gain > bestGain) {
@@ -1023,12 +1031,92 @@ function idealAlphaDcg(
       }
     });
     const [next] = remaining.splice(bestIdx, 1);
-    chosen.push(next);
+    greedyChosen.push(next);
     for (const group of next) {
-      seenByGroup.set(group, (seenByGroup.get(group) ?? 0) + 1);
+      greedySeen.set(group, (greedySeen.get(group) ?? 0) + 1);
     }
   }
-  return alphaDcg(chosen, cutoff, alpha);
+  let bestDcg = alphaDcg(greedyChosen, limit, alpha);
+  if (alpha < 0 || alpha > 1 || limit === 1) {
+    return bestDcg;
+  }
+
+  // Exact branch-and-bound over distinct group-sets with multiplicities so
+  // non-greedy optima (e.g. J1=[a,b], J2=[a,c], J3=[b,d], cutoff=2) are found.
+  const buckets = new Map<string, { groups: string[]; count: number }>();
+  for (const groups of groupSets) {
+    const key = JSON.stringify(groups);
+    const existing = buckets.get(key);
+    if (existing !== undefined) {
+      existing.count += 1;
+    } else {
+      buckets.set(key, { groups, count: 1 });
+    }
+  }
+  const items = Array.from(buckets.values());
+  const discounts = Array.from({ length: limit }, (_, idx) => 1 / Math.log2(idx + 2));
+  const seenByGroup = new Map<string, number>();
+  let visitedNodes = 0;
+
+  const marginalGain = (groups: readonly string[]): number => {
+    let gain = 0;
+    for (const group of groups) {
+      gain += (1 - alpha) ** (seenByGroup.get(group) ?? 0);
+    }
+    return gain;
+  };
+
+  const dfs = (depth: number, currentDcg: number): void => {
+    if (depth === limit) {
+      if (currentDcg > bestDcg) bestDcg = currentDcg;
+      return;
+    }
+    if (visitedNodes >= MAX_EXACT_IDEAL_ALPHA_DCG_NODES) return;
+    visitedNodes += 1;
+
+    const candidates: Array<{ idx: number; gain: number; count: number }> = [];
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
+      if (item.count <= 0) continue;
+      candidates.push({ idx, gain: marginalGain(item.groups), count: item.count });
+    }
+    candidates.sort((a, b) => b.gain - a.gain);
+
+    // Since (1 - alpha)^seen is non-increasing for alpha in [0, 1], pairing the
+    // top remaining current gains with the remaining position discounts is an
+    // admissible upper bound.
+    let upperBound = currentDcg;
+    let slot = depth;
+    for (const candidate of candidates) {
+      const take = Math.min(candidate.count, limit - slot);
+      for (let t = 0; t < take; t += 1) {
+        upperBound += candidate.gain * discounts[slot];
+        slot += 1;
+      }
+      if (slot >= limit) break;
+    }
+    if (upperBound <= bestDcg + 1e-12) return;
+
+    const discount = discounts[depth];
+    for (const candidate of candidates) {
+      const item = items[candidate.idx];
+      item.count -= 1;
+      for (const group of item.groups) {
+        seenByGroup.set(group, (seenByGroup.get(group) ?? 0) + 1);
+      }
+      dfs(depth + 1, currentDcg + candidate.gain * discount);
+      for (const group of item.groups) {
+        const nextSeen = (seenByGroup.get(group) ?? 1) - 1;
+        if (nextSeen === 0) seenByGroup.delete(group);
+        else seenByGroup.set(group, nextSeen);
+      }
+      item.count += 1;
+      if (visitedNodes >= MAX_EXACT_IDEAL_ALPHA_DCG_NODES) return;
+    }
+  };
+
+  dfs(0, 0);
+  return bestDcg;
 }
 
 function reciprocalRankAt(

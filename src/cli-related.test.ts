@@ -60,6 +60,8 @@ describe('parseRelatedArgs', () => {
       .toThrow(/--all-kbs cannot be combined/);
     expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--threshold='])).toThrow(/invalid --threshold/);
     expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--threshold=   '])).toThrow(/invalid --threshold/);
+    expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parseRelatedArgs(['alpha/docs/a.md#L1-L2', '--k=9007199254740992'])).toThrow(/invalid --k/);
   });
 });
 

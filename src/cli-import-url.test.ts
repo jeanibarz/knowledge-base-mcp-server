@@ -65,6 +65,10 @@ describe('parseImportUrlArgs', () => {
   it('rejects a non-positive --max-bytes', () => {
     expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-bytes=0']))
       .toThrow(/invalid --max-bytes/);
+    expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-bytes=1e308']))
+      .toThrow(/invalid --max-bytes/);
+    expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--timeout=9007199254740992']))
+      .toThrow(/invalid --timeout/);
   });
 
   it('accepts --max-redirects=0', () => {
@@ -75,6 +79,8 @@ describe('parseImportUrlArgs', () => {
     expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=']))
       .toThrow(/invalid --max-redirects/);
     expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=   ']))
+      .toThrow(/invalid --max-redirects/);
+    expect(() => parseImportUrlArgs(['--kb=x', 'https://a', '--max-redirects=1e308']))
       .toThrow(/invalid --max-redirects/);
   });
 });

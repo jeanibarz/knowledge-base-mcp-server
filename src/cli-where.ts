@@ -269,7 +269,7 @@ export function parseWhereArgs(rest: string[]): WhereArgs {
     }
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = n;
       continue;
     }

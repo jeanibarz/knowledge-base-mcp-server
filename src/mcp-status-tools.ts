@@ -2,6 +2,7 @@
 import { type CallToolResult, type TextContent } from '@modelcontextprotocol/sdk/types.js';
 import {
   ActiveModelResolutionError,
+  isNoActiveModelError,
   listRegisteredModels,
   resolveActiveModel,
 } from './model-resolution.js';
@@ -52,8 +53,11 @@ export async function handleListModels(): Promise<CallToolResult> {
     let activeId: string | null = null;
     try {
       activeId = await resolveActiveModel();
-    } catch {
-      // No active resolvable; return all models with active: false.
+    } catch (err) {
+      if (!isNoActiveModelError(err)) {
+        const detail = err instanceof Error ? err.message : String(err);
+        logger.warn(`list_models: could not resolve active model: ${detail}`);
+      }
     }
     const enriched = models.map((m) => ({
       model_id: m.model_id,

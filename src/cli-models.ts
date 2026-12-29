@@ -388,9 +388,13 @@ async function runModelsAdd(rest: string[]): Promise<number> {
   try {
     await resolveActiveModel();
   } catch (err) {
-    if (err instanceof ActiveModelResolutionError) {
+    if (isNoActiveModelError(err)) {
       await writeActiveModelAtomic(modelId);
       process.stderr.write(`Marked ${modelId} as active (first registered model).\n`);
+    } else if (err instanceof ActiveModelResolutionError) {
+      process.stderr.write(
+        `kb models add: warning: leaving active model unchanged because current active model could not be resolved: ${err.message}\n`,
+      );
     } else {
       throw err;
     }
@@ -533,6 +537,32 @@ async function runModelsRemove(rest: string[]): Promise<number> {
       `Run \`kb models set-active <other>\` first. Other registered: ${others}\n`,
     );
     return 2;
+  }
+  if (KB_ACTIVE_MODEL !== '') {
+    let activeFile: ActiveFileSnapshot;
+    try {
+      activeFile = await readActiveFileSnapshot();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `kb models remove: cannot read active.txt; refusing to remove "${id}": ${detail}\n`,
+      );
+      return 1;
+    }
+    if (activeFile.status === 'malformed') {
+      process.stderr.write(
+        `kb models remove: active.txt is malformed; refusing to remove "${id}". Repair active.txt first.\n`,
+      );
+      return 2;
+    }
+    if (activeFile.status === 'valid' && activeFile.model_id === id) {
+      const others = (await listRegisteredModels()).filter((m) => m.model_id !== id).map((m) => m.model_id).join(', ') || '<none>';
+      process.stderr.write(
+        `kb models remove: refusing to remove "${id}" because active.txt names it (KB_ACTIVE_MODEL overrides it in this process). ` +
+        `Run \`kb models set-active <other>\` first. Other registered: ${others}\n`,
+      );
+      return 2;
+    }
   }
 
   if ((await pathExists(addingSentinelPath(id))) && !forceIncomplete) {

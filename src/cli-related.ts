@@ -152,7 +152,7 @@ export function parseRelatedArgs(rest: string[]): RelatedArgs {
     if (raw === '--all-kbs') { out.allKbs = true; continue; }
     if (raw.startsWith('--k=')) {
       const n = Number(raw.slice('--k='.length));
-      if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
       out.k = n;
       continue;
     }

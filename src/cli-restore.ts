@@ -177,6 +177,45 @@ function assertSafeRestoreSource(fromDir: string, faissIndexPath: string): void 
   }
 }
 
+async function resolveRealpathWithMissingSuffix(targetPath: string): Promise<string> {
+  let current = path.resolve(targetPath);
+  const suffix: string[] = [];
+  let symlinkHops = 0;
+  for (;;) {
+    try {
+      const resolved = await fsp.realpath(current);
+      return suffix.length === 0 ? resolved : path.join(resolved, ...suffix.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw err;
+      }
+      // Follow dangling symlinks before walking to the parent so an alias
+      // targeting a not-yet-created directory under $FAISS_INDEX_PATH resolves.
+      try {
+        const st = await fsp.lstat(current);
+        if (st.isSymbolicLink() && symlinkHops < 40) {
+          const linkTarget = await fsp.readlink(current);
+          current = path.resolve(path.dirname(current), linkTarget);
+          symlinkHops += 1;
+          continue;
+        }
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as NodeJS.ErrnoException).code;
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          throw lstatErr;
+        }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw err;
+      }
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 async function assertSafeRestoreSourceRealpath(fromDir: string, faissIndexPath: string): Promise<void> {
   let fromReal: string;
   try {
@@ -186,7 +225,7 @@ async function assertSafeRestoreSourceRealpath(fromDir: string, faissIndexPath: 
   }
   let faissReal: string;
   try {
-    faissReal = await fsp.realpath(faissIndexPath);
+    faissReal = await resolveRealpathWithMissingSuffix(faissIndexPath);
   } catch {
     faissReal = path.resolve(faissIndexPath);
   }
