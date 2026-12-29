@@ -882,7 +882,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // inside a value does not cut off redaction; YAML block scalar indicators
     // with indented continuations are left intact for `redactYamlBlockScalars`
     // after `PEM_BLOCK_RE` runs.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare, offsetStr) => {
       const offset = Number(offsetStr);
       if (
@@ -900,7 +900,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // (`token=…`, `max_tokens=…`). These two words are common prose, so the
     // bare value uses a stricter shape than the other keywords: at least 8
     // characters with a letter and a digit. Quoted values are escape-aware.
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare) => {
       if (bare !== undefined && !hasCredentialShape(bare)) {
         return match;

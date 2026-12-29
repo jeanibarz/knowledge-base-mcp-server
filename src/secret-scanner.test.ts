@@ -378,4 +378,12 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('Authorization: Basic abababab')).toEqual([]);
     expect(detectSecretsInText('Authorization: Basic aabbccdd')).toEqual([]);
   });
+
+  it('detects [REDACTED]-prefixed secrets while ignoring standalone [REDACTED] (#1564)', () => {
+    expect(detectSecretsInText('password: [REDACTED]Xq7Rt2Vn9Kw4Zp').map((f) => f.category)).toContain('key_value_secret');
+    expect(detectSecretsInText('SECRET=[REDACTED]aB3xY9zK1mNpQ2').map((f) => f.category)).toContain('key_value_secret');
+    expect(detectSecretsInText('password: [REDACTED]')).toEqual([]);
+    expect(detectSecretsInText('password: [REDACTED] trailing prose')).toEqual([]);
+    expect(detectSecretsInText('SECRET=[REDACTED]aaaaaaaaaaaa')).toEqual([]);
+  });
 });

@@ -79,7 +79,7 @@ const SECRET_PATTERNS: ReadonlyArray<{
   { category: 'azure_storage_key', pattern: /\bAccountKey=[A-Za-z0-9+/=]{40,}\b/gi, entropyCheck: true },
   {
     category: 'key_value_secret',
-    pattern: /\b[A-Za-z0-9_-]{0,63}(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)(?:[_-]?(?:(?:access|signing|encryption|master|session|auth|api)[_-]?key|key[_-]?(?:base|val(?:ue)?)|val(?:ue)?|key|secret|token|raw|b64|base64|hex|pem|prod|dev|staging|stage|test|live|local|primary|secondary|old|new|current|next|backup|v?\d+))?['"]?\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})/gi,
+    pattern: /\b[A-Za-z0-9_-]{0,63}(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)(?:[_-]?(?:(?:access|signing|encryption|master|session|auth|api)[_-]?key|key[_-]?(?:base|val(?:ue)?)|val(?:ue)?|key|secret|token|raw|b64|base64|hex|pem|prod|dev|staging|stage|test|live|local|primary|secondary|old|new|current|next|backup|v?\d+))?['"]?\s*[:=]\s*['"]?(?:\[REDACTED\])?([A-Za-z0-9._~+/=-]{12,})/gi,
     entropyCheck: true,
   },
 ];

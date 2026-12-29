@@ -1040,4 +1040,16 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     // Scanner parity on key_value_secret shapes.
     expect(detectSecretsInText('PRIVATE_KEY=supersecretvalue123').map((f) => f.category)).toContain('key_value_secret');
   });
+
+  it('redacts unquoted [REDACTED]-prefixed secrets while leaving standalone [REDACTED] untouched (#1564)', () => {
+    expect(redactSecrets('password: [REDACTED]myRealPass123').text).toBe('password: [REDACTED]');
+    expect(redactSecrets('SECRET=[REDACTED]realSecretValue123').text).toBe('SECRET=[REDACTED]');
+    expect(redactSecrets('token=[REDACTED]realToken12345').text).toBe('token=[REDACTED]');
+    expect(redactSecrets('pwd=[REDACTED]realPass12345').text).toBe('pwd=[REDACTED]');
+    expect(redactSecrets('password: [REDACTED]').text).toBe('password: [REDACTED]');
+    expect(redactSecrets('password: [REDACTED] trailing').text).toBe('password: [REDACTED] trailing');
+    expect(redactSecrets('{"password": [REDACTED]}').text).toBe('{"password": [REDACTED]}');
+    expect(redactSecrets('password: [REDACTED], next: ok').text).toBe('password: [REDACTED], next: ok');
+    expect(redactSecrets('token=[REDACTED]').summary.by_type.key_value_secret ?? 0).toBe(0);
+  });
 });
