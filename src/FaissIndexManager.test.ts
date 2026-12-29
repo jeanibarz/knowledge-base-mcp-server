@@ -7228,3 +7228,81 @@ describe('RFC 024 P4 regression guards', () => {
     await expect(fsp.stat(metadataSidecarPath)).resolves.toBeDefined();
   });
 });
+
+describe('FaissIndexManager fallback hash read errors (#1486)', () => {
+  it('records non-ENOENT hash read failures, skips ENOENT, and skips pass-1 failures in the fallback build loop (#1486)', async () => {
+    fromTextsMock.mockClear();
+    const tempDir = await makeTempDir('kb-faiss-fallback-hash-1486-');
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    const ioDoc = path.join(defaultKb, 'io-fail.md');
+    const goneDoc = path.join(defaultKb, 'vanished.md');
+    const pass1FailDoc = path.join(defaultKb, 'pass1-fail.md');
+    // Whitespace-only content produces 0 chunks in pass 1 without failing load,
+    // leaving faissIndex === null so updateIndex enters the fallback build loop.
+    await fsp.writeFile(ioDoc, '   \n', 'utf-8');
+    await fsp.writeFile(goneDoc, '   \n', 'utf-8');
+    await fsp.writeFile(pass1FailDoc, '# Fails in pass 1\n', 'utf-8');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    const actualFileUtils = jest.requireActual<typeof import('./file-utils.js')>('./file-utils.js');
+    const hashCalls = new Map<string, number>();
+    jest.doMock('./file-utils.js', () => ({
+      ...actualFileUtils,
+      calculateSHA256: jest.fn(async (filePath: string) => {
+        const count = (hashCalls.get(filePath) ?? 0) + 1;
+        hashCalls.set(filePath, count);
+        if (filePath === pass1FailDoc) {
+          throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        }
+        if (count >= 2 && filePath === ioDoc) {
+          throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+        }
+        if (count >= 2 && filePath === goneDoc) {
+          throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+        }
+        return actualFileUtils.calculateSHA256(filePath);
+      }),
+    }));
+
+    try {
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const { listIngestQuarantine } = await import('./ingest-quarantine.js');
+      const manager = new FaissIndexManager();
+      await manager.initialize();
+      await manager.updateIndex('default');
+
+      expect(hashCalls.get(ioDoc)).toBe(2);
+      expect(hashCalls.get(goneDoc)).toBe(2);
+      expect(hashCalls.get(pass1FailDoc)).toBe(1);
+      expect(fromTextsMock).not.toHaveBeenCalled();
+
+      const summary = manager.getLastIndexUpdateSummary();
+      expect(summary).toMatchObject({
+        status: 'partial',
+        files_scanned: 3,
+        files_skipped: 2,
+        failure_count: 2,
+      });
+      expect(summary?.failures).toEqual(expect.arrayContaining([
+        expect.objectContaining({ relative_path: 'io-fail.md', phase: 'load', code: 'EIO' }),
+        expect.objectContaining({ relative_path: 'pass1-fail.md', phase: 'load', code: 'EACCES' }),
+      ]));
+      const quarantineEntries = await listIngestQuarantine(defaultKb);
+      expect(quarantineEntries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ relative_path: 'io-fail.md' }),
+        expect.objectContaining({ relative_path: 'pass1-fail.md' }),
+      ]));
+      expect(quarantineEntries).toHaveLength(2);
+    } finally {
+      jest.dontMock('./file-utils.js');
+      jest.resetModules();
+    }
+  });
+});

@@ -5,6 +5,7 @@ import { isValidModelId, parseModelId } from './model-id.js';
 import {
   ActiveModelResolutionError,
   computeLegacyEnvDerivedId,
+  isNoActiveModelError,
   isRegisteredModel,
   listRegisteredModels,
   resolveActiveModel,
@@ -62,6 +63,9 @@ Verbs:
                         without an explicit \`--model=\` use the new active id.
   remove <id>           Delete the per-model index directory. Forces a
                         rebuild on the next \`kb models add <same id>\`.
+                        Refuses to delete the active model or when the active
+                        model cannot be determined (exit 2 on resolution
+                        errors, exit 1 on unexpected errors).
   gc --dry-run          Plan inactive model directory cleanup without
                         deleting anything. Reports active-by-file/env
                         protection, incomplete state, byte size, downgrade
@@ -169,8 +173,11 @@ async function runModelsList(rest: string[]): Promise<number> {
   let activeId: string | null = null;
   try {
     activeId = await resolveActiveModel();
-  } catch {
-    // No active resolvable; just don't mark any.
+  } catch (err) {
+    if (!isNoActiveModelError(err)) {
+      const detail = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`kb models list: warning: could not resolve active model: ${detail}\n`);
+    }
   }
   const rows = models.map((model) => modelListRow(model, activeId));
   if (format === 'json') {
@@ -510,7 +517,15 @@ async function runModelsRemove(rest: string[]): Promise<number> {
   let activeId: string | null = null;
   try {
     activeId = await resolveActiveModel();
-  } catch { /* no active; remove freely */ }
+  } catch (err) {
+    if (!isNoActiveModelError(err)) {
+      const detail = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `kb models remove: cannot determine active model; refusing to remove "${id}": ${detail}\n`,
+      );
+      return err instanceof ActiveModelResolutionError ? 2 : 1;
+    }
+  }
   if (activeId === id) {
     const others = (await listRegisteredModels()).filter((m) => m.model_id !== id).map((m) => m.model_id).join(', ') || '<none>';
     process.stderr.write(

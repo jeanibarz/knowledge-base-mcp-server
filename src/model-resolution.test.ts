@@ -170,17 +170,72 @@ describe('model-resolution: resolveActiveModel precedence (RFC §4.7)', () => {
 
   it('explicit override that is not registered → throws with hint', async () => {
     jest.resetModules();
-    const { ActiveModelResolutionError, resolveActiveModel } = await import('./model-resolution.js');
+    const {
+      ActiveModelResolutionError,
+      isNoActiveModelError,
+      resolveActiveModel,
+    } = await import('./model-resolution.js');
     await seedRegistered(faissDir);
-    await expect(resolveActiveModel({ explicitOverride: 'ollama__not-here' }))
-      .rejects.toBeInstanceOf(ActiveModelResolutionError);
+    const err = await resolveActiveModel({ explicitOverride: 'ollama__not-here' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ActiveModelResolutionError);
+    expect(err).toMatchObject({ reason: 'OVERRIDE_UNREGISTERED' });
+    expect(isNoActiveModelError(err)).toBe(false);
   });
 
   it('rejects path-traversal in explicitOverride before any FS lookup', async () => {
     jest.resetModules();
-    const { resolveActiveModel } = await import('./model-resolution.js');
-    await expect(resolveActiveModel({ explicitOverride: 'ollama__../etc/passwd' }))
-      .rejects.toThrow(/Invalid --model/);
+    const {
+      ActiveModelResolutionError,
+      isNoActiveModelError,
+      resolveActiveModel,
+    } = await import('./model-resolution.js');
+    const err = await resolveActiveModel({ explicitOverride: 'ollama__../etc/passwd' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ActiveModelResolutionError);
+    expect(err).toMatchObject({ reason: 'INVALID_OVERRIDE' });
+    expect((err as Error).message).toMatch(/Invalid --model/);
+    expect(isNoActiveModelError(err)).toBe(false);
+  });
+
+  it('classifies ActiveModelResolutionError reasons for env, active.txt, and no-model states', async () => {
+    // NO_MODEL_REGISTERED (absent active.txt, no KB_ACTIVE_MODEL, unregistered env fallback)
+    jest.resetModules();
+    const modEmpty = await import('./model-resolution.js');
+    const noModelErr = await modEmpty.resolveActiveModel().catch((e: unknown) => e);
+    expect(noModelErr).toBeInstanceOf(modEmpty.ActiveModelResolutionError);
+    expect(noModelErr).toMatchObject({ reason: 'NO_MODEL_REGISTERED' });
+    expect(modEmpty.isNoActiveModelError(noModelErr)).toBe(true);
+    expect(modEmpty.isNoActiveModelError(new modEmpty.ActiveModelResolutionError('untagged'))).toBe(false);
+    expect(modEmpty.isNoActiveModelError(Object.assign(new Error('spoof'), { reason: 'NO_MODEL_REGISTERED' }))).toBe(false);
+    expect(modEmpty.isNoActiveModelError({ reason: 'NO_MODEL_REGISTERED' })).toBe(false);
+    expect(modEmpty.isNoActiveModelError(new Error('boom'))).toBe(false);
+
+    // ACTIVE_FILE_MALFORMED
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../bad\n');
+    await expect(modEmpty.resolveActiveModel()).rejects.toMatchObject({
+      reason: 'ACTIVE_FILE_MALFORMED',
+    });
+
+    // ACTIVE_FILE_UNREGISTERED
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), 'ollama__missing-model\n');
+    await expect(modEmpty.resolveActiveModel()).rejects.toMatchObject({
+      reason: 'ACTIVE_FILE_UNREGISTERED',
+    });
+
+    // INVALID_ENV
+    process.env.KB_ACTIVE_MODEL = '../bad';
+    jest.resetModules();
+    const modInvalidEnv = await import('./model-resolution.js');
+    await expect(modInvalidEnv.resolveActiveModel()).rejects.toMatchObject({
+      reason: 'INVALID_ENV',
+    });
+
+    // ENV_UNREGISTERED
+    process.env.KB_ACTIVE_MODEL = 'ollama__missing-model';
+    jest.resetModules();
+    const modUnregEnv = await import('./model-resolution.js');
+    await expect(modUnregEnv.resolveActiveModel()).rejects.toMatchObject({
+      reason: 'ENV_UNREGISTERED',
+    });
   });
 
   it('active.txt pointing at a stale incomplete model gives the recover command', async () => {

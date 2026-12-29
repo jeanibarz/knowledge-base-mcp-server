@@ -86,15 +86,39 @@ export function isUnaddressableKbError(error: unknown): boolean {
     && (error.code === 'KB_NOT_FOUND' || error.code === 'VALIDATION');
 }
 
+export type ActiveModelResolutionReason =
+  | 'INVALID_OVERRIDE'
+  | 'OVERRIDE_UNREGISTERED'
+  | 'INVALID_ENV'
+  | 'ENV_UNREGISTERED'
+  | 'ACTIVE_FILE_MALFORMED'
+  | 'ACTIVE_FILE_UNREGISTERED'
+  | 'NO_MODEL_REGISTERED';
+
 // Issue #1006 — moved from active-model.ts so logging primitives (e.g.
 // canonical-log.ts) can depend on this leaf module instead of reaching
 // upward into the active-model domain layer. Re-exported from
-// active-model.ts for existing consumers.
+// model-resolution.ts for existing consumers.
 export class ActiveModelResolutionError extends Error {
-  constructor(message: string) {
+  readonly reason?: ActiveModelResolutionReason;
+
+  constructor(message: string, reason?: ActiveModelResolutionReason) {
     super(message);
     this.name = 'ActiveModelResolutionError';
+    this.reason = reason;
   }
+}
+
+/**
+ * True only when `resolveActiveModel()` found no active model configured or
+ * registered (absent/empty `active.txt`, no `KB_ACTIVE_MODEL`, and an
+ * unregistered env-derived fallback). Fails closed on malformed/dangling
+ * `active.txt`, invalid/unregistered `KB_ACTIVE_MODEL`, errors without a
+ * `reason`, and unexpected I/O errors.
+ */
+export function isNoActiveModelError(error: unknown): boolean {
+  return error instanceof ActiveModelResolutionError
+    && error.reason === 'NO_MODEL_REGISTERED';
 }
 
 // Moved from write-lock.ts so canonical-log.ts can classify write-lock

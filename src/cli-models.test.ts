@@ -1,6 +1,9 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import * as fsp from 'fs/promises';
+import * as path from 'path';
 import { formatAddCostAndWallTime } from './cli-models.js';
 import { classifyOpenAiEndpoint } from './cost-estimates.js';
+import { makeTempDir } from './test-support/tempdir.js';
 
 // Issue #1267 — `kb models add openai <model>` must only quote OpenAI pricing
 // and hosted-API wall time when OPENAI_BASE_URL actually points at OpenAI.
@@ -99,5 +102,177 @@ describe('formatAddCostAndWallTime', () => {
       'Cost: free (Ollama is local).\n' +
       'Estimated wall time: ~1.7 min (HTTP latency dominated)\n',
     );
+  });
+});
+
+// Issue #1486 — `kb models remove` must fail closed whenever
+// `resolveActiveModel()` throws anything other than NO_MODEL_REGISTERED, and
+// `kb models list` must warn on stderr instead of silently swallowing errors.
+describe('runModels active-model error handling (#1486)', () => {
+  const ORIGINAL_ENV = { ...process.env };
+  let tempDir: string;
+  let faissDir: string;
+  let kbDir: string;
+
+  const MODEL_ID = 'openai__text-embedding-3-small';
+  const MODEL_NAME = 'text-embedding-3-small';
+
+  beforeEach(async () => {
+    tempDir = await makeTempDir('kb-cli-models-1486-');
+    faissDir = path.join(tempDir, '.faiss');
+    kbDir = path.join(tempDir, 'kb');
+    await fsp.mkdir(path.join(faissDir, 'models', MODEL_ID), { recursive: true });
+    await fsp.writeFile(path.join(faissDir, 'models', MODEL_ID, 'model_name.txt'), MODEL_NAME);
+    await fsp.mkdir(kbDir, { recursive: true });
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_MODEL_NAME = 'BAAI/bge-small-en-v1.5';
+    delete process.env.KB_ACTIVE_MODEL;
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.dontMock('./model-resolution.js');
+    for (const key of Object.keys(process.env)) {
+      if (!(key in ORIGINAL_ENV)) delete process.env[key];
+    }
+    Object.assign(process.env, ORIGINAL_ENV);
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  });
+
+  async function invokeModels(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    let stdout = '';
+    let stderr = '';
+    const outSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    const errSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+    try {
+      jest.resetModules();
+      const { runModels } = await import('./cli-models.js');
+      const code = await runModels(args);
+      return { code, stdout, stderr };
+    } finally {
+      outSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  }
+
+  it('remove refuses to delete when active.txt is malformed', async () => {
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../corrupt\n');
+
+    const res = await invokeModels(['remove', MODEL_ID, '--yes']);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('cannot determine active model');
+    expect(res.stderr).toContain('active.txt is malformed');
+    expect(
+      await fsp.readFile(path.join(faissDir, 'models', MODEL_ID, 'model_name.txt'), 'utf-8'),
+    ).toBe(MODEL_NAME);
+  });
+
+  it('remove refuses to delete when active.txt names an unregistered target even with --force-incomplete', async () => {
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), MODEL_ID);
+    await fsp.writeFile(path.join(faissDir, 'models', MODEL_ID, '.adding'), `${process.pid}\n`);
+
+    const res = await invokeModels(['remove', MODEL_ID, '--force-incomplete', '--yes']);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('cannot determine active model');
+    expect(res.stderr).toContain('not registered on disk');
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+  });
+
+  it('remove refuses to delete when KB_ACTIVE_MODEL is invalid or unregistered', async () => {
+    process.env.KB_ACTIVE_MODEL = '../invalid';
+    const invalidRes = await invokeModels(['remove', MODEL_ID, '--yes']);
+    expect(invalidRes.code).toBe(2);
+    expect(invalidRes.stderr).toContain('cannot determine active model');
+    expect(invalidRes.stderr).toContain('not a valid model_id');
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+
+    process.env.KB_ACTIVE_MODEL = 'ollama__missing-model';
+    const unregRes = await invokeModels(['remove', MODEL_ID, '--yes']);
+    expect(unregRes.code).toBe(2);
+    expect(unregRes.stderr).toContain('cannot determine active model');
+    expect(unregRes.stderr).toContain('is not registered');
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+  });
+
+  it('remove refuses to delete with exit 1 when reading active.txt throws EISDIR', async () => {
+    // Directory at active.txt deterministically triggers EISDIR even when running as root.
+    await fsp.mkdir(path.join(faissDir, 'active.txt'));
+
+    const res = await invokeModels(['remove', MODEL_ID, '--yes']);
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('cannot determine active model');
+    expect(res.stderr).toMatch(/EISDIR|illegal operation on a directory/i);
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+  });
+
+  it('remove refuses to delete with exit 1 when resolveActiveModel throws an unexpected I/O error', async () => {
+    const ioErr = Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+    jest.resetModules();
+    const actual = await import('./model-resolution.js');
+    jest.doMock('./model-resolution.js', () => ({
+      ...actual,
+      resolveActiveModel: jest.fn(async () => { throw ioErr; }),
+    }));
+
+    const res = await invokeModels(['remove', MODEL_ID, '--yes']);
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('cannot determine active model');
+    expect(res.stderr).toContain('EIO');
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).resolves.toBeUndefined();
+  });
+
+  it('remove still deletes a non-active model when no active model is configured', async () => {
+    // active.txt absent, KB_ACTIVE_MODEL unset, and env-derived huggingface model is unregistered.
+    const res = await invokeModels(['remove', MODEL_ID, '--yes']);
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain(`Removed ${MODEL_ID}.`);
+    await expect(fsp.access(path.join(faissDir, 'models', MODEL_ID))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('list stays silent on stderr when no active model is registered', async () => {
+    const res = await invokeModels(['list', '--format=json']);
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      active_model_id: null,
+      models: [expect.objectContaining({ model_id: MODEL_ID, active: false })],
+    });
+  });
+
+  it('list warns on stderr while still listing models when active.txt is malformed or unreadable', async () => {
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../corrupt\n');
+    const corruptRes = await invokeModels(['list', '--format=json']);
+    expect(corruptRes.code).toBe(0);
+    expect(corruptRes.stderr).toContain('warning: could not resolve active model');
+    expect(corruptRes.stderr).toContain('active.txt is malformed');
+    expect(JSON.parse(corruptRes.stdout)).toMatchObject({
+      active_model_id: null,
+      models: [expect.objectContaining({ model_id: MODEL_ID, active: false })],
+    });
+
+    await fsp.rm(path.join(faissDir, 'active.txt'));
+    await fsp.mkdir(path.join(faissDir, 'active.txt'));
+    const dirRes = await invokeModels(['list', '--format=json']);
+    expect(dirRes.code).toBe(0);
+    expect(dirRes.stderr).toContain('warning: could not resolve active model');
+    expect(dirRes.stderr).toMatch(/EISDIR|illegal operation on a directory/i);
+    expect(JSON.parse(dirRes.stdout)).toMatchObject({
+      active_model_id: null,
+      models: [expect.objectContaining({ model_id: MODEL_ID, active: false })],
+    });
   });
 });

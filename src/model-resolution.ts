@@ -103,7 +103,10 @@ async function detectDowngradeHazard(dir: string): Promise<boolean> {
 // never import this domain module just for the error class — that upward edge
 // is the runtime import cycle src/no-runtime-import-cycles.test.ts guards
 // against. Re-exported here for consumers that resolve the active model.
-export { ActiveModelResolutionError } from './errors.js';
+export {
+  ActiveModelResolutionError,
+  isNoActiveModelError,
+} from './errors.js';
 
 export interface ResolveOptions {
   /** Explicit per-call override: CLI `--model=<id>` or MCP `args.model_name`. */
@@ -126,7 +129,10 @@ export interface ResolveOptions {
  *   4. Legacy env-var fallback (EMBEDDING_PROVIDER + model env).
  *
  * Throws ActiveModelResolutionError with a clear, operator-actionable message
- * on any failure path. Callers convert to exit-2 (CLI) or `isError: true` (MCP).
+ * on any failure path. Callers that fail on resolution errors convert
+ * ActiveModelResolutionError to exit-2 (CLI) or `isError: true` (MCP), and
+ * unexpected I/O errors to exit-1; `kb models list` warns on stderr and exits 0
+ * with `active_model_id: null`.
  */
 export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<string> {
   if (
@@ -146,6 +152,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       throw new ActiveModelResolutionError(
         `Invalid --model / model_name argument "${id}". ` +
         `Expected a model_id matching ^[a-z]+__[A-Za-z0-9._-]+$ (e.g. ollama__nomic-embed-text-latest).`,
+        'INVALID_OVERRIDE',
       );
     }
     if (!(await isRegisteredModel(id))) {
@@ -153,6 +160,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       throw new ActiveModelResolutionError(
         `Model "${id}" is not registered. Registered: ${available}. ` +
         (await unregisteredModelHint(id)),
+        'OVERRIDE_UNREGISTERED',
       );
     }
     return id;
@@ -165,6 +173,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       throw new ActiveModelResolutionError(
         `KB_ACTIVE_MODEL env value "${id}" is not a valid model_id. ` +
         `Expected ^[a-z]+__[A-Za-z0-9._-]+$.`,
+        'INVALID_ENV',
       );
     }
     if (!(await isRegisteredModel(id))) {
@@ -172,6 +181,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       throw new ActiveModelResolutionError(
         `KB_ACTIVE_MODEL="${id}" is not registered. Registered: ${available}. ` +
         (await unregisteredModelHint(id)),
+        'ENV_UNREGISTERED',
       );
     }
     return id;
@@ -185,6 +195,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       `active.txt is malformed. Found bytes (hex): ${r.rawHex}. ` +
       `Either edit it to a registered model_id (run \`kb models list\`), ` +
       `or delete it to fall back to env-var resolution (would resolve to "${envFallback}").`,
+      'ACTIVE_FILE_MALFORMED',
     );
   }
   if (r.kind === 'valid') {
@@ -193,6 +204,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
         `active.txt names model "${r.modelId}" but it is not registered on disk. ` +
         `Run \`kb models set-active <other>\` to point at a registered model. ` +
         (await unregisteredModelHint(r.modelId!)),
+        'ACTIVE_FILE_UNREGISTERED',
       );
     }
     return r.modelId!;
@@ -206,6 +218,7 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
       `No model registered. Run \`kb models add <provider> <model>\` first ` +
       `(the MCP server and \`kb search --refresh\` register the env-derived model automatically on first run). ` +
       `Env-derived candidate: "${envId}". Registered: ${available}.`,
+      'NO_MODEL_REGISTERED',
     );
   }
   return envId;
