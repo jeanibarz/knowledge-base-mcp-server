@@ -91,4 +91,18 @@ describe('renderLeaderboard', () => {
     const html = await renderLeaderboard({ runs: [], generatedAt: '2026-06-08T12:00:00.000Z' });
     expect(html).toContain('no runs');
   });
+
+  it('does not expand regex replacement $-patterns in run labels or env values', async () => {
+    const tricky = run('price $& label', 'abc123', 0.72, 0.09);
+    tricky.env.rerank_model = 'model-$&-$1';
+    const html = await renderLeaderboard({
+      runs: [tricky],
+      generatedAt: '2026-06-08T12:00:00.000Z',
+    });
+    expect(html).toContain('price $&amp; label');
+    expect(html).toContain('model-$&amp;-$1');
+    expect(html).not.toContain('{{HEADLINE_ROWS}}');
+    expect(html).not.toContain('{{DELTAG_ROWS}}');
+    expect(html).not.toContain('{{PROVENANCE_ROWS}}');
+  });
 });

@@ -186,7 +186,7 @@ function scoreRanking(labels: GoldenLabel[], ranking: RankedSource[]): GoldenMod
   const relevanceBySource = new Map(labels.map((label) => [label.source, label.relevance]));
   const relevantSources = labels.filter((label) => label.relevance > 0).map((label) => label.source);
   const relevantSourceSet = new Set(relevantSources);
-  const intentDiversity = scoreIntentDiversity(labels, ranking, 10);
+  const intentDiversity = scoreIntentDiversity(labels, uniqueRanking, 10);
 
   return {
     hit_rate_at_10: hitRateAt(uniqueRanking, relevantSourceSet, 10),

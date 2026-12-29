@@ -188,16 +188,17 @@ export function extractAnchors(content, docRelPath = '<memory>') {
     const line = lines[i];
     const docLine = i + 1;
 
-    if (IGNORE_ON_RE.test(line)) disabled = false;
     if (FENCE_RE.test(line)) {
       inFence = !inFence;
       continue;
     }
+    if (inFence) continue;
+    if (IGNORE_ON_RE.test(line)) disabled = false;
     if (IGNORE_OFF_RE.test(line)) {
       disabled = true;
       continue;
     }
-    if (inFence || disabled || IGNORE_LINE_RE.test(line)) continue;
+    if (disabled || IGNORE_LINE_RE.test(line)) continue;
 
     const fullAnchors = [];
     ANCHOR_RE.lastIndex = 0;
@@ -426,14 +427,16 @@ async function runSelfTest() {
         'Ignored: `src/sample.ts:100` <!-- anchor-check: ignore -->',
         '```',
         'src/sample.ts:101',
+        '<!-- anchor-check: off -->',
         '```',
+        'After fence: `src/sample.ts:99`.',
       ].join('\n'),
     );
 
     const report = await checkDocAnchors({ root: tmp });
-    assert.equal(report.totals.anchorsChecked, 6);
-    assert.equal(report.totals.failures, 3);
-    assert.deepEqual(report.failures.map((failure) => failure.status).sort((a, b) => a.localeCompare(b)), ['MISSING_SYMBOL', 'RANGE_EXCEEDS_FILE', 'RANGE_EXCEEDS_FILE']);
+    assert.equal(report.totals.anchorsChecked, 7);
+    assert.equal(report.totals.failures, 4);
+    assert.deepEqual(report.failures.map((failure) => failure.status).sort((a, b) => a.localeCompare(b)), ['MISSING_SYMBOL', 'RANGE_EXCEEDS_FILE', 'RANGE_EXCEEDS_FILE', 'RANGE_EXCEEDS_FILE']);
     assert.ok(report.failures.some((failure) => failure.docRelPath === 'docs/top.md'));
 
     const cli = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--root', tmp, '--strict'], { encoding: 'utf8' });

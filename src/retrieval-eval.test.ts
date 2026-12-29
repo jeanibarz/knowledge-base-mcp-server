@@ -729,6 +729,40 @@ describe('evaluateRetrievalCase', () => {
     );
   });
 
+  it('caps alphaNdcgAtK at 1.0 when one document matches overlapping judgments', () => {
+    const result = evaluateRetrievalCase(
+      fixtureCase({
+        k: 4,
+        relevanceJudgments: [
+          { source: 'runbooks/deploy.md', relevance: 3, groups: ['g1'] },
+          { source: 'runbooks/deploy.md', relevance: 2, groups: ['g2'] },
+        ],
+      }),
+      [doc('runbooks/deploy.md')],
+      FRESH,
+    );
+
+    expect(result.diversityMetrics.intent?.alphaNdcgAtK).toBeLessThanOrEqual(1);
+    expect(result.diversityMetrics.intent?.alphaNdcgAtK).toBeCloseTo(
+      1 / (1 + 1 / Math.log2(3)),
+      6,
+    );
+  });
+
+  it('matches expectedMetadata objects regardless of key order', () => {
+    const result = evaluateRetrievalCase(
+      fixtureCase({
+        k: 2,
+        expectedMetadata: [{ path: 'frontmatter.nested', equals: { b: 2, a: 1 } }],
+      }),
+      [doc('runbooks/deploy.md', 0.9, { frontmatter: { nested: { a: 1, b: 2 } } })],
+      FRESH,
+    );
+
+    expect(result.passed).toBe(true);
+    expect(result.failures).toEqual([]);
+  });
+
   it('penalizes a relevant source that is retrieved at a low rank', () => {
     const result = evaluateRetrievalCase(
       fixtureCase({

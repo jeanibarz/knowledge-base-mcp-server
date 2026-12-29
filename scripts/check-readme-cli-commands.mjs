@@ -38,12 +38,45 @@ const NON_SHELL_FENCES = new Set(['mermaid']);
 // Code spans and fenced-block bodies; prose is never scanned.
 function readmeCodeChunks(markdown) {
   const code = [];
-  // Fences may be indented (inside list items); the closing fence matches the opening indent.
-  const stripped = markdown.replace(/^([ \t]*)```([^\n]*)\n([\s\S]*?)^\1```/gm, (_m, _indent, info, body) => {
-    if (!NON_SHELL_FENCES.has(info.trim().split(/\s+/)[0].toLowerCase())) code.push(body);
-    return '\n';
-  });
-  for (const m of stripped.matchAll(/`([^`\n]+)`/g)) code.push(m[1]);
+  const outside = [];
+  let fence = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (fence) {
+      const closeMatch = line.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1] === fence.indent &&
+        closeMatch[2][0] === fence.char &&
+        closeMatch[2].length >= fence.length
+      ) {
+        if (!fence.skip) code.push(fence.lines.join('\n'));
+        fence = null;
+      } else {
+        fence.lines.push(line);
+      }
+      continue;
+    }
+    const openMatch = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const [, indent, marker, info] = openMatch;
+      const char = marker[0];
+      // CommonMark: backtick fence info strings cannot contain backticks.
+      if (!(char === '`' && info.includes('`'))) {
+        const lang = info.trim().split(/\s+/)[0].toLowerCase();
+        fence = {
+          indent,
+          char,
+          length: marker.length,
+          skip: NON_SHELL_FENCES.has(lang),
+          lines: [],
+        };
+        continue;
+      }
+    }
+    outside.push(line);
+  }
+  if (fence && !fence.skip) code.push(fence.lines.join('\n'));
+  for (const m of outside.join('\n').matchAll(/`([^`\n]+)`/g)) code.push(m[1]);
   return code;
 }
 

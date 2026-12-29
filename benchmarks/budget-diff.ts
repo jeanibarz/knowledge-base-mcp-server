@@ -301,7 +301,8 @@ function thresholdReached(
   const relative = severity === 'fail' ? threshold.failRelative : threshold.warnRelative;
 
   if (absolute !== undefined && relative !== undefined) {
-    return absoluteRegression >= absolute && relativeRegression !== undefined && relativeRegression >= relative;
+    return absoluteRegression >= absolute
+      && (relativeRegression === undefined || relativeRegression >= relative);
   }
   if (absolute !== undefined) {
     return absoluteRegression >= absolute;

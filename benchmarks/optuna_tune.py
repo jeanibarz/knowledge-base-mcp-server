@@ -253,7 +253,7 @@ def read_metric(report: Any, metric_path: str) -> float:
             cursor = cursor[part]
         else:
             raise KeyError(metric_path)
-    if not isinstance(cursor, (int, float)):
+    if isinstance(cursor, bool) or not isinstance(cursor, (int, float)):
         raise TypeError(f"metric {metric_path!r} resolved to non-numeric value {cursor!r}")
     return float(cursor)
 

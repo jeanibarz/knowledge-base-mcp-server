@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { isDeepStrictEqual } from 'node:util';
 import { minimatch } from 'minimatch';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import type { ScoredDocument } from './formatter.js';
@@ -967,14 +968,10 @@ function alphaNdcgAt(
 ): number {
   const seenJudgments = new Set<number>();
   const groupSets = results.map((doc) => {
-    const groups = new Set<string>();
-    for (let i = 0; i < judgments.length; i += 1) {
-      if (seenJudgments.has(i)) continue;
-      if (!documentMatchesSource(doc, judgments[i].source)) continue;
-      seenJudgments.add(i);
-      for (const group of judgments[i].groups ?? []) groups.add(group);
-    }
-    return Array.from(groups);
+    const match = bestMatchingJudgmentIndex(doc, judgments, seenJudgments);
+    if (match === undefined) return [];
+    seenJudgments.add(match);
+    return Array.from(new Set(judgments[match].groups ?? []));
   });
   const dcg = alphaDcg(groupSets, cutoff, alpha);
   const ideal = idealAlphaDcg(judgments, cutoff, alpha);
@@ -1302,7 +1299,7 @@ function readPath(input: unknown, dotPath: string): unknown {
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return isDeepStrictEqual(a, b);
 }
 
 function isStale(s: Staleness): boolean {

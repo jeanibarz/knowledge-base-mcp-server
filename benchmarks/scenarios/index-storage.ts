@@ -13,12 +13,14 @@ interface ManagerLike {
   initialize(): Promise<void>;
   updateIndex(knowledgeBaseName?: string): Promise<void>;
   readonly modelDir: string;
+  readonly modelId: string;
 }
 
 /**
- * RFC 013 §4.13.3 — on-disk storage scenario. After cold-index, sums byte
- * sizes of `${PATH}/models/<id>/faiss.index/{faiss.index, docstore.json}` and
- * computes bytes/vector. Cheap; runs in the same process as cold-index would.
+ * RFC 013 §4.13.3 / RFC 014 — on-disk storage scenario. After cold-index,
+ * resolves the active versioned index binary via model-storage-layout.ts
+ * (e.g. `${PATH}/models/<id>/index.vN/faiss.index`, with hnsw/legacy fallback),
+ * sums it with the sibling `docstore.json`, and computes bytes/vector.
  */
 export async function runIndexStorageScenario(
   context: ScenarioContext,
@@ -34,22 +36,41 @@ export async function runIndexStorageScenario(
   );
   const fixture = prepared.fixture;
 
+  const stamp = Date.now();
   const { FaissIndexManager } = await import(
-    new URL(`file://${path.join(context.buildRoot, 'FaissIndexManager.js')}?scenario=index-storage-${Date.now()}`).href,
+    new URL(`file://${path.join(context.buildRoot, 'FaissIndexManager.js')}?scenario=index-storage-${stamp}`).href,
   ) as {
     FaissIndexManager: new () => ManagerLike;
+  };
+  const { resolveFaissIndexBinaryPath } = await import(
+    new URL(`file://${path.join(context.buildRoot, 'model-storage-layout.js')}?scenario=index-storage-${stamp}`).href,
+  ) as {
+    resolveFaissIndexBinaryPath(modelId: string): Promise<string | null>;
   };
 
   const manager = new FaissIndexManager();
   await manager.initialize();
   await manager.updateIndex(prepared.knowledgeBaseName);
 
-  const indexDir = path.join(manager.modelDir, 'faiss.index');
-  const vectorBytes = await safeStatSize(path.join(indexDir, 'faiss.index'));
-  const docstoreBytes = await safeStatSize(path.join(indexDir, 'docstore.json'));
+  const activeIndexPath = await resolveFaissIndexBinaryPath(manager.modelId);
+  return statIndexStorage(activeIndexPath, fixture.chunkCount);
+}
+
+/**
+ * Stat the active dense index binary and its sibling `docstore.json`.
+ * Exported for unit tests.
+ */
+export async function statIndexStorage(
+  activeIndexPath: string | null,
+  vectors: number,
+): Promise<IndexStorageScenarioResult> {
+  const vectorBytes = activeIndexPath ? await safeStatSize(activeIndexPath) : 0;
+  const docstoreBytes = activeIndexPath
+    ? await safeStatSize(path.join(path.dirname(activeIndexPath), 'docstore.json'))
+    : 0;
   const totalBytes = vectorBytes + docstoreBytes;
-  const bytesPerVector = fixture.chunkCount > 0
-    ? Number((totalBytes / fixture.chunkCount).toFixed(2))
+  const bytesPerVector = vectors > 0
+    ? Number((totalBytes / vectors).toFixed(2))
     : 0;
 
   return {
@@ -57,7 +78,7 @@ export async function runIndexStorageScenario(
     docstore_bytes: docstoreBytes,
     total_bytes: totalBytes,
     bytes_per_vector: bytesPerVector,
-    vectors: fixture.chunkCount,
+    vectors,
   };
 }
 

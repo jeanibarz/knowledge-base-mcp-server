@@ -1,12 +1,14 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "types": ["node", "jest"],
     "noEmit": true,
     "rootDir": ".",
     "tsBuildInfoFile": "build/.tsbuildinfo.tests"
   },
   "include": [
     "src/**/*.test.ts",
+    "src/e2e/**/*.ts",
     "src/test-support/**/*.ts",
     "tests/**/*.ts"
   ],

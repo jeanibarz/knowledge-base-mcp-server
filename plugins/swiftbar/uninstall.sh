@@ -6,7 +6,17 @@ set -euo pipefail
 
 ENV_FILE="${KB_MENUBAR_ENV:-$HOME/.config/kb/menubar.env}"
 
-PLUGIN_DST="${KB_PLUGIN_DST:-$HOME/Library/Application Support/SwiftBar/Plugins}"
+_HAS_PLUGIN_DST="${KB_PLUGIN_DST+x}"
+_CALLER_PLUGIN_DST="${KB_PLUGIN_DST-}"
+# shellcheck source=/dev/null
+[[ -f $ENV_FILE ]] && source "$ENV_FILE"
+if [[ -n $_HAS_PLUGIN_DST ]]; then
+  PLUGIN_DST="$_CALLER_PLUGIN_DST"
+else
+  PLUGIN_DST="${KB_PLUGIN_DST:-$HOME/Library/Application Support/SwiftBar/Plugins}"
+fi
+LABEL="${KB_MCP_LABEL:-ai.knowledge-base.mcp}"
+PLIST="${KB_MCP_PLIST:-$HOME/Library/LaunchAgents/${LABEL}.plist}"
 
 # Safety: the plugin dir must never be inside a repo checkout — an earlier
 # version derived it from $0 and deleted the repo's own script files.
@@ -29,4 +39,4 @@ else
   echo "uninstall: nothing to remove — plugin files and $(basename "$ENV_FILE") already absent"
 fi
 echo "uninstall: SwiftBar drops the menu item on its next refresh (~10s)"
-echo "uninstall: server untouched — $HOME/Library/LaunchAgents/ai.knowledge-base.mcp.plist is still loaded"
+echo "uninstall: server untouched — $PLIST is still loaded"
