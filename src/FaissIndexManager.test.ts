@@ -7044,4 +7044,187 @@ describe('RFC 024 P4 regression guards', () => {
         .resolves.toMatchObject({ retry: true, reason: 'no_record' });
     }
   });
+
+  it('invalidates cached and persisted metadata sidecar when refreshMetadataSidecar throws (#1496)', async () => {
+    const tempDir = await makeTempDir('kb-faiss-sidecar-refresh-fail-');
+    const kbDir = path.join(tempDir, 'kb');
+    const alphaKb = path.join(kbDir, 'alpha');
+    const betaKb = path.join(kbDir, 'beta');
+    await fsp.mkdir(alphaKb, { recursive: true });
+    await fsp.mkdir(betaKb, { recursive: true });
+    const alphaDoc = path.join(alphaKb, 'a.md');
+    const betaDoc = path.join(betaKb, 'b.md');
+    await fsp.writeFile(alphaDoc, '# Alpha\n\nInitial alpha content.\n');
+    await fsp.writeFile(betaDoc, '# Beta\n\nInitial beta content.\n');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = path.join(tempDir, '.faiss');
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    const sidecarPath = path.join(modelDirIn(process.env.FAISS_INDEX_PATH), 'metadata-sidecar.jsonl');
+    const docAlpha = {
+      pageContent: 'alpha text',
+      metadata: {
+        knowledgeBase: 'alpha',
+        source: alphaDoc,
+        relativePath: 'alpha/a.md',
+        extension: '.md',
+      },
+    };
+    const docBeta = {
+      pageContent: 'beta text',
+      metadata: {
+        knowledgeBase: 'beta',
+        source: path.join(betaKb, 'b.md'),
+        relativePath: 'beta/b.md',
+        extension: '.md',
+      },
+    };
+    // Seed a valid sidecar & cache with low selectivity (1 alpha + 9 gamma, ntotal=10).
+    const gammaDocs = Array.from({ length: 9 }, (_, i) => ({
+      pageContent: `gamma text ${i}`,
+      metadata: {
+        knowledgeBase: 'gamma',
+        source: path.join(kbDir, 'gamma', `g${i}.md`),
+        relativePath: `gamma/g${i}.md`,
+        extension: '.md',
+      },
+    }));
+    const store = loadedFaissStore(manager);
+    store.index = { ntotal: () => 10, getDimension: () => 2 };
+    store.docstore = {
+      _docs: new Map([
+        ['0', docAlpha],
+        ...gammaDocs.map((doc, i) => [String(i + 1), doc] as const),
+      ]),
+    };
+    await (manager as unknown as { refreshMetadataSidecar: () => Promise<void> }).refreshMetadataSidecar();
+    await expect(fsp.stat(sidecarPath)).resolves.toBeDefined();
+    similaritySearchMock.mockResolvedValueOnce([[docAlpha, 0.1]]);
+    const beforeTiming: Record<string, unknown> = {};
+    const beforeResults = await manager.similaritySearch('q', 5, undefined, 'alpha', undefined, beforeTiming);
+    expect(beforeResults).toHaveLength(1);
+    expect(beforeTiming.sidecar_fast_path).toBe('hit');
+
+    // Now swap kb-alpha for kb-beta (same ntotal=10) and fail refreshMetadataSidecar().
+    store.docstore = {
+      _docs: new Map([
+        ['0', docBeta],
+        ...gammaDocs.map((doc, i) => [String(i + 1), doc] as const),
+      ]),
+    };
+    const docstoreEntriesSpy = jest
+      .spyOn(
+        (manager as unknown as { faissIndex: { docstoreEntries: () => Iterable<[string, unknown]> } }).faissIndex,
+        'docstoreEntries',
+      )
+      .mockImplementationOnce(() => {
+        throw new Error('simulated sidecar refresh failure');
+      });
+    await expect(
+      (manager as unknown as { refreshMetadataSidecar: () => Promise<void> }).refreshMetadataSidecar(),
+    ).rejects.toThrow('simulated sidecar refresh failure');
+    docstoreEntriesSpy.mockRestore();
+
+    await expect(fsp.stat(sidecarPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    similaritySearchMock.mockResolvedValueOnce([[docBeta, 0.1]]);
+    const afterTiming: Record<string, unknown> = {};
+    const afterResults = await manager.similaritySearch('q', 5, undefined, 'beta', undefined, afterTiming);
+    expect(afterResults).toHaveLength(1);
+    expect(afterTiming.sidecar_fast_path).toBe('missing');
+  });
+
+  it('skips Loop 1 failures during full rebuild so they are not double-quarantined (#1510)', async () => {
+    const tempDir = await makeTempDir('kb-faiss-double-quarantine-');
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    const goodDoc = path.join(defaultKb, 'good.md');
+    const badDoc = path.join(defaultKb, 'bad.md');
+    await fsp.writeFile(goodDoc, '# Good\n\nInitial good content.\n');
+    await fsp.writeFile(badDoc, '# Bad\n\nInitial bad content.\n');
+    const faissDir = path.join(tempDir, '.faiss');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+    process.env.KB_INGEST_SECRET_SCAN = 'on';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const { listIngestQuarantine } = await import('./ingest-quarantine.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    // Trigger a full rebuild via modifying good.md while bad.md fails secret scanning in Loop 1.
+    await fsp.writeFile(goodDoc, '# Good\n\nModified good content triggering rebuild.\n');
+    const fakeSecret = ['sk', 'proj', 'ABCDEFGHIJKLMNOPQRSTUVWX1234567890'].join('-');
+    await fsp.writeFile(badDoc, `# Bad\n\napi_key=${fakeSecret}\n`);
+
+    await manager.updateIndex();
+    const summary = manager.getLastIndexUpdateSummary();
+    const badFailures = summary?.failures.filter((f) => f.relative_path === 'bad.md') ?? [];
+    expect(badFailures).toHaveLength(1);
+    expect(summary?.files_skipped).toBe(1);
+    const quarantineEntries = await listIngestQuarantine(defaultKb);
+    expect(quarantineEntries).toEqual([
+      expect.objectContaining({ relative_path: 'bad.md', retry_count: 1 }),
+    ]);
+  });
+
+  it('keeps KB sidecars and metadata-sidecar.jsonl intact when freshnessMismatchRebuild defers (#1510)', async () => {
+    const tempDir = await makeTempDir('kb-faiss-defer-sidecars-');
+    const kbDir = path.join(tempDir, 'kb');
+    const defaultKb = path.join(kbDir, 'default');
+    await fsp.mkdir(defaultKb, { recursive: true });
+    await fsp.writeFile(path.join(defaultKb, 'initial.md'), '# Initial\n\nStable document.\n');
+    const faissDir = path.join(tempDir, '.faiss');
+
+    process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    process.env.EMBEDDING_PROVIDER = 'huggingface';
+    process.env.HUGGINGFACE_API_KEY = 'test-key';
+
+    jest.resetModules();
+    const { FaissIndexManager } = await import('./FaissIndexManager.js');
+    const manager = new FaissIndexManager();
+    await manager.initialize();
+    await manager.updateIndex();
+
+    const sidecarHashPath = path.join(defaultKb, '.index', 'initial.md');
+    const sidecarChunkPath = path.join(defaultKb, '.index', 'initial.md.chunks.json');
+    const metadataSidecarPath = path.join(modelDirIn(faissDir), 'metadata-sidecar.jsonl');
+    await fsp.writeFile(
+      metadataSidecarPath,
+      `${JSON.stringify({ schema_version: 'kb.metadata-sidecar.v1', model_id: manager.modelId, total_chunks: 0 })}\n`,
+      'utf-8',
+    );
+
+    const freshnessFile = path.join(modelDirIn(faissDir), 'freshness.json');
+    const originalManifest = JSON.parse(await fsp.readFile(freshnessFile, 'utf-8')) as Record<string, unknown>;
+    await fsp.writeFile(
+      freshnessFile,
+      JSON.stringify({ ...originalManifest, filter_hash: '0'.repeat(64) }, null, 2),
+      'utf-8',
+    );
+
+    process.env.KB_REFRESH_QUIESCE_MS = '60000';
+    await fsp.writeFile(path.join(defaultKb, 'fresh.md'), '# Fresh\n\nNot quiescent yet.\n');
+
+    await manager.updateIndex();
+    expect(manager.getLastIndexUpdateSummary()?.status).toBe('success');
+    await expect(fsp.stat(sidecarHashPath)).resolves.toBeDefined();
+    await expect(fsp.stat(sidecarChunkPath)).resolves.toBeDefined();
+    await expect(fsp.stat(metadataSidecarPath)).resolves.toBeDefined();
+  });
 });

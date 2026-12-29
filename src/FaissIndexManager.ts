@@ -525,12 +525,18 @@ export class FaissIndexManager {
     await withSidecarLock(() => this.purgeStaleSidecarsLocked(reason));
   }
 
+  private async clearMetadataSidecarLocked(): Promise<void> {
+    await deleteMetadataSidecar(this.metadataSidecarPath());
+    this.metadataSidecarCache = null;
+    this.metadataSidecarMissingLogged = false;
+  }
+
+  private async invalidateMetadataSidecar(): Promise<void> {
+    await withSidecarLock(() => this.clearMetadataSidecarLocked());
+  }
+
   private async purgeStaleSidecarsLocked(reason: SidecarPurgeReason): Promise<void> {
-    await purgeStaleKbSidecars(this.modelId, reason, async () => {
-      await deleteMetadataSidecar(this.metadataSidecarPath());
-      this.metadataSidecarCache = null;
-      this.metadataSidecarMissingLogged = false;
-    });
+    await purgeStaleKbSidecars(this.modelId, reason, () => this.clearMetadataSidecarLocked());
   }
 
   private async purgePersistedIndexStore(reason: PersistedStorePurgeReason): Promise<void> {
@@ -543,6 +549,7 @@ export class FaissIndexManager {
       resolveActiveIndexFilePath: () => this.resolveActiveIndexFilePath(),
       purgePersistedIndexStore: (reason) => this.purgePersistedIndexStore(reason),
       purgeStaleSidecars: (reason) => this.purgeStaleSidecars(reason),
+      invalidateMetadataSidecar: () => this.invalidateMetadataSidecar(),
     });
   }
 
@@ -572,19 +579,26 @@ export class FaissIndexManager {
    */
   private async refreshMetadataSidecar(): Promise<void> {
     if (!this.faissIndex) return;
-    const entries = this.faissIndex.docstoreEntries();
-    const rows: MetadataSidecarRow[] = [];
-    for (const [docstoreId, document] of entries) {
-      const row = buildSidecarRowFromDocument(docstoreId, document);
-      if (row !== null) rows.push(row);
+    try {
+      const entries = this.faissIndex.docstoreEntries();
+      const rows: MetadataSidecarRow[] = [];
+      for (const [docstoreId, document] of entries) {
+        const row = buildSidecarRowFromDocument(docstoreId, document);
+        if (row !== null) rows.push(row);
+      }
+      const sidecarPath = this.metadataSidecarPath();
+      await withSidecarLock(() =>
+        writeMetadataSidecar({ sidecarPath, modelId: this.modelId, rows }),
+      );
+      this.metadataSidecarAllowedForLoadedStore = true;
+      this.metadataSidecarCache = null;
+      this.metadataSidecarMissingLogged = false;
+    } catch (error) {
+      // Issue #1496 — never leave a pre-save sidecar or cache alive after a
+      // failed refresh; equal totalChunks would short-circuit scoped queries.
+      await this.invalidateMetadataSidecar();
+      throw error;
     }
-    const sidecarPath = this.metadataSidecarPath();
-    await withSidecarLock(() =>
-      writeMetadataSidecar({ sidecarPath, modelId: this.modelId, rows }),
-    );
-    this.metadataSidecarAllowedForLoadedStore = true;
-    this.metadataSidecarCache = null;
-    this.metadataSidecarMissingLogged = false;
   }
 
   /**
@@ -1106,7 +1120,8 @@ export class FaissIndexManager {
                   `rebuilding the full FAISS index to avoid stale vectors from files that ` +
                   `are no longer ingestable.`,
           );
-          await this.purgeStaleSidecars(rebuildReason);
+          // Issue #1510 — defer purgeStaleSidecars(rebuildReason) until after
+          // the quiescence deferral check passes in updateIndex().
         } else if (freshnessCheck.status === 'unavailable') {
           logger.warn(
             `Freshness manifest for model ${this.modelId} is missing, unreadable, or ` +
@@ -1424,6 +1439,13 @@ export class FaissIndexManager {
         await this.updateIndex(undefined, opts);
         return;
       }
+      if (
+        freshnessMismatchRebuild &&
+        deferredNonQuiescentPaths.size === 0 &&
+        rebuildReason !== 'deleted_sources'
+      ) {
+        await this.purgeStaleSidecars(rebuildReason);
+      }
       if (requiresFullRebuild) {
         const hadIndexBeforeFullRebuild = this.faissIndex !== null;
         const deferredCountBeforeFullRebuild = deferredNonQuiescentPaths.size;
@@ -1437,6 +1459,11 @@ export class FaissIndexManager {
             'could not be updated incrementally without leaving stale vectors.',
         );
         for (const scan of indexableScans) {
+          // Issue #1510 — skip files that already failed in Loop 1 so they are
+          // not re-loaded, double-counted, or double-quarantined.
+          if (loaderFailurePaths.has(scan.filePath)) {
+            continue;
+          }
           const result = await loadAndChunkScannedFile(scan, {
             quiescence: {
               mode: 'stat-and-hash',
