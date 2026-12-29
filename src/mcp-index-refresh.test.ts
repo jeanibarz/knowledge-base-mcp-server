@@ -68,4 +68,17 @@ describe('IndexRefreshController committed snapshot cache (#1356)', () => {
     await controller['getCommittedSnapshot'](managers[1]);
     expect(loadsFor('model-1')).toBe(2);
   });
+
+  it('resolves absolute index symlink targets without prefixing modelDir (#1574)', async () => {
+    const modelDir = path.join(root, 'abs-model');
+    const externalTarget = path.join(root, 'external-indexes', 'index.v9');
+    await fsp.mkdir(modelDir, { recursive: true });
+    await fsp.mkdir(externalTarget, { recursive: true });
+    await fsp.symlink(externalTarget, path.join(modelDir, 'index'));
+    const manager = { modelId: 'abs-model', modelDir } as unknown as FaissIndexManager;
+
+    const snapshot = await controller['getCommittedSnapshot'](manager);
+    expect(snapshot).not.toBeNull();
+    expect(loadsFor('abs-model')).toBe(1);
+  });
 });

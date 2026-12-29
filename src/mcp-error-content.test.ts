@@ -61,9 +61,14 @@ describe('mcpErrorContent and canonical error classification (#1354)', () => {
 
   it('builds a plain-text MCP error result for ActiveModelResolutionError', () => {
     const err = new ActiveModelResolutionError('Run kb models add first.');
-    expect(activeModelResolutionErrorResult(err)).toEqual({
+    const result = activeModelResolutionErrorResult(err);
+    expect(result).toEqual({
       content: [{ type: 'text', text: 'Run kb models add first.' }],
       isError: true,
+    });
+    expect(canonicalErrorFromToolResult(result)).toEqual({
+      code: 'ACTIVE_MODEL_UNRESOLVED',
+      category: 'configuration',
     });
   });
 

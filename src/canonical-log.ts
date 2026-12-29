@@ -346,11 +346,24 @@ export function classifyCanonicalError(error: unknown): CanonicalError {
   return { code, category: categoryForCode(code) };
 }
 
+const canonicalErrorsByResult = new WeakMap<object, CanonicalError>();
+
+/**
+ * Attach structured canonical-log error metadata to an MCP tool result object
+ * without altering its wire JSON/text payload.
+ */
+export function attachCanonicalError<T extends object>(result: T, error: CanonicalError): T {
+  canonicalErrorsByResult.set(result, error);
+  return result;
+}
+
 export function canonicalErrorFromToolResult(result: {
   isError?: boolean;
   content?: Array<{ type: string; text?: string }>;
 }): CanonicalError | undefined {
   if (result.isError !== true) return undefined;
+  const attached = canonicalErrorsByResult.get(result);
+  if (attached !== undefined) return attached;
   const text = result.content?.find((entry) => entry.type === 'text' && typeof entry.text === 'string')?.text;
   if (text === undefined) return { code: 'INTERNAL', category: 'unknown' };
   try {

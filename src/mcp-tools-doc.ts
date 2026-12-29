@@ -27,6 +27,7 @@ interface FieldDoc {
 interface ZodCheckDef {
   check?: string;
   value?: number;
+  inclusive?: boolean;
   maximum?: number;
   minimum?: number;
   format?: string;
@@ -37,6 +38,7 @@ interface ZodDefView {
   format?: string;
   innerType?: unknown;
   element?: unknown;
+  options?: unknown[];
   entries?: Record<string, unknown>;
   checks?: Array<{ _zod?: { def?: ZodCheckDef } }>;
 }
@@ -75,10 +77,6 @@ function unwrap(type: unknown): { node: unknown; required: boolean } {
   return { node, required };
 }
 
-function baseTypeLabel(type: unknown): string {
-  return typeInfo(unwrap(type).node).type;
-}
-
 function typeInfo(node: unknown): { type: string; constraints: string[] } {
   const def = defOf(node);
   switch (def.type) {
@@ -96,8 +94,11 @@ function typeInfo(node: unknown): { type: string; constraints: string[] } {
       const constraints: string[] = [];
       for (const check of checkDefs(def)) {
         if (check.check === 'number_format' && check.format === 'safeint') isInt = true;
-        else if (check.check === 'greater_than') constraints.push(`min ${String(check.value)}`);
-        else if (check.check === 'less_than') constraints.push(`max ${String(check.value)}`);
+        else if (check.check === 'greater_than') {
+          constraints.push(check.inclusive === false ? `> ${String(check.value)}` : `min ${String(check.value)}`);
+        } else if (check.check === 'less_than') {
+          constraints.push(check.inclusive === false ? `< ${String(check.value)}` : `max ${String(check.value)}`);
+        }
       }
       return { type: isInt ? 'integer' : 'number', constraints };
     }
@@ -109,13 +110,27 @@ function typeInfo(node: unknown): { type: string; constraints: string[] } {
         constraints: [`one of: ${Object.values(def.entries ?? {}).map((value) => `\`${String(value)}\``).join(', ')}`],
       };
     case 'array': {
-      const element = baseTypeLabel(def.element);
+      const elementInfo = typeInfo(unwrap(def.element).node);
       const constraints: string[] = [];
       for (const check of checkDefs(def)) {
         if (check.check === 'max_length') constraints.push(`max ${check.maximum} items`);
         else if (check.check === 'min_length') constraints.push(`min ${check.minimum} items`);
       }
-      return { type: `array of ${element}`, constraints };
+      if (elementInfo.constraints.length > 0) {
+        constraints.push(`items: ${elementInfo.constraints.join(', ')}`);
+      }
+      return { type: `array of ${elementInfo.type}`, constraints };
+    }
+    case 'union': {
+      const options = (def.options ?? []).map((option) => typeInfo(unwrap(option).node));
+      if (options.length === 0) return { type: 'union', constraints: [] };
+      const constraints = options
+        .filter((opt) => opt.constraints.length > 0)
+        .map((opt) => `${opt.type}: ${opt.constraints.join(', ')}`);
+      return {
+        type: options.map((opt) => opt.type).join(' | '),
+        constraints,
+      };
     }
     default: {
       return { type: def.type ?? 'unknown', constraints: [] };
@@ -198,7 +213,7 @@ export function renderMcpToolsMarkdown(specs: McpToolSpec[]): string {
       '| --- | --- | --- | --- | --- |',
       ...fields.map(
         (field) =>
-          `| \`${field.name}\` | ${field.type} | ${field.required ? 'yes' : 'no'} | ${field.constraints.length ? tableCell(field.constraints.join('; ')) : '—'} | ${tableCell(field.description)} |`,
+          `| \`${field.name}\` | ${tableCell(field.type)} | ${field.required ? 'yes' : 'no'} | ${field.constraints.length ? tableCell(field.constraints.join('; ')) : '—'} | ${tableCell(field.description)} |`,
       ),
     );
   }

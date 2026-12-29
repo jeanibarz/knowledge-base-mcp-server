@@ -162,7 +162,7 @@ export class IndexRefreshController {
     let token: string;
     try {
       const target = await fsp.readlink(path.join(manager.modelDir, 'index'));
-      const st = await fsp.stat(path.join(manager.modelDir, target));
+      const st = await fsp.stat(path.resolve(manager.modelDir, target));
       token = `${target}:${st.ino}:${st.mtimeMs}`;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;

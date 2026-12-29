@@ -114,7 +114,7 @@ Compares retrieval-result churn across two persisted FAISS index versions for a 
 | --- | --- | --- | --- | --- |
 | `before` | string | yes | — | BEFORE index version number, relative directory, or absolute version directory. |
 | `after` | string | yes | — | AFTER index version number, relative directory, or absolute version directory. |
-| `queries` | array of string | yes | min 1 items; max 64 items | Plaintext queries to run against both index versions. |
+| `queries` | array of string | yes | min 1 items; max 64 items; items: max 8192 chars | Plaintext queries to run against both index versions. |
 | `model_name` | string | no | — | Optional registered embedding model id. If omitted, the active model is used. |
 | `knowledge_base_name` | string | no | — | Optional KB scope applied to every query. |
 | `top_k` | integer | no | min 1; max 100 | Top-K results per query. Default 10. |
@@ -160,7 +160,7 @@ Recommends which knowledge base ("shelf") — and which existing file inside it 
 | --- | --- | --- | --- | --- |
 | `topic` | string | yes | min 1 chars | The topic / one-line description to place. The server runs one cross-KB similarity search for this text and recommends the closest KB + file. |
 | `k` | integer | no | min 1; max 50 | Top-K cross-KB hits to consider when grouping. Default 20. |
-| `threshold` | number | no | min 0 | Confidence cutoff (a distance; lower = closer). A best-file score BELOW this is a high-confidence existing target; above it, no existing_target is returned. Default 1.0. |
+| `threshold` | number | no | > 0 | Confidence cutoff (a distance; lower = closer). A best-file score BELOW this is a high-confidence existing target; above it, no existing_target is returned. Default 1.0. |
 | `model_name` | string | no | — | Override the active embedding model for this call (RFC 013). Defaults to the active model. |
 
 ## `export_citations`
@@ -169,7 +169,7 @@ Exports a bibliography (BibTeX, CSL-JSON, plain text, or RIS) for one or more no
 
 | Field | Type | Required | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `selector` | union | yes | — | The note(s) to cite: a chunk id (e.g. "alpha/papers/x.md#L42-L78") or kb:// URI from a prior retrieve_knowledge/find_related result, or a KB-relative path such as "research/papers/example.md" (a line/chunk fragment is accepted but only identifies the containing note). Pass an array of such selectors to emit ONE merged bibliography — BibTeX/RIS records concatenated and deduped by cite key, a single combined CSL-JSON array, or one text line per note. Selectors resolve in order; if any fails to resolve the whole call errors (no partial output), mirroring `kb cite`. |
+| `selector` | string \| array of string | yes | string: min 1 chars; array of string: min 1 items, items: min 1 chars | The note(s) to cite: a chunk id (e.g. "alpha/papers/x.md#L42-L78") or kb:// URI from a prior retrieve_knowledge/find_related result, or a KB-relative path such as "research/papers/example.md" (a line/chunk fragment is accepted but only identifies the containing note). Pass an array of such selectors to emit ONE merged bibliography — BibTeX/RIS records concatenated and deduped by cite key, a single combined CSL-JSON array, or one text line per note. Selectors resolve in order; if any fails to resolve the whole call errors (no partial output), mirroring `kb cite`. |
 | `format` | enum | no | one of: `bibtex`, `csl-json`, `text`, `ris` | Output format for the citation(s). "bibtex" (default) emits BibTeX entries, "csl-json" a CSL-JSON array, "text" a one-line plain-text reference per note, "ris" RIS records for EndNote/Zotero/Mendeley/RefWorks import. |
 
 ## `add_document`

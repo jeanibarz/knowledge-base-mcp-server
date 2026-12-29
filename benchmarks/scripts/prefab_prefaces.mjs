@@ -42,6 +42,11 @@ for (const required of ['dataset', 'corpus']) {
 }
 const dataset = args.dataset;
 const fileConcurrency = Number(args['file-concurrency'] ?? 16);
+if (!Number.isSafeInteger(fileConcurrency) || fileConcurrency < 1) {
+  throw new Error(
+    `--file-concurrency must be a positive safe integer, got ${JSON.stringify(args['file-concurrency'])}`,
+  );
+}
 
 const kbRoot = process.env.KNOWLEDGE_BASES_ROOT_DIR;
 const faissPath = process.env.FAISS_INDEX_PATH;

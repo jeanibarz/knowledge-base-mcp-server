@@ -160,6 +160,30 @@ describe('withSpan', () => {
       expect(span.ended).toBe(true);
     });
 
+    it('ends the span and records ERROR when applying initial attributes throws (#1574)', async () => {
+      const { tracer, spans } = makeFakeTracer();
+      const throwingTracer: OtelTracerLike = {
+        startActiveSpan(name, fn) {
+          return tracer.startActiveSpan(name, (span) => fn({
+            ...span,
+            setAttribute() {
+              throw new Error('setAttribute boom');
+            },
+          }));
+        },
+      };
+      setOtelTracerForTesting(throwingTracer);
+
+      await expect(
+        withSpan('kb.ask', { 'kb.k': 8 }, async () => 'unreachable'),
+      ).rejects.toThrow('setAttribute boom');
+
+      expect(spans).toHaveLength(1);
+      expect(spans[0].ended).toBe(true);
+      expect(spans[0].status).toEqual({ code: 2, message: 'setAttribute boom' });
+      expect(spans[0].exceptions[0]?.message).toBe('setAttribute boom');
+    });
+
     it('only records the attributes passed in — never arbitrary payloads', async () => {
       const { tracer, spans } = makeFakeTracer();
       setOtelTracerForTesting(tracer);
