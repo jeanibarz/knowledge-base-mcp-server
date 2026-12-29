@@ -47,6 +47,9 @@ describe('classifyOpenAiEndpoint', () => {
     'http://172.32.0.1/v1',
     'http://8.8.8.8/v1',
     'http://[::ffff:8.8.8.8]:8080/v1',
+    'http://[fc::1]/v1',
+    'http://[fd::1]/v1',
+    'http://[fe8::1]/v1',
     'not a url',
   ])('treats %s as a custom (non-OpenAI, non-local) endpoint', (url) => {
     expect(classifyOpenAiEndpoint(url)).toBe('custom');

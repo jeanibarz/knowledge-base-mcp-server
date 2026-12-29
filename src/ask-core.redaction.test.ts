@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import * as path from 'path';
 import {
   executeAsk,
+  packAskContext,
   redactOutboundMessages,
   resolveOutboundRedactionEnabled,
   type AskExecutionArgs,
   type RunAskCoreDeps,
 } from './ask-core.js';
+import { AnswerCache } from './ask-answer-cache.js';
 import { logger } from './logger.js';
 import { nowMs } from './timing-core.js';
 
@@ -249,5 +251,63 @@ describe('resolveOutboundRedactionEnabled — remote endpoint detection (issue #
         { KB_LLM_ENDPOINT: 'http://127.0.0.1:8080/x', KB_ASK_REDACT_OUTBOUND: 'on' } as NodeJS.ProcessEnv,
       ),
     ).toBe(true);
+  });
+});
+
+describe('answer-cache redaction summary and truncation slack (#1570)', () => {
+  const savedEnv = { ...process.env };
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, savedEnv);
+  });
+
+  it('preserves redaction.enabled=true on answer-cache hits', async () => {
+    const fsp = await import('fs/promises');
+    const os = await import('os');
+    const indexPath = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-redaction-cache-'));
+    try {
+      process.env.KB_ASK_REDACT_OUTBOUND = 'on';
+      const capture: { messages?: Array<{ role: string; content: string }> } = {};
+      const answerCache = new AnswerCache({ enabled: true, indexPath });
+      const deps = { ...buildDeps(capture), answerCache };
+      const args = baseArgs();
+
+      const miss = await executeAsk(args, deps, nowMs());
+      expect(miss.timing?.cache).toBe('miss');
+      expect(miss.redaction.enabled).toBe(true);
+
+      const hit = await executeAsk(args, deps, nowMs());
+      expect(hit.timing?.cache).toBe('hit');
+      expect(hit.redaction.enabled).toBe(true);
+    } finally {
+      await fsp.rm(indexPath, { recursive: true, force: true });
+    }
+  });
+
+  it('reserves 1-char header-newline slack when truncating plain-text chunks', () => {
+    const baseMeta = { path: 'a.md' };
+    const baseHeader = `Snippet 1\nScore: 0.1\nMetadata: ${JSON.stringify(baseMeta)}\nContent:`;
+    const padLen = (4 - (baseHeader.length % 4)) % 4;
+    const meta = { path: `${'a'.repeat(1 + padLen)}.md` };
+    const header = `Snippet 1\nScore: 0.1\nMetadata: ${JSON.stringify(meta)}\nContent:`;
+    expect(header.length % 4).toBe(0);
+
+    const budgetTokens = header.length / 4 + 10;
+    const packed = packAskContext(
+      [
+        {
+          content: 'w'.repeat(200),
+          metadata: meta,
+          score: 0.1,
+        },
+      ],
+      budgetTokens,
+    );
+    expect(packed.payload.included_chunks).toBe(1);
+    expect(packed.payload.truncated_chunks).toBe(1);
+    expect(packed.payload.excluded_chunks).toBe(0);
   });
 });
