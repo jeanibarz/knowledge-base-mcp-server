@@ -141,7 +141,7 @@ const EXPORTED_BOOLEAN_PARSERS: Record<string, BooleanParserCase> = {
   KB_ASK_REDACT_OUTBOUND: {
     parse: (raw) => resolveLlmOutboundRedactionEnabled({ KB_ASK_REDACT_OUTBOUND: raw }, 'http://127.0.0.1:8080/v1'),
     defaultValue: false,
-    onUnknown: false,
+    onUnknown: true,
   },
   KB_ASK_CACHE: {
     parse: (raw) => isAskCacheEnabled(raw),

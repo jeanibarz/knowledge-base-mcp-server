@@ -822,12 +822,19 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'authorization_header',
-    /\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"'`,;]+)/gi,
+    /\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`,;]+)/gi,
     (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'cookie_header',
     /^([ \t]*(?:Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gim,
+    (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
+  );
+  apply(
+    'cookie_header',
+    // Quoted inline Cookie/Set-Cookie headers (e.g. `curl -H "Cookie: a=1; session=..."`).
+    // Unquoted mid-line prose (`see Cookie: session=abc`) stays outside `cookie_header`.
+    /((?<delim>\\"|["'])(?:Cookie|Set-Cookie)[ \t]*:[ \t]*)(?![ \t]*\[REDACTED\][ \t]*\k<delim>)((?:(?!\k<delim>)(?:\\.|[^\\\r\n]))+)(?=\k<delim>)/gi,
     (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
@@ -865,10 +872,10 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'dotenv_secret',
-    // Case-sensitive bare ALL_CAPS PRIVATE_KEY= assignments (#1563). Keeping
-    // this separate from the case-insensitive prefixed rule avoids swallowing
-    // trailing prose on lowercase `private_key=...` lines.
-    /^([ \t]*(?:export\s+)?PRIVATE_KEY[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gm,
+    // Case-sensitive bare ALL_CAPS dotenv secret assignments (#1563, #1572).
+    // Keeping this separate from the case-insensitive prefixed rule avoids
+    // swallowing trailing prose on lowercase `password=...` / `api_key=...` lines.
+    /^([ \t]*(?:export\s+)?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gm,
     (_match, prefix, quote) =>
       quote ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}` : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
@@ -910,7 +917,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'bearer_token',
-    /\b(Bearer\s+)([A-Za-z0-9._~+/-]{12,})\b/g,
+    /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})(?![A-Za-z0-9._~+/=-])/g,
     (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   // Multi-line private-key blocks (PEM / OpenSSH / PKCS#8). Redact the whole

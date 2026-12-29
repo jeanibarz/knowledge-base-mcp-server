@@ -268,7 +268,10 @@ function shouldSkipSecretMatch(category: SecretFindingCategory, match: RegExpMat
       if (rawVal.length < MIN_COOKIE_SECRET_LENGTH) continue;
       if (isPlaceholderTemplateOrLiteral(rawVal)) continue;
       if (/placeholder|example|redacted|your[-_]/i.test(rawVal)) continue;
-      if (shannonEntropy(rawVal) >= MIN_SECRET_ENTROPY) return false;
+      // Shannon entropy is bounded above by log2(length), so 8-11 char real
+      // session cookies (e.g. 10 distinct chars, max ~3.32) can never hit 3.5.
+      const minEntropy = Math.min(MIN_SECRET_ENTROPY, Math.log2(rawVal.length) - 0.5);
+      if (shannonEntropy(rawVal) >= minEntropy) return false;
     }
     return true;
   }

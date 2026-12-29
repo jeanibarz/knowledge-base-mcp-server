@@ -386,4 +386,10 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('password: [REDACTED] trailing prose')).toEqual([]);
     expect(detectSecretsInText('SECRET=[REDACTED]aaaaaaaaaaaa')).toEqual([]);
   });
+
+  it('uses a length-aware entropy floor for 8-11 char session cookies (#1572)', () => {
+    expect(detectSecretsInText('Cookie: sid=a1b2c3d4e5').map((f) => f.category)).toContain('cookie_header');
+    expect(detectSecretsInText('Cookie: session=abcdefghijk').map((f) => f.category)).toContain('cookie_header');
+    expect(detectSecretsInText('Cookie: sid=abababab')).toEqual([]);
+  });
 });

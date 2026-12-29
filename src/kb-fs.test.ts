@@ -407,6 +407,20 @@ describe('KB_EXTERNAL_SHELF_ROOTS (#1088)', () => {
     });
   });
 
+  it('does not let an invalid-name external alias shadow a valid alias (#1572)', async () => {
+    await withLayout(async ({ rootDir, allowed }) => {
+      await fsp.symlink(path.join(allowed, 'eng'), path.join(rootDir, 'AAA-alias'), 'dir');
+      await fsp.symlink(path.join(allowed, 'eng'), path.join(rootDir, 'bbb-valid'), 'dir');
+      process.env.KB_EXTERNAL_SHELF_ROOTS = allowed;
+      expect(await listResolvableKnowledgeBases(rootDir)).toContain('bbb-valid');
+      const listing = await listKnowledgeBaseDocuments({ rootDir });
+      expect(listing.documents.map((d) => `${d.kbName}/${d.relativePath}`).sort()).toEqual([
+        'bbb-valid/note.md',
+        'local/a.md',
+      ]);
+    });
+  });
+
   it('ignores broad allowlist entries (/, ancestors of the root) and unreadable ones without throwing', async () => {
     await withLayout(async ({ rootDir, allowed, other }) => {
       await fsp.symlink(path.join(other, 'bad'), path.join(rootDir, 'evil'), 'dir');

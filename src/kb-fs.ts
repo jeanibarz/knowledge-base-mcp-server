@@ -163,6 +163,7 @@ export async function dropExternalShelfAliases(rootDir: string, names: string[])
   const seen = new Map<string, string>();
   const dropped = new Set<string>();
   for (const name of [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (!isValidKbName(name)) continue;
     if (!(await isExternalShelfLink(rootDir, name))) continue;
     let real: string;
     try {

@@ -113,6 +113,9 @@ function isBlockedIPv6(raw: string): boolean {
     return true; // 64:ff9b:1::/48 local-use NAT64 (RFC 8215)
   }
   if (b[0] === 0x20 && b[1] === 0x02) return isBlockedIPv4(v4At(2)); // 2002::/16 6to4
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) {
+    return true; // 2001::/32 Teredo (RFC 4380)
+  }
   const head = (b[0] << 8) | b[1];
   if (head >= 0xfe80 && head <= 0xfebf) return true; // fe80::/10 — link-local
   if (head >= 0xfc00 && head <= 0xfdff) return true; // fc00::/7 — unique-local
