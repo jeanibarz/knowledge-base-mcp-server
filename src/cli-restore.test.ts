@@ -345,4 +345,39 @@ describe('kb restore', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('resolves symlinked ancestors when FAISS_INDEX_PATH does not exist yet (#1528)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-restore-missing-faiss-symlink-'));
+    try {
+      const realRoot = path.join(tmp, 'real-root');
+      const aliasRoot = path.join(tmp, 'alias-root');
+      const faissTarget = path.join(realRoot, 'faiss-root');
+      const faissAlias = path.join(aliasRoot, 'faiss-root');
+      await fsp.mkdir(path.join(faissTarget, 'inside'), { recursive: true });
+      await fsp.symlink(realRoot, aliasRoot, 'dir');
+
+      const realFsPromises = await import('fs/promises');
+      const origRealpath = realFsPromises.realpath;
+      jest.resetModules();
+      jest.doMock('fs/promises', () => ({
+        ...realFsPromises,
+        realpath: jest.fn(async (p: Parameters<typeof realFsPromises.realpath>[0]) => {
+          if (String(p) === path.resolve(faissAlias)) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          }
+          return origRealpath(p);
+        }),
+      }));
+      try {
+        const { restore } = await freshModules(faissAlias);
+        await expect(restore.restoreBackup({ fromDir: path.join(faissTarget, 'inside') }))
+          .rejects.toThrow(/unsafe restore source/);
+      } finally {
+        jest.dontMock('fs/promises');
+        jest.resetModules();
+      }
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -27,6 +27,7 @@ import {
 } from './faiss-store-layout.js';
 import { HNSW_INDEX_FILENAME } from './hnsw-index-adapter.js';
 import {
+  indexTypeFilePath,
   modelDir,
   modelsRoot,
   readModelIndexStorage,
@@ -276,10 +277,8 @@ async function verifyModelVersions(args: {
   denseChunksByKb: Record<string, number>;
 }): Promise<void> {
   let storage;
-  let modelIndexType: SearchIndexType;
   try {
     storage = await readModelIndexStorage(args.modelId);
-    modelIndexType = await readStoredIndexType(args.modelId);
   } catch (err) {
     args.findings.push({
       severity: 'corruption',
@@ -288,6 +287,18 @@ async function verifyModelVersions(args: {
       detail: (err as Error).message,
     });
     return;
+  }
+
+  let modelIndexType: SearchIndexType | null = null;
+  try {
+    modelIndexType = await readStoredIndexType(args.modelId);
+  } catch (err) {
+    args.findings.push({
+      severity: 'corruption',
+      code: 'INDEX_TYPE_UNREADABLE',
+      path: indexTypeFilePath(args.modelId),
+      detail: (err as Error).message,
+    });
   }
 
   const selected = storage.versions.filter((version) => args.allVersions || version.active);
@@ -326,7 +337,7 @@ async function verifyVersionDir(
   version: string,
   active: boolean,
   versionPath: string,
-  modelIndexType: SearchIndexType,
+  modelIndexType: SearchIndexType | null,
   findings: IntegrityFinding[],
 ): Promise<IntegrityVersionReport> {
   const docstorePath = path.join(versionPath, 'docstore.json');
@@ -360,7 +371,7 @@ async function verifyVersionDir(
 
   const indexFilename = manifest !== null
     ? indexFilenameForManifest(manifest)
-    : indexFilenameForBackend(backendForIndexType(modelIndexType));
+    : indexFilenameForBackend(backendForIndexType(modelIndexType ?? 'flat'));
   const indexPath = path.join(versionPath, indexFilename);
 
   report.faiss_sha256 = await verifyHashedFile({
