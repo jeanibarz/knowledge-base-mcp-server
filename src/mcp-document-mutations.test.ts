@@ -6,6 +6,7 @@ import * as path from 'path';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import { KB_WRITE_POLICY_FILENAME } from './kb-write-policy.js';
+import * as fileMutation from './file-mutation.js';
 import { withWriteLock, writeLockPathFor } from './write-lock.js';
 import {
   __setDocumentMutationTestHooksForTests,
@@ -1152,6 +1153,30 @@ describe('mcp-document-mutations', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     }, 15000);
+
+    it('falls back to atomic rewrite on EEXIST when policy allows rewrites (#1529)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-eexist-rewrite-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      const target = path.join(tempDir, 'alpha', 'race.md');
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const createSpy = jest.spyOn(fileMutation, 'createFileAtomically').mockImplementationOnce(async () => {
+        await fsp.writeFile(target, 'CONCURRENT', 'utf-8');
+        throw Object.assign(new Error('file already exists'), { code: 'EEXIST' });
+      });
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'race.md', content: 'WINNER' },
+          context,
+        );
+        expect(result.isError).toBeUndefined();
+        expect(createSpy).toHaveBeenCalledTimes(1);
+        await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('WINNER');
+      } finally {
+        createSpy.mockRestore();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
 
     it('rejects handleAddDocument when policy flips to deny while waiting on the document write lock (#1499)', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-flip-'));

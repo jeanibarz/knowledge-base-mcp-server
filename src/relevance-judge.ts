@@ -73,6 +73,7 @@ interface RawJudgeResponse {
 }
 
 const STOP_WORDS = new Set([
+  // English
   'about',
   'after',
   'again',
@@ -93,6 +94,66 @@ const STOP_WORDS = new Set([
   'this',
   'with',
   'would',
+  // Russian (3+ chars; shorter Cyrillic terms are already filtered below)
+  'без',
+  'был',
+  'была',
+  'были',
+  'быть',
+  'ваш',
+  'ведь',
+  'все',
+  'всё',
+  'где',
+  'даже',
+  'для',
+  'его',
+  'еще',
+  'ещё',
+  'если',
+  'есть',
+  'здесь',
+  'или',
+  'как',
+  'когда',
+  'кто',
+  'либо',
+  'между',
+  'над',
+  'наш',
+  'нет',
+  'один',
+  'она',
+  'они',
+  'оно',
+  'очень',
+  'перед',
+  'под',
+  'после',
+  'потому',
+  'при',
+  'про',
+  'свой',
+  'себя',
+  'так',
+  'также',
+  'там',
+  'только',
+  'тут',
+  'уже',
+  'хотя',
+  'чем',
+  'что',
+  'чтоб',
+  'чтобы',
+  'эта',
+  'эти',
+  'этих',
+  'это',
+  'этого',
+  'этой',
+  'этом',
+  'этот',
 ]);
 
 export async function judgeRelevance(options: RelevanceJudgeOptions): Promise<RelevanceJudgeResult> {
@@ -313,6 +374,8 @@ function contentTermsForOverlap(content: string): Set<string> {
 }
 
 const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const CJK_CONTENT_CHAR_RE = /[\p{Script=Han}\p{Script=Katakana}]/u;
 
 function tokenize(input: string): string[] {
   const normalized = input.normalize('NFKC').toLowerCase();
@@ -320,13 +383,22 @@ function tokenize(input: string): string[] {
   const terms: string[] = [];
   for (const term of matches) {
     if (STOP_WORDS.has(term)) continue;
-    if (term.length < 3 && !/[^\x00-\x7f]/.test(term)) continue;
-    terms.push(term);
+    // Keep 2-character CJK words containing kanji/katakana, while requiring >= 3
+    // chars for spaced scripts so short non-ASCII function words (e.g. Russian
+    // "не") and pure-hiragana particles cannot satisfy the unsupported-drop guard.
+    if (term.length < 3 && !CJK_CONTENT_CHAR_RE.test(term)) continue;
+    if (term.length >= 3 || CJK_CHAR_RE.test(term)) {
+      terms.push(term);
+    }
     // Unspaced CJK scripts produce whole-sentence runs; add overlapping bigrams
-    // so quoting a multi-character phrase from the candidate counts as overlap.
+    // that contain at least one kanji/katakana character so quoting a real phrase
+    // counts as overlap while pure-hiragana grammar (particles, copulas, endings)
+    // does not weaken the unsupported-drop guard.
     for (const run of term.match(CJK_RUN_RE) ?? []) {
       for (let i = 0; i + 1 < run.length; i += 1) {
-        terms.push(run.slice(i, i + 2));
+        const bigram = run.slice(i, i + 2);
+        if (!CJK_CONTENT_CHAR_RE.test(bigram) || STOP_WORDS.has(bigram)) continue;
+        terms.push(bigram);
       }
     }
   }

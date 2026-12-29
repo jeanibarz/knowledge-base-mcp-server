@@ -251,6 +251,51 @@ describe('normalizeJudgeResponse — drop→keep downgrade (hallucinated drop gu
       ]);
     }
   });
+
+  it('downgrades drops whose Russian or Japanese reasons share only stop words or short function words (#1529)', () => {
+    const ruCandidate = {
+      id: 'cand-ru',
+      content: 'Это не руководство по настройке базы данных, но там есть детали.',
+      metadata: {},
+    };
+    const ruResult = normalizeJudgeResponse(
+      response(JSON.stringify({
+        overall: 'partial',
+        verdicts: [{ id: 'cand-ru', decision: 'drop', reason: 'не по это но' }],
+      })),
+      [ruCandidate],
+    );
+    expect(ruResult.verdicts).toEqual([
+      { id: 'cand-ru', decision: 'keep', reason: 'не по это но', downgraded: true },
+    ]);
+
+    const jaCandidate = {
+      id: 'cand-ja',
+      content: 'これは重要な設定ですが、この手順ではありません。',
+      metadata: {},
+    };
+    const jaResult = normalizeJudgeResponse(
+      response(JSON.stringify({
+        overall: 'partial',
+        verdicts: [{ id: 'cand-ja', decision: 'drop', reason: 'これはありません' }],
+      })),
+      [jaCandidate],
+    );
+    expect(jaResult.verdicts).toEqual([
+      { id: 'cand-ja', decision: 'keep', reason: 'これはありません', downgraded: true },
+    ]);
+
+    const jaRealOverlap = normalizeJudgeResponse(
+      response(JSON.stringify({
+        overall: 'partial',
+        verdicts: [{ id: 'cand-ja', decision: 'drop', reason: '設定の話題ではない' }],
+      })),
+      [jaCandidate],
+    );
+    expect(jaRealOverlap.verdicts).toEqual([
+      { id: 'cand-ja', decision: 'drop', reason: '設定の話題ではない' },
+    ]);
+  });
 });
 
 describe('normalizeJudgeResponse — no-loss invariant (missing verdicts)', () => {

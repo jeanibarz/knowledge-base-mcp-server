@@ -344,7 +344,25 @@ async function writeDocumentCreateNoOverwrite(
       surface: 'mcp',
       operation: 'rewrite',
     });
-    throw error;
+    // A non-locking writer may have created the target between our existence
+    // check and hard-link. When rewrite is allowed, replace it atomically
+    // after re-verifying the resolved path stays inside kbDir and is a file.
+    const kbReal = await fsp.realpath(kbDir);
+    let target: string;
+    let stat: Awaited<ReturnType<typeof fsp.stat>>;
+    try {
+      target = await fsp.realpath(documentPath);
+      stat = await fsp.stat(target);
+    } catch (statError: unknown) {
+      if (isMissingPathError(statError)) throw error;
+      throw statError;
+    }
+    const kbPrefix = kbReal.endsWith(path.sep) ? kbReal : `${kbReal}${path.sep}`;
+    if (!target.startsWith(kbPrefix) || !stat.isFile()) {
+      throw error;
+    }
+    await writeFileAtomicDurable(target, content, { encoding: 'utf-8', mode: stat.mode });
+    if (target !== documentPath) deadSourceGuard.invalidate(target);
   }
   await syncDirectoryBestEffort(path.dirname(documentPath));
 }
