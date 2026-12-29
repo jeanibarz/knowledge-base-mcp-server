@@ -300,10 +300,12 @@ function performanceNow(): number {
  */
 export async function withSidecarLock<T>(action: () => Promise<T>): Promise<T> {
   const targetPath = sidecarLockTargetPathFor();
-  await fsp.mkdir(targetPath, { recursive: true });
   const lockfilePath = sidecarLockPathFor();
   let release: (() => Promise<void>) | null = null;
   try {
+    // Keep target mkdir inside the fail-open try so a pre-existing read-only
+    // FAISS_INDEX_PATH still degrades cleanly with a warning instead of throwing.
+    await fsp.mkdir(targetPath, { recursive: true });
     // Issue #1545 — proper-lockfile keys its in-memory `locks` map by the
     // canonical `file` path rather than `options.lockfilePath`. Lock a
     // dedicated target directory so overlapping withWriteLock(FAISS_INDEX_PATH)
