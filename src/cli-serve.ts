@@ -12,6 +12,7 @@ import {
   isMetricsExportEnabled,
   OPENMETRICS_CONTENT_TYPE,
 } from './config/metrics-export.js';
+import { MAX_SETTIMEOUT_MS } from './config/provider.js';
 import {
   daemonUrlFromEnv,
   daemonEndpointFromEnv,
@@ -217,7 +218,7 @@ export interface ResidentDaemon {
  * `setTimeout` stores the delay in a signed 32-bit integer, so any value above
  * `2^31 - 1` (~24.8 days) overflows and fires after 1ms instead.
  */
-export const MAX_IDLE_TIMEOUT_MS = 2_147_483_647;
+export const MAX_IDLE_TIMEOUT_MS = MAX_SETTIMEOUT_MS;
 
 const DEFAULT_SERVE_ARGS: ServeArgs = {
   host: '127.0.0.1',
