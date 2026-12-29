@@ -72,6 +72,11 @@ async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
 
   const hasOldIndex = await pathExists(oldIndexDir);
   const hasOldModel = await pathExists(oldModelFile);
+  // Avoid reading active.txt when no legacy files exist, so callers like
+  // `kb models list`/`remove` can report unreadable/malformed active.txt themselves.
+  if (!hasOldIndex && !hasOldModel) {
+    return;
+  }
   const hasNewModels = await pathExists(newModelsDir);
   const migrationCompleted = hasNewModels && (await hasCompletedMigrationTarget());
 

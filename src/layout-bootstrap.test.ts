@@ -231,4 +231,16 @@ describe('layout-bootstrap (#1351)', () => {
       await release();
     }
   });
+
+  it('does not read active.txt when no legacy faiss.index or model_name.txt exists (#1568)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    await fsp.mkdir(path.join(faissDir, 'models', modelId), { recursive: true });
+    await fsp.writeFile(path.join(faissDir, 'models', modelId, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+    // Unreadable directory active.txt must be left for callers (e.g. kb models list/remove).
+    await fsp.mkdir(path.join(faissDir, 'active.txt'));
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    await expect(bootstrapLayout()).resolves.toBeUndefined();
+  });
 });
