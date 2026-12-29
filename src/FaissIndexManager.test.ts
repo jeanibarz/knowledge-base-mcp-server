@@ -6873,7 +6873,7 @@ describe('RFC 024 P4 regression guards', () => {
     jest.resetModules();
   });
 
-  it('preserves skipFreshnessManifestWrite asymmetry between freshnessMismatchRebuild and forceReindex deferrals', async () => {
+  it('skips freshness.json rewrite for both freshnessMismatchRebuild and forceReindex deferrals (#1559)', async () => {
     const tempDir = await makeTempDir('kb-faiss-defer-asym-');
     const kbDir = path.join(tempDir, 'kb');
     const defaultKb = path.join(kbDir, 'default');
@@ -6912,12 +6912,12 @@ describe('RFC 024 P4 regression guards', () => {
     };
     expect(afterMismatchDefer.filter_hash).toBe(sentinelHash);
 
-    // forceReindex deferral leaves skipFreshnessManifestWrite = false.
+    // forceReindex deferral also sets skipFreshnessManifestWrite = true (#1559).
     await manager.updateIndex(undefined, { force: true });
     const afterForceDefer = JSON.parse(await fsp.readFile(freshnessFile, 'utf-8')) as {
       filter_hash: string;
     };
-    expect(afterForceDefer.filter_hash).not.toBe(sentinelHash);
+    expect(afterForceDefer.filter_hash).toBe(sentinelHash);
   });
 
   it('does not overwrite nested global failed summary when delegatedToGlobal throws (#1229)', async () => {

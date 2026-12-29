@@ -1403,6 +1403,7 @@ export class FaissIndexManager {
         runSummary.index_mutated = false;
         shouldPurgePersistedIndexIfEmpty = false;
         skipFallbackBuild = true;
+        skipFreshnessManifestWrite = true;
         requiresFullRebuild = false;
         changedFileDocuments.length = 0;
         metadataOnlyFileUpdates.length = 0;
