@@ -3,6 +3,7 @@ import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import * as properLockfile from 'proper-lockfile';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import type { FaissIndexManager } from './FaissIndexManager.js';
 import { KB_WRITE_POLICY_FILENAME } from './kb-write-policy.js';
@@ -1230,6 +1231,103 @@ describe('mcp-document-mutations', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    itSymlink('acquires the resolved target lock during EEXIST symlink overwrite and rollback (#1556)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-eexist-target-lock-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      const linkPath = path.join(tempDir, 'alpha', 'race.md');
+      const realTarget = path.join(tempDir, 'alpha', 'other.md');
+      const thirdTarget = path.join(tempDir, 'alpha', 'third.md');
+      await fsp.writeFile(realTarget, 'OTHER_ORIG', 'utf-8');
+      await fsp.writeFile(thirdTarget, 'THIRD', 'utf-8');
+      const targetLockPath = await documentMutationLockPath(realTarget);
+      const targetLockTarget = targetLockPath.slice(0, -'.lock'.length);
+      await fsp.mkdir(path.dirname(targetLockTarget), { recursive: true });
+
+      const lockTarget = async (): Promise<() => Promise<void>> =>
+        properLockfile.lock(targetLockTarget, {
+          stale: 30_000,
+          realpath: false,
+          lockfilePath: targetLockPath,
+        });
+
+      const { manager, updateIndex } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+
+      let releaseOverwriteLock: (() => Promise<void>) | undefined;
+      let overwriteTimerDone: Promise<void> | undefined;
+      let overwriteReleaseMs = 0;
+      let overwriteFinishedAt = 0;
+      let releaseRollbackLock: (() => Promise<void>) | undefined;
+      let rollbackTimerDone: Promise<void> | undefined;
+      let rollbackReleaseMs = 0;
+      const createSpy = jest.spyOn(fileMutation, 'createFileAtomically').mockImplementationOnce(async () => {
+        await fsp.symlink(realTarget, linkPath);
+        // Hold `other.md`'s lock while mutating it; the EEXIST fallback must wait
+        // for this lock before snapshotting and overwriting `other.md`.
+        releaseOverwriteLock = await lockTarget();
+        overwriteTimerDone = new Promise<void>((resolve) => {
+          setTimeout(() => {
+            void (async () => {
+              try {
+                await fsp.writeFile(realTarget, 'OTHER_CONCURRENT', 'utf-8');
+                overwriteReleaseMs = Date.now();
+              } finally {
+                await releaseOverwriteLock?.().catch(() => {});
+                releaseOverwriteLock = undefined;
+                resolve();
+              }
+            })();
+          }, 150);
+        });
+        throw Object.assign(new Error('file already exists'), { code: 'EEXIST' });
+      });
+      updateIndex.mockImplementationOnce(async () => {
+        overwriteFinishedAt = Date.now();
+        // Repoint race.md away from other.md so locking documentPath would NOT
+        // lock other.md during rollback, then hold other.md's lock across rollback.
+        await fsp.unlink(linkPath);
+        await fsp.symlink(thirdTarget, linkPath);
+        releaseRollbackLock = await lockTarget();
+        rollbackTimerDone = new Promise<void>((resolve) => {
+          setTimeout(() => {
+            void (async () => {
+              try {
+                await fsp.writeFile(realTarget, 'OTHER_DIRECT', 'utf-8');
+                rollbackReleaseMs = Date.now();
+              } finally {
+                await releaseRollbackLock?.().catch(() => {});
+                releaseRollbackLock = undefined;
+                resolve();
+              }
+            })();
+          }, 150);
+        });
+        throw new Error('index boom');
+      });
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'race.md', content: 'WINNER' },
+          context,
+        );
+        const finishedAt = Date.now();
+        expect(result.isError).toBe(true);
+        expect(overwriteReleaseMs).toBeGreaterThan(0);
+        expect(overwriteFinishedAt).toBeGreaterThanOrEqual(overwriteReleaseMs);
+        expect(rollbackReleaseMs).toBeGreaterThan(0);
+        expect(finishedAt).toBeGreaterThanOrEqual(rollbackReleaseMs);
+        await expect(fsp.readFile(realTarget, 'utf-8')).resolves.toBe('OTHER_DIRECT');
+        await expect(fsp.readFile(thirdTarget, 'utf-8')).resolves.toBe('THIRD');
+        expect(parseTextPayload(result).error.rollback.message).toContain('left the document untouched');
+      } finally {
+        await overwriteTimerDone;
+        await rollbackTimerDone;
+        await releaseOverwriteLock?.().catch(() => {});
+        await releaseRollbackLock?.().catch(() => {});
+        createSpy.mockRestore();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    }, 15000);
 
     it('rejects handleAddDocument when policy flips to deny while waiting on the document write lock (#1499)', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-flip-'));

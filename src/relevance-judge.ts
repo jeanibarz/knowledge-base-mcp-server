@@ -374,8 +374,12 @@ function contentTermsForOverlap(content: string): Set<string> {
 }
 
 const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
-const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const CJK_CONTENT_CHAR_RE = /[\p{Script=Han}\p{Script=Katakana}]/u;
+// Scripts whose 2-character tokens are mostly function words/particles (plus
+// pure digits/punctuation) require >= 3 chars so they cannot satisfy the
+// unsupported-drop guard. Other scripts (Han, Katakana, Hangul, Greek, Arabic,
+// Hebrew, etc.) keep 2-character terms as meaningful content words.
+const SHORT_TERM_DENY_RE = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hiragana}\p{N}_/-]+$/u;
 
 function tokenize(input: string): string[] {
   const normalized = input.normalize('NFKC').toLowerCase();
@@ -383,13 +387,13 @@ function tokenize(input: string): string[] {
   const terms: string[] = [];
   for (const term of matches) {
     if (STOP_WORDS.has(term)) continue;
-    // Keep 2-character CJK words containing kanji/katakana, while requiring >= 3
-    // chars for spaced scripts so short non-ASCII function words (e.g. Russian
-    // "не") and pure-hiragana particles cannot satisfy the unsupported-drop guard.
-    if (term.length < 3 && !CJK_CONTENT_CHAR_RE.test(term)) continue;
-    if (term.length >= 3 || CJK_CHAR_RE.test(term)) {
-      terms.push(term);
-    }
+    // Require >= 3 chars for Latin, Cyrillic, pure-Hiragana, and numeric/symbol
+    // tokens so short function words (e.g. Russian "не", English "to") and
+    // pure-hiragana particles cannot satisfy the unsupported-drop guard, while
+    // keeping 2-character terms in scripts like Han, Katakana, Hangul, Greek,
+    // Arabic, and Hebrew.
+    if (term.length < 3 && SHORT_TERM_DENY_RE.test(term)) continue;
+    terms.push(term);
     // Unspaced CJK scripts produce whole-sentence runs; add overlapping bigrams
     // that contain at least one kanji/katakana character so quoting a real phrase
     // counts as overlap while pure-hiragana grammar (particles, copulas, endings)
