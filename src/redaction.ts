@@ -48,7 +48,7 @@ export function maybeRedact(text: string, enabled: boolean): { text: string; sum
 // element once with a sticky regex (identifier repetitions are bounded by
 // `{0,63}`, #1348), then tokenizing passes with Set lookups.
 const CHAIN_KEY_SOURCE =
-  String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
+  String.raw`\b[A-Za-z0-9_]{0,63}(?:token|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*`;
 const CHAIN_KEY_FIND = new RegExp(CHAIN_KEY_SOURCE, 'gi');
 const CHAIN_KEY_NEXT = new RegExp(CHAIN_KEY_SOURCE, 'iy');
 const CHAIN_QUOTED_VALUE = /(["'])(?:\\.|(?!\1)[^\\\r\n])+\1/y;
@@ -222,7 +222,7 @@ const PEM_TRUNCATED_BODY_RE = new RegExp(
 );
 
 const SECRET_KEY_CORE =
-  String.raw`(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)`;
+  String.raw`(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie|token|pwd|authorization)`;
 const NESTED_JSON_SECRET_PREFIX_RE = new RegExp(
   String.raw`((\\{7}|\\{3}|\\)"[A-Za-z0-9_-]{0,63}${SECRET_KEY_CORE}[A-Za-z0-9_-]{0,63}\2"\s*:\s*\2")`,
   'gi',
@@ -233,7 +233,7 @@ const YAML_BLOCK_HEADER_RE = new RegExp(
 );
 const YAML_INDICATOR_RE = /^[|>](?:[+-][1-9]?|[1-9][+-]?)?$/;
 const MULTILINE_QUOTED_KV_RE = new RegExp(
-  String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(["'])`,
+  String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie|token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(["'])`,
   'gi',
 );
 
@@ -832,7 +832,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'json_secret',
-    /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")((?:\\.|[^"\\\r\n])+)(")/gi,
+    /("[A-Za-z0-9_-]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie|token|pwd|authorization)[A-Za-z0-9_-]{0,63}"\s*:\s*")((?:\\.|[^"\\\r\n])+)(")/gi,
     (_match, prefix, _value, suffix) => `${prefix}${REDACTION_PLACEHOLDER}${suffix}`,
   );
   const nestedJson = redactNestedJsonSecrets(text, preserveSentinel);
@@ -864,6 +864,15 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
         : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
+    'dotenv_secret',
+    // Case-sensitive bare ALL_CAPS PRIVATE_KEY= assignments (#1563). Keeping
+    // this separate from the case-insensitive prefixed rule avoids swallowing
+    // trailing prose on lowercase `private_key=...` lines.
+    /^([ \t]*(?:export\s+)?PRIVATE_KEY[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gm,
+    (_match, prefix, quote) =>
+      quote ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}` : `${prefix}${REDACTION_PLACEHOLDER}`,
+  );
+  apply(
     'key_value_secret',
     // The identifier prefix before the keyword is optional so that bare fields
     // (`password=…`, `secret: …`), not just prefixed ones (`db_password=…`),
@@ -873,7 +882,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // inside a value does not cut off redaction; YAML block scalar indicators
     // with indented continuations are left intact for `redactYamlBlockScalars`
     // after `PEM_BLOCK_RE` runs.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\])([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare, offsetStr) => {
       const offset = Number(offsetStr);
       if (

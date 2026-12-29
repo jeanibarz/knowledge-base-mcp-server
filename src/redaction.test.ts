@@ -1016,4 +1016,28 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(quotedRes).not.toContain('DEK-Info');
     expect(quotedRes).not.toContain('MIIEpAIBAAKCAQEA');
   });
+
+  it('redacts private_key, private-key, bare PRIVATE_KEY=, YAML blocks, and multiline values (#1563)', () => {
+    expect(redactSecrets('PRIVATE_KEY=supersecretvalue123').text).toBe('PRIVATE_KEY=[REDACTED]');
+    expect(redactSecrets('export PRIVATE_KEY="multi word secret"').text).toBe('export PRIVATE_KEY="[REDACTED]"');
+    expect(redactSecrets('PRIVATE_KEY=multi word secret tail').text).toBe('PRIVATE_KEY=[REDACTED]');
+    expect(redactSecrets('"private_key": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw"').text).toBe( // pragma: allowlist secret gitleaks:allow
+      '"private_key": "[REDACTED]"',
+    );
+    expect(redactSecrets('private_key: "secret-val"').text).toBe('private_key: "[REDACTED]"');
+    expect(redactSecrets('private-key: "secret-val"').text).toBe('private-key: "[REDACTED]"');
+    expect(redactSecrets('private-key: unquoted-secret').text).toBe('private-key: [REDACTED]');
+    const nested = JSON.stringify({ payload: JSON.stringify({ private_key: 'NESTED_PRIV_KEY_SECRET' }) });
+    expect(redactSecrets(nested).text).not.toContain('NESTED_PRIV_KEY_SECRET');
+    const yamlBlock = 'private_key: |\n  supersecretline1\n  supersecretline2\nnext: ok';
+    const yamlRes = redactSecrets(yamlBlock).text;
+    expect(yamlRes).not.toContain('supersecretline1');
+    expect(yamlRes).not.toContain('supersecretline2');
+    expect(yamlRes).toContain('next: ok');
+    const multiline = 'private_key: "line1\nMULTILINE_PRIV_KEY"';
+    expect(redactSecrets(multiline).text).not.toContain('MULTILINE_PRIV_KEY');
+    expect(redactSecrets('token: private_key: chainedPrivKey123').text).not.toContain('chainedPrivKey123'); // pragma: allowlist secret gitleaks:allow
+    // Scanner parity on key_value_secret shapes.
+    expect(detectSecretsInText('PRIVATE_KEY=supersecretvalue123').map((f) => f.category)).toContain('key_value_secret');
+  });
 });
