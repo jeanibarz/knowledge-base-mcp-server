@@ -381,4 +381,16 @@ describe('model-resolution: first-run registration (issue #1178)', () => {
     ).rejects.toThrow(/not registered/);
     await expect(fsp.stat(path.join(faissDir, 'models'))).rejects.toThrow();
   });
+
+  it('does not validate legacy env vars when active.txt already exists (#1568)', async () => {
+    await seedRegistered(faissDir, 'ollama__nomic-embed-text', 'nomic-embed-text');
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), 'ollama__nomic-embed-text');
+    process.env.EMBEDDING_PROVIDER = 'invalid provider!';
+    jest.resetModules();
+    const { resolveActiveModel } = await import('./model-resolution.js');
+
+    await expect(resolveActiveModel({ registerFirstModel: true })).resolves.toBe(
+      'ollama__nomic-embed-text',
+    );
+  });
 });

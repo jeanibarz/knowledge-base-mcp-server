@@ -28,9 +28,11 @@
 // *cooperative* coordination signal for the trigger watcher, while the lock
 // is the strict serialization boundary for every writer.
 
+import * as crypto from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import * as properLockfile from 'proper-lockfile';
 
 import {
   FAISS_INDEX_PATH,
@@ -237,6 +239,34 @@ export function wouldCrossLraWindow(now: Date, estimatedSeconds: number): boolea
 // Run-state file (.reindex.run.json) + PID liveness
 // ---------------------------------------------------------------------------
 
+function runStateLockPath(): string {
+  return path.join(FAISS_INDEX_PATH, '.reindex.run.lock');
+}
+
+function runStateLockTargetPath(): string {
+  return path.join(FAISS_INDEX_PATH, '.reindex.run.lock.target');
+}
+
+async function withRunStateLock<T>(fn: () => Promise<T>): Promise<T> {
+  const targetPath = runStateLockTargetPath();
+  const lockfilePath = runStateLockPath();
+  await fsp.mkdir(targetPath, { recursive: true });
+  const release = await properLockfile.lock(targetPath, {
+    lockfilePath,
+    stale: 10_000,
+    retries: { retries: 10, factor: 1.5, minTimeout: 20, maxTimeout: 200 },
+  });
+  try {
+    return await fn();
+  } finally {
+    try {
+      await release();
+    } catch {
+      // best-effort
+    }
+  }
+}
+
 async function writeRunState(state: RunStateFile): Promise<void> {
   const target = runStateFilePath();
   await fsp.mkdir(path.dirname(target), { recursive: true });
@@ -250,9 +280,10 @@ async function readRunState(): Promise<RunStateFile | null> {
     if (parsed?.schema_version !== REINDEX_RUN_SCHEMA_VERSION) return null;
     if (typeof parsed.pid !== 'number' || typeof parsed.started_at !== 'string') return null;
     if (!Array.isArray(parsed.kbs_in_scope)) return null;
-    // `hostname` is optional (absent in legacy v1 files); reject only a
-    // present-but-wrong-typed value so a corrupt field can't masquerade.
+    // `hostname` and `run_id` are optional (absent in legacy v1 files); reject
+    // only a present-but-wrong-typed value so a corrupt field can't masquerade.
     if (parsed.hostname !== undefined && typeof parsed.hostname !== 'string') return null;
+    if (parsed.run_id !== undefined && typeof parsed.run_id !== 'string') return null;
     return parsed as RunStateFile;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -273,6 +304,7 @@ function buildRunState(kbs: readonly string[]): RunStateFile {
     // can be reclaimed from another host, and a false-alive recycled PID on
     // the same host is caught by the age bound in `checkReindexRunState`.
     hostname: os.hostname(),
+    run_id: crypto.randomUUID(),
   };
 }
 
@@ -287,18 +319,84 @@ async function deleteRunState(): Promise<void> {
   }
 }
 
-async function deleteRunStateIfOwned(
-  owner: Pick<RunStateFile, 'pid' | 'started_at'>,
+async function deleteRunStateIfOwnedLocked(
+  owner: Pick<RunStateFile, 'pid' | 'started_at' | 'run_id'>,
 ): Promise<void> {
   const current = await readRunState();
   if (
     current === null ||
     current.pid !== owner.pid ||
-    current.started_at !== owner.started_at
+    current.started_at !== owner.started_at ||
+    current.run_id !== owner.run_id
   ) {
     return;
   }
   await deleteRunState();
+}
+
+async function deleteRunStateIfOwned(
+  owner: Pick<RunStateFile, 'pid' | 'started_at' | 'run_id'>,
+): Promise<void> {
+  await withRunStateLock(() => deleteRunStateIfOwnedLocked(owner));
+}
+
+async function claimRunState(kbs: readonly string[]): Promise<
+  | { claimed: true; state: RunStateFile }
+  | { claimed: false; state: RunStateFile }
+> {
+  return withRunStateLock(async () => {
+    const existing = await checkReindexRunStateLocked();
+    if (existing.alive && existing.state !== null) {
+      return { claimed: false as const, state: existing.state };
+    }
+    const state = buildRunState(kbs);
+    await writeRunState(state);
+    return { claimed: true as const, state };
+  });
+}
+
+function classifyRunStateStaleness(
+  state: RunStateFile,
+  now: Date,
+  localHost: string,
+): { reason: 'aged-out' | 'foreign-host' | 'dead-pid'; ageMs: number } | null {
+  const startedMs = Date.parse(state.started_at);
+  const ageMs = Number.isFinite(startedMs) ? now.getTime() - startedMs : Number.POSITIVE_INFINITY;
+  if (ageMs > REINDEX_RUN_STALE_MS) return { reason: 'aged-out', ageMs };
+  if (state.hostname !== undefined && state.hostname !== localHost) {
+    return { reason: 'foreign-host', ageMs };
+  }
+  if (isRunStateActiveSync(state, now, localHost)) return null;
+  return { reason: 'dead-pid', ageMs };
+}
+
+async function checkReindexRunStateLocked(): Promise<{
+  alive: boolean;
+  state: RunStateFile | null;
+}> {
+  const state = await readRunState();
+  if (state === null) return { alive: false, state: null };
+
+  const now = new Date();
+  const localHost = os.hostname();
+  const stale = classifyRunStateStaleness(state, now, localHost);
+  if (stale === null) return { alive: true, state };
+
+  if (stale.reason === 'aged-out') {
+    logger.warn(
+      `Issue #906: reclaiming stale reindex run-state (age ${Math.round(stale.ageMs / 1_000)}s ` +
+        `> ${Math.round(REINDEX_RUN_STALE_MS / 1_000)}s, pid=${state.pid}, ` +
+        `host=${state.hostname ?? 'unknown'}); a prior reindex likely died uncleanly.`,
+    );
+  } else if (stale.reason === 'foreign-host') {
+    logger.warn(
+      `Issue #906: reclaiming reindex run-state from a different host ` +
+        `(recorded host=${state.hostname}, local host=${localHost}, pid=${state.pid}); ` +
+        `its PID cannot be liveness-checked here.`,
+    );
+  }
+  await reclaimRunStateLocked(state, stale.reason);
+  return { alive: false, state: null };
 }
 
 /**
@@ -325,44 +423,12 @@ export async function checkReindexRunState(): Promise<{
   alive: boolean;
   state: RunStateFile | null;
 }> {
-  const state = await readRunState();
-  if (state === null) return { alive: false, state: null };
-
-  const now = new Date();
-  const localHost = os.hostname();
-
-  // 1. Age bound. Catches the recycled-PID false-alive case: an unclean kill
-  //    leaves the file behind and the OS later reuses the PID, so liveness
-  //    lies — but no genuine reindex runs past this bound.
-  const startedMs = Date.parse(state.started_at);
-  const ageMs = Number.isFinite(startedMs) ? now.getTime() - startedMs : Number.POSITIVE_INFINITY;
-  if (ageMs > REINDEX_RUN_STALE_MS) {
-    logger.warn(
-      `Issue #906: reclaiming stale reindex run-state (age ${Math.round(ageMs / 1_000)}s ` +
-        `> ${Math.round(REINDEX_RUN_STALE_MS / 1_000)}s, pid=${state.pid}, ` +
-        `host=${state.hostname ?? 'unknown'}); a prior reindex likely died uncleanly.`,
-    );
-    await reclaimRunState(state, 'aged-out');
-    return { alive: false, state: null };
+  const initial = await readRunState();
+  if (initial === null) return { alive: false, state: null };
+  if (classifyRunStateStaleness(initial, new Date(), os.hostname()) === null) {
+    return { alive: true, state: initial };
   }
-
-  // 2. Cross-host. A PID recorded by another host is meaningless on this one;
-  //    we cannot probe it, so treat the state as reclaimable and log loudly.
-  if (state.hostname !== undefined && state.hostname !== localHost) {
-    logger.warn(
-      `Issue #906: reclaiming reindex run-state from a different host ` +
-        `(recorded host=${state.hostname}, local host=${localHost}, pid=${state.pid}); ` +
-        `its PID cannot be liveness-checked here.`,
-    );
-    await reclaimRunState(state, 'foreign-host');
-    return { alive: false, state: null };
-  }
-
-  // 3. Same host (or legacy no-host): fall back to PID liveness.
-  if (isRunStateActiveSync(state, now, localHost)) return { alive: true, state };
-
-  await reclaimRunState(state, 'dead-pid');
-  return { alive: false, state: null };
+  return withRunStateLock(() => checkReindexRunStateLocked());
 }
 
 /**
@@ -370,14 +436,14 @@ export async function checkReindexRunState(): Promise<{
  * distinguishes the #906 staleness paths (`aged-out`, `foreign-host`) from
  * the original dead-PID zombie cleanup in the canonical log.
  */
-async function reclaimRunState(state: RunStateFile, reason: string): Promise<void> {
+async function reclaimRunStateLocked(state: RunStateFile, reason: string): Promise<void> {
   emitCanonicalLog({
     process: 'cli',
     cmd: 'reindex.zombie-cleanup',
     took_ms: 0,
     top_sources: [reason, String(state.pid), state.hostname ?? 'unknown', state.started_at],
   });
-  await deleteRunStateIfOwned(state);
+  await deleteRunStateIfOwnedLocked(state);
 }
 
 // ---------------------------------------------------------------------------
@@ -686,30 +752,49 @@ export async function runReindex(options: ReindexOptions): Promise<ReindexResult
       // and initialization entirely. A real manager resolves the embedding
       // provider during `initialize()`, which throws when no provider key is
       // configured (e.g. in CI) even when `updateIndex` is mocked here.
-      const state = buildRunState(kbs);
-      await writeRunState(state);
+      const claim = await claimRunState(kbs);
+      if (!claim.claimed) {
+        const reason = `Another reindex is in progress (PID ${claim.state.pid}, started at ${claim.state.started_at}).`;
+        logger.warn(`RFC 017 M0b: ${reason}`);
+        emitCanonicalLog({
+          process: 'cli',
+          cmd: 'reindex.exit',
+          took_ms: Date.now() - startedAtMs,
+          result_count: 0,
+          k: kbs.length,
+          error: { code: 'REINDEX_LOCK_HELD', category: 'lock' },
+        });
+        return {
+          outcome: 'lock_held',
+          kbs_attempted: kbs.length,
+          total_chunks_estimate: totalChunks,
+          estimated_seconds: estimatedSeconds,
+          contextual_estimate: estimate,
+          took_ms: Date.now() - startedAtMs,
+          reason,
+          summary: null,
+          contextual: null,
+        };
+      }
       try {
         summary = await options.runUpdateIndex({ force: shouldForceRebuild });
       } finally {
-        await deleteRunStateIfOwned(state);
+        await deleteRunStateIfOwned(claim.state);
       }
     } else {
       // `resolvedManager` is always set on this branch: it is either the
       // injected test manager or the active-model manager built above.
       const manager = resolvedManager!;
       const lockedResult = await withWriteLock(manager.modelDir, async () => {
-        // Re-check under the write lock so a peer that started after the
-        // pre-lock check (e.g. targeting another model) is not overwritten.
-        const lockedRunState = await checkReindexRunState();
-        if (lockedRunState.alive && lockedRunState.state !== null) {
-          const reason = `Another reindex is in progress (PID ${lockedRunState.state.pid}, started at ${lockedRunState.state.started_at}).`;
+        // Atomically check/reclaim/claim the global `.reindex.run.json` under
+        // its own lock so concurrent reindexes for different models cannot
+        // overwrite or delete each other's run-state file.
+        const claim = await claimRunState(kbs);
+        if (!claim.claimed) {
+          const reason = `Another reindex is in progress (PID ${claim.state.pid}, started at ${claim.state.started_at}).`;
           logger.warn(`RFC 017 M0b: ${reason}`);
           return { kind: 'lock_held' as const, reason };
         }
-        // Write the run-state file only after holding the write lock. The
-        // trigger watcher consults this before attempting `updateIndex`.
-        const state = buildRunState(kbs);
-        await writeRunState(state);
         try {
           // Initialization can recover a pending sidecar commit and repair the
           // persisted index, so keep it under the same lock as updateIndex.
@@ -722,9 +807,9 @@ export async function runReindex(options: ReindexOptions): Promise<ReindexResult
             summary: await runManagerUpdateIndex(manager, { force: shouldForceRebuild }),
           };
         } finally {
-          // Always verify PID + started_at ownership before unlinking so a
-          // peer's run-state file is never deleted.
-          await deleteRunStateIfOwned(state);
+          // Always verify PID + started_at + run_id ownership under the
+          // run-state lock before unlinking so a peer's file is never deleted.
+          await deleteRunStateIfOwned(claim.state);
         }
       });
       if (lockedResult.kind === 'lock_held') {

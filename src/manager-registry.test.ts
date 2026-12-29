@@ -1,3 +1,6 @@
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { ManagerRegistry } from './manager-registry.js';
 import { logger } from './logger.js';
@@ -193,5 +196,26 @@ describe('ManagerRegistry', () => {
     expect(failing.dispose).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]?.[0])).toContain('model-1');
+  });
+
+  it('rejects empty/whitespace-only model_name.txt in defaultCreateManager (#1568)', async () => {
+    const faissDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mgr-reg-empty-'));
+    const prevFaiss = process.env.FAISS_INDEX_PATH;
+    process.env.FAISS_INDEX_PATH = faissDir;
+    try {
+      const modelId = 'ollama__nomic-embed-text';
+      const dir = path.join(faissDir, 'models', modelId);
+      await fsp.mkdir(dir, { recursive: true });
+      await fsp.writeFile(path.join(dir, 'model_name.txt'), '   \n', 'utf-8');
+      jest.resetModules();
+      const { ManagerRegistry: IsolatedRegistry } = await import('./manager-registry.js');
+      const registry = new IsolatedRegistry();
+      await expect(registry.getOrCreate(modelId)).rejects.toThrow(/model_name\.txt missing/);
+    } finally {
+      if (prevFaiss === undefined) delete process.env.FAISS_INDEX_PATH;
+      else process.env.FAISS_INDEX_PATH = prevFaiss;
+      jest.resetModules();
+      await fsp.rm(faissDir, { recursive: true, force: true });
+    }
   });
 });

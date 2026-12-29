@@ -715,13 +715,103 @@ describe('.reindex.run.json + PID liveness', () => {
 
     try {
       const check = await runner.checkReindexRunState();
-      expect(check.alive).toBe(false);
+      expect(check.alive).toBe(true);
+      expect(check.state).toEqual(livePeerState);
     } finally {
       readSpy.mockRestore();
     }
 
     const surviving = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8'));
     expect(surviving).toEqual(livePeerState);
+  });
+
+  it('serializes concurrent reindexes across different models via the global run-state lock (#1568)', async () => {
+    const modelDirA = path.join(tempDir, 'faiss', 'models', 'model-a');
+    const modelDirB = path.join(tempDir, 'faiss', 'models', 'model-b');
+    const entered: string[] = [];
+    let releaseA!: () => void;
+    let aEntered!: () => void;
+    const aEnteredPromise = new Promise<void>((resolve) => { aEntered = resolve; });
+    const aGate = new Promise<void>((resolve) => { releaseA = resolve; });
+
+    const runA = runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      manager: {
+        modelDir: modelDirA,
+        updateIndex: async () => {
+          entered.push('model-a');
+          aEntered();
+          await aGate;
+        },
+        getLastIndexUpdateSummary: () => makeNeverRunSummary(),
+      } as unknown as import('./FaissIndexManager.js').FaissIndexManager,
+    });
+
+    await aEnteredPromise;
+    const runB = await runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      manager: {
+        modelDir: modelDirB,
+        updateIndex: async () => {
+          entered.push('model-b');
+        },
+        getLastIndexUpdateSummary: () => makeNeverRunSummary(),
+      } as unknown as import('./FaissIndexManager.js').FaissIndexManager,
+    });
+
+    expect(runB.outcome).toBe('lock_held');
+    expect(entered).toEqual(['model-a']);
+    // model-a's run-state file must still be present with a unique run_id.
+    const midRunState = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8')) as {
+      run_id?: string;
+    };
+    expect(typeof midRunState.run_id).toBe('string');
+    expect(midRunState.run_id).not.toBe('');
+
+    releaseA();
+    const resA = await runA;
+    expect(resA.outcome).toBe('completed');
+    await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
+  });
+
+  it('prevents two racing runUpdateIndex calls from both claiming .reindex.run.json (#1568)', async () => {
+    const entered: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+
+    const first = runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        entered.push('first');
+        await gate;
+        return makeNeverRunSummary();
+      },
+    });
+    const second = runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        entered.push('second');
+        await gate;
+        return makeNeverRunSummary();
+      },
+    });
+
+    // Give both contenders a tick to reach claimRunState before releasing.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    releaseFirst();
+    const results = await Promise.all([first, second]);
+
+    expect(entered).toHaveLength(1);
+    expect(results.map((r) => r.outcome).sort()).toEqual(['completed', 'lock_held']);
+    await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
   });
 
   it('writes the run-state file during a run and removes it on success', async () => {

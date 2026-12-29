@@ -402,12 +402,14 @@ function isPidLive(pid: number): boolean {
 // Read helpers.
 // ---------------------------------------------------------------------------
 
-/** Read the model name recorded for `modelId`. Returns null when absent. */
+/** Read the model name recorded for `modelId`. Returns null when absent or empty. */
 export async function readStoredModelName(modelId: string): Promise<string | null> {
   try {
-    return (await fsp.readFile(modelNameFilePath(modelId), 'utf-8')).trim();
+    const trimmed = (await fsp.readFile(modelNameFilePath(modelId), 'utf-8')).trim();
+    return trimmed === '' ? null : trimmed;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
     throw err;
   }
 }
@@ -444,8 +446,8 @@ export async function isRegisteredModel(modelId: string): Promise<boolean> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw err;
   }
-  // Has model_name.txt?
-  if (!(await pathExists(modelNameFilePath(modelId)))) return false;
+  // Has non-empty model_name.txt?
+  if ((await readStoredModelName(modelId)) === null) return false;
   // No .adding sentinel? (exists → mid-add → not registered)
   return !(await pathExists(addingSentinelPath(modelId)));
 }

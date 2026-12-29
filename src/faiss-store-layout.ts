@@ -702,6 +702,26 @@ export async function loadHnswIndexAtomic(options: {
   return null;
 }
 
+async function swapIndexSymlinkAtomic(
+  modelDir: string,
+  symlinkPath: string,
+  nextVersion: string,
+  swapCounter: number,
+): Promise<void> {
+  const tmpLink = path.join(
+    modelDir,
+    `.${SYMLINK_NAME}.tmp.${process.pid}.${swapCounter}`,
+  );
+  await fsp.rm(tmpLink, { force: true });
+  await fsp.symlink(nextVersion, tmpLink);
+  try {
+    await fsp.rename(tmpLink, symlinkPath);
+  } catch (err) {
+    await fsp.unlink(tmpLink).catch(() => {});
+    throw err;
+  }
+}
+
 export async function saveFaissStoreAtomic(options: {
   store: FaissStore;
   modelDir: string;
@@ -758,12 +778,7 @@ export async function saveFaissStoreAtomic(options: {
     embeddingCanary,
   });
 
-  const tmpLink = path.join(
-    modelDir,
-    `.${SYMLINK_NAME}.tmp.${process.pid}.${swapCounter}`,
-  );
-  await fsp.symlink(nextVersion, tmpLink);
-  await fsp.rename(tmpLink, symlinkPath);
+  await swapIndexSymlinkAtomic(modelDir, symlinkPath, nextVersion, swapCounter);
   await onCommitted?.();
   logger.info(
     `atomicSave: ${modelId} ${currentTarget ?? '(none)'} -> ${nextVersion}` +
@@ -826,12 +841,7 @@ export async function saveHnswIndexAtomic(options: {
     embeddingCanary,
   });
 
-  const tmpLink = path.join(
-    modelDir,
-    `.${SYMLINK_NAME}.tmp.${process.pid}.${swapCounter}`,
-  );
-  await fsp.symlink(nextVersion, tmpLink);
-  await fsp.rename(tmpLink, symlinkPath);
+  await swapIndexSymlinkAtomic(modelDir, symlinkPath, nextVersion, swapCounter);
   await onCommitted?.();
   logger.info(
     `atomicSave: ${modelId} ${currentTarget ?? '(none)'} -> ${nextVersion} ` +

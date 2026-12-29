@@ -138,7 +138,8 @@ export async function resolveActiveModel(opts: ResolveOptions = {}): Promise<str
   if (
     opts.registerFirstModel === true &&
     (opts.explicitOverride === undefined || opts.explicitOverride === '') &&
-    !KB_ACTIVE_MODEL
+    !KB_ACTIVE_MODEL &&
+    (await readActiveRaw()).kind === 'absent'
   ) {
     const spec = computeLegacyEnvModelSpec();
     if (await registerFirstModelIfPristine(spec.modelId, spec.modelName)) {
