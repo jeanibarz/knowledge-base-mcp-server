@@ -480,6 +480,9 @@ export async function writeActiveModelAtomic(modelId: string): Promise<void> {
  */
 export async function registerFirstModelIfPristine(modelId: string, modelName: string): Promise<boolean> {
   if (!isValidModelId(modelId) || modelName.trim() === '') return false;
+  // Unlocked fast path: avoid acquiring the root write lock (and emitting a
+  // write_lock log event) on every initialized read that checks registration.
+  if ((await readActiveRaw()).kind !== 'absent') return false;
   return withWriteLock(FAISS_INDEX_PATH, async () => {
     if ((await readActiveRaw()).kind !== 'absent') return false;
     let entries: string[] = [];
