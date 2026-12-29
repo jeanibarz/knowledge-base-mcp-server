@@ -4000,6 +4000,120 @@ describe('KnowledgeBaseServer handlers', () => {
     }
   });
 
+  it('handleAskKnowledge updates lexical_coverage across cache hits in hybrid and lexical modes (#1494)', async () => {
+    const prevAskCache = process.env.KB_ASK_CACHE;
+    try {
+      const tempDir = await setRetrieveEnv();
+      process.env.KB_ASK_CACHE = 'on';
+      process.env.KB_LLM_FAKE = 'on';
+      delete process.env.KB_LLM_ENDPOINT;
+      const alphaDir = path.join(tempDir, 'alpha');
+      const betaDir = path.join(tempDir, 'beta');
+      const gammaDir = path.join(tempDir, 'gamma');
+      await fsp.mkdir(alphaDir, { recursive: true });
+      await fsp.mkdir(betaDir, { recursive: true });
+      await fsp.mkdir(gammaDir, { recursive: true });
+      await fsp.writeFile(path.join(alphaDir, 'doc.md'), 'alpha ask coverage fixture.\n');
+      await fsp.writeFile(path.join(betaDir, 'doc.md'), 'beta ask coverage fixture.\n');
+      await fsp.writeFile(path.join(gammaDir, 'doc.md'), 'gamma stays outside the requested subset.\n');
+      const alphaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'alpha', 'index.json');
+      const betaLexicalFile = path.join(process.env.FAISS_INDEX_PATH as string, 'lexical', 'beta', 'index.json');
+      similaritySearchMock.mockResolvedValue([]);
+
+      const server = await freshServer();
+      const { defaultAnswerCache } = await import('./ask-answer-cache.js');
+      expect(defaultAnswerCache.enabled).toBe(true);
+
+      const setCorruptState = async (alphaBad: boolean, betaBad: boolean): Promise<void> => {
+        if (alphaBad) {
+          await fsp.mkdir(path.dirname(alphaLexicalFile), { recursive: true });
+          await fsp.writeFile(alphaLexicalFile, '{not-json', 'utf-8');
+        } else {
+          await fsp.rm(alphaLexicalFile, { force: true });
+        }
+        if (betaBad) {
+          await fsp.mkdir(path.dirname(betaLexicalFile), { recursive: true });
+          await fsp.writeFile(betaLexicalFile, '{not-json', 'utf-8');
+        } else {
+          await fsp.rm(betaLexicalFile, { force: true });
+        }
+      };
+
+      const states: Array<[boolean, boolean]> = [
+        [false, false],
+        [true, false],
+        [false, true],
+        [true, true],
+        [false, false],
+      ];
+
+      // Hybrid mode: total lexical failure keeps dense synthesis and reports 2/2.
+      const hybridObserved: Array<unknown> = [];
+      for (const [alphaBad, betaBad] of states) {
+        await setCorruptState(alphaBad, betaBad);
+        const result = await server['handleAskKnowledge']({
+          query: 'ZZZZZZ_QHYB_1494',
+          knowledge_base_names: ['alpha', 'beta'],
+          search_mode: 'hybrid',
+          timing: false,
+        });
+        expect(result.isError).toBeUndefined();
+        const textPayload = JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown>;
+        const structuredPayload = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
+        expect(structuredPayload).toEqual(textPayload);
+        expect(textPayload.abstention_reason).toBe('no_retrieved_context');
+        expect(textPayload.timing).toBeUndefined();
+        hybridObserved.push(textPayload.lexical_coverage);
+      }
+      expect(hybridObserved).toEqual([
+        undefined,
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 2 },
+        undefined,
+      ]);
+      expect((await defaultAnswerCache.stats()).outcomes).toMatchObject({ miss: 1, hit: 4 });
+
+      // Lexical mode: total lexical failure stops synthesis with isError: true.
+      const lexicalObserved: Array<unknown> = [];
+      for (const [alphaBad, betaBad] of states) {
+        await setCorruptState(alphaBad, betaBad);
+        const result = await server['handleAskKnowledge']({
+          query: 'ZZZZZZ_QLEX_1494',
+          knowledge_base_names: ['alpha', 'beta'],
+          search_mode: 'lexical',
+          timing: false,
+        });
+        if (alphaBad && betaBad) {
+          expect(result.isError).toBe(true);
+          expect((result.content[0] as { text: string }).text).toContain(
+            'lexical retrieval failed for every scoped knowledge base: alpha, beta',
+          );
+          lexicalObserved.push('error');
+          continue;
+        }
+        expect(result.isError).toBeUndefined();
+        const textPayload = JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown>;
+        const structuredPayload = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
+        expect(structuredPayload).toEqual(textPayload);
+        expect(textPayload.abstention_reason).toBe('no_retrieved_context');
+        expect(textPayload.timing).toBeUndefined();
+        lexicalObserved.push(textPayload.lexical_coverage);
+      }
+      expect(lexicalObserved).toEqual([
+        undefined,
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 1 },
+        'error',
+        undefined,
+      ]);
+      expect((await defaultAnswerCache.stats()).outcomes).toMatchObject({ miss: 2, hit: 7 });
+    } finally {
+      if (prevAskCache === undefined) delete process.env.KB_ASK_CACHE;
+      else process.env.KB_ASK_CACHE = prevAskCache;
+    }
+  });
+
   it('handleRetrieveKnowledge forwards knowledge_base_name to updateIndex; passes undefined otherwise', async () => {
     await setRetrieveEnv();
     updateIndexMock.mockResolvedValue(undefined);
