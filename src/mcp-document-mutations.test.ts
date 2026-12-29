@@ -249,6 +249,65 @@ describe('mcp-document-mutations', () => {
     });
   });
 
+  it('handleAddDocument restores a concurrently created regular file instead of unlinking on rollback (#1561)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-concurrent-create-'));
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const documentPath = path.join(tempDir, 'alpha', 'race.md');
+    const { manager, updateIndex } = createManager(tempDir);
+    updateIndex.mockRejectedValueOnce(new Error('simulated embed failure'));
+    const { context } = createContext(tempDir, manager);
+    const restoreHooks = __setDocumentMutationTestHooksForTests({
+      afterAddDocumentSnapshot: async () => {
+        await fsp.writeFile(documentPath, 'CONCURRENT\n', 'utf-8');
+      },
+    });
+    try {
+      const result = await handleAddDocument({
+        knowledge_base_name: 'alpha',
+        path: 'race.md',
+        content: 'WINNER\n',
+      }, context);
+
+      expect(result.isError).toBe(true);
+      await expect(fsp.readFile(documentPath, 'utf-8')).resolves.toBe('CONCURRENT\n');
+      expect(parseTextPayload(result).error.rollback).toMatchObject({
+        attempted: true,
+        succeeded: true,
+        message: 'restored previous document content',
+      });
+    } finally {
+      restoreHooks();
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handleAddDocument falls back to create if a file vanishes before rewrite replacement (#1561)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-vanished-rewrite-'));
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    const documentPath = path.join(tempDir, 'alpha', 'vanish.md');
+    await fsp.writeFile(documentPath, 'INITIAL\n', 'utf-8');
+    const { manager, updateIndex } = createManager(tempDir);
+    updateIndex.mockRejectedValueOnce(new Error('simulated embed failure'));
+    const { context } = createContext(tempDir, manager);
+    const restoreHooks = __setDocumentMutationTestHooksForTests({
+      afterAddDocumentSnapshot: async () => {
+        await fsp.unlink(documentPath);
+      },
+    });
+    try {
+      const result = await handleAddDocument({
+        knowledge_base_name: 'alpha',
+        path: 'vanish.md',
+        content: 'NEW\n',
+      }, context);
+      expect(result.isError).toBe(true);
+      await expect(exists(documentPath)).resolves.toBe(false);
+    } finally {
+      restoreHooks();
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('handleDeleteDocument removes the file and hash sidecar without re-indexing', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-delete-'));
     const documentPath = path.join(tempDir, 'alpha', 'notes', 'old.md');

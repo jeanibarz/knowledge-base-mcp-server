@@ -461,25 +461,6 @@ function isTopLevelIndexLedgerCollision(relativePath: string): boolean {
   return false;
 }
 
-async function snapshotDocumentForRollback(documentPath: string): Promise<AddDocumentSnapshot> {
-  try {
-    const [stat, content] = await Promise.all([
-      fsp.stat(documentPath),
-      fsp.readFile(documentPath),
-    ]);
-    return {
-      existed: true,
-      content,
-      mode: stat.mode,
-    };
-  } catch (error: unknown) {
-    if (isMissingPathError(error)) {
-      return { existed: false };
-    }
-    throw error;
-  }
-}
-
 async function collectExistingAncestorDirs(parentDir: string, stopDir: string): Promise<Set<string>> {
   const existing = new Set<string>();
   let current = parentDir;
@@ -698,12 +679,40 @@ export async function handleAddDocument(
           // policy flip while waiting cannot bypass the preflight check.
           await checkWritePolicyAtTarget(kbDir);
           const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
-          const initialSnapshot = await snapshotDocumentForRollback(documentPath);
           await documentMutationTestHooks.afterAddDocumentSnapshot?.();
-          const operation = await checkWritePolicyAtTarget(kbDir);
+          let operation = await checkWritePolicyAtTarget(kbDir);
           let rollbackPath = documentPath;
-          let snapshot = initialSnapshot;
-          let fingerprint: WrittenFileFingerprint | null;
+          let snapshot: AddDocumentSnapshot = { existed: false };
+          let fingerprint: WrittenFileFingerprint | null = null;
+          if (operation === 'rewrite') {
+            // Snapshot right before atomic replacement under the resolved target
+            // lock so a file created or updated by a non-locking writer after
+            // preflight is restored instead of unlinked (or reverted stale).
+            const replaced = await replaceExistingFileWithSnapshot(
+              kbDir,
+              documentPath,
+              args.content,
+              lockedCanonicalPath,
+            );
+            if (replaced.kind === 'replaced') {
+              rollbackPath = replaced.targetPath;
+              snapshot = replaced.snapshot;
+              fingerprint = replaced.fingerprint;
+            } else if (replaced.kind === 'outside_or_non_file') {
+              throw new KBError(
+                'PERMISSION_DENIED',
+                `Document path resolves outside the knowledge base or is not a regular file: ${JSON.stringify(args.path)}`,
+              );
+            } else {
+              // Target disappeared between checkWritePolicyAtTarget and realpath;
+              // re-check create policy and take the no-overwrite create path.
+              await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+                surface: 'mcp',
+                operation: 'create',
+              });
+              operation = 'create';
+            }
+          }
           if (operation === 'create') {
             const fallback = await writeDocumentCreateNoOverwrite(
               kbDir,
@@ -718,10 +727,6 @@ export async function handleAddDocument(
             } else {
               fingerprint = await fingerprintWrittenFile(rollbackPath);
             }
-          } else {
-            await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-            await fsp.writeFile(documentPath, args.content, 'utf-8');
-            fingerprint = await fingerprintWrittenFile(rollbackPath);
           }
           deadSourceGuard.invalidate(documentPath);
           return {
