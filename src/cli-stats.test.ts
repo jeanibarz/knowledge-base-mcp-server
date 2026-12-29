@@ -347,8 +347,12 @@ describe('kb stats CLI', () => {
     expect(code).toBe(0);
     const out = stdout.join('');
     expect(out).toContain('# KB Stats');
-    expect(out).toContain('| alpha | 2 | 4 | 16 | 2026-05-09T18:42:18.460Z |');
-    expect(out).toContain('| beta | 1 | 3 | 100 | never |');
+    expect(out).toContain([
+      '| Knowledge base | Files | Chunks | Bytes | Last indexed             |',
+      '| -------------- | ----: | -----: | ----: | ------------------------ |',
+      '| alpha          |     2 |      4 |    16 | 2026-05-09T18:42:18.460Z |',
+      '| beta           |     1 |      3 |   100 | never                    |',
+    ].join('\n'));
     expect(out).toContain('- Provider: ollama');
     expect(out).toContain('- Model: nomic-embed-text:latest');
     expect(out).toContain('- Index type: flat');
@@ -552,8 +556,64 @@ describe('kb stats CLI', () => {
     expect(out).toContain('## Contextual Retrieval');
     expect(out).toContain('- Feature flag: enabled');
     // The `partial` KB renders; the `never` KB is folded away.
-    expect(out).toContain('| alpha | partial | 88.5% | 54 | 7 | 3 | llm_unreachable=5, llm_malformed=2 |');
-    expect(out).not.toContain('| beta | never |');
+    expect(out).toContain([
+      '| Knowledge base | State   | Coverage | Covered | Failed | Retry-pending | Top errors                         |',
+      '| -------------- | ------- | -------: | ------: | -----: | ------------: | ---------------------------------- |',
+      '| alpha          | partial |    88.5% |      54 |      7 |             3 | llm_unreachable=5, llm_malformed=2 |',
+    ].join('\n'));
+    expect(out.split('## Contextual Retrieval')[1]).not.toContain('| beta');
+  });
+
+  it('aligns tables dynamically to the widest values including escaped cells and handles empty KBs', () => {
+    const wide = payload();
+    wide.knowledge_bases = {
+      'a|b': {
+        file_count: 123456,
+        chunk_count: 7890123,
+        total_bytes_indexed: 987654321,
+        last_updated_at: '2026-05-09T18:42:18.460Z',
+        contextual_preface: contextualBlock({
+          reindex_state: 'partial',
+          covered_chunks: 11561,
+          null_preface_chunks: 488,
+          coverage_pct: 95.9,
+          failures: { retry_pending: 488, by_error_code: { truncated_doc: 488 } },
+        }),
+      },
+      'agentic-capability-reports': {
+        file_count: 2,
+        chunk_count: 4,
+        total_bytes_indexed: 16,
+        last_updated_at: null,
+        contextual_preface: contextualBlock({
+          reindex_state: 'completed',
+          covered_chunks: 163,
+          null_preface_chunks: 0,
+          coverage_pct: 100,
+          failures: { retry_pending: 0, by_error_code: {} },
+        }),
+      },
+    };
+    const wideOut = formatStatsMarkdown(wide);
+    expect(wideOut).toContain([
+      '| Knowledge base             |   Files |    Chunks |       Bytes | Last indexed             |',
+      '| -------------------------- | ------: | --------: | ----------: | ------------------------ |',
+      '| a\\|b                       | 123,456 | 7,890,123 | 987,654,321 | 2026-05-09T18:42:18.460Z |',
+      '| agentic-capability-reports |       2 |         4 |          16 | never                    |',
+    ].join('\n'));
+    expect(wideOut).toContain([
+      '| Knowledge base             | State     | Coverage | Covered | Failed | Retry-pending | Top errors        |',
+      '| -------------------------- | --------- | -------: | ------: | -----: | ------------: | ----------------- |',
+      '| a\\|b                       | partial   |    95.9% |  11,561 |    488 |           488 | truncated_doc=488 |',
+      '| agentic-capability-reports | completed |   100.0% |     163 |      0 |             0 | —                 |',
+    ].join('\n'));
+
+    const empty = payload();
+    empty.knowledge_bases = {};
+    expect(formatStatsMarkdown(empty)).toContain([
+      '| Knowledge base | Files | Chunks | Bytes | Last indexed |',
+      '| -------------- | ----: | -----: | ----: | ------------ |',
+    ].join('\n'));
   });
 
   it('folds the contextual section to one line when no KB has sidecars (#409)', () => {

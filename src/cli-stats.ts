@@ -236,13 +236,13 @@ function statsRows(payload: KbStatsPayload): Record<string, unknown>[] {
 export function formatStatsMarkdown(payload: KbStatsPayload): string {
   const rows = Object.entries(payload.knowledge_bases)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, row]) => {
-      return (
-        `| ${escapeTableCell(name)} | ${formatInteger(row.file_count)} | ` +
-        `${formatInteger(row.chunk_count)} | ${formatInteger(row.total_bytes_indexed)} | ` +
-        `${row.last_updated_at ?? 'never'} |`
-      );
-    });
+    .map(([name, row]) => [
+      name,
+      formatInteger(row.file_count),
+      formatInteger(row.chunk_count),
+      formatInteger(row.total_bytes_indexed),
+      row.last_updated_at ?? 'never',
+    ]);
 
   const dim = payload.embedding.dim === null ? 'unknown' : String(payload.embedding.dim);
   const uptimeMs = Math.max(0, Math.round(payload.server.uptime_ms));
@@ -250,9 +250,11 @@ export function formatStatsMarkdown(payload: KbStatsPayload): string {
   return [
     '# KB Stats',
     '',
-    '| Knowledge base | Files | Chunks | Bytes | Last indexed |',
-    '| --- | ---: | ---: | ---: | --- |',
-    ...rows,
+    ...formatMarkdownTable(
+      ['Knowledge base', 'Files', 'Chunks', 'Bytes', 'Last indexed'],
+      rows,
+      ['left', 'right', 'right', 'right', 'left'],
+    ),
     '',
     '## Index',
     '',
@@ -464,24 +466,76 @@ export function formatContextualSection(payload: KbStatsPayload): string[] {
     lines.push('- No contextual-preface sidecars on disk yet.', '');
     return lines;
   }
-  lines.push(
-    '',
-    '| Knowledge base | State | Coverage | Covered | Failed | Retry-pending | Top errors |',
-    '| --- | --- | ---: | ---: | ---: | ---: | --- |',
-  );
-  for (const [name, block] of active) {
+  const rows = active.map(([name, block]) => {
     const errors = Object.entries(block.failures.by_error_code)
       .sort(([, a], [, b]) => (b ?? 0) - (a ?? 0))
       .map(([code, count]) => `${code}=${count}`)
       .join(', ');
-    lines.push(
-      `| ${escapeTableCell(name)} | ${block.reindex_state} | ${block.coverage_pct.toFixed(1)}% | ` +
-        `${formatInteger(block.covered_chunks)} | ${formatInteger(block.null_preface_chunks)} | ` +
-        `${formatInteger(block.failures.retry_pending)} | ${errors.length > 0 ? errors : '—'} |`,
-    );
-  }
-  lines.push('');
+    return [
+      name,
+      block.reindex_state,
+      `${block.coverage_pct.toFixed(1)}%`,
+      formatInteger(block.covered_chunks),
+      formatInteger(block.null_preface_chunks),
+      formatInteger(block.failures.retry_pending),
+      errors.length > 0 ? errors : '—',
+    ];
+  });
+  lines.push(
+    '',
+    ...formatMarkdownTable(
+      ['Knowledge base', 'State', 'Coverage', 'Covered', 'Failed', 'Retry-pending', 'Top errors'],
+      rows,
+      ['left', 'left', 'right', 'right', 'right', 'right', 'left'],
+    ),
+    '',
+  );
   return lines;
+}
+
+type TableColumnAlignment = 'left' | 'right';
+
+/**
+ * Render a GitHub-Flavored Markdown table with space-padded columns so every
+ * pipe delimiter lines up vertically in monospace terminals while remaining
+ * valid GFM.
+ */
+function formatMarkdownTable(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  alignments: readonly TableColumnAlignment[],
+): string[] {
+  const escapedHeaders = headers.map(escapeTableCell);
+  const escapedRows = rows.map((row) => row.map(escapeTableCell));
+  const widths = escapedHeaders.map((header, col) => {
+    const align = alignments[col] ?? 'left';
+    const minWidth = align === 'right' ? 4 : 3;
+    let width = Math.max(minWidth, header.length);
+    for (const row of escapedRows) {
+      width = Math.max(width, (row[col] ?? '').length);
+    }
+    return width;
+  });
+
+  const formatRow = (cells: readonly string[]): string =>
+    `| ${widths.map((width, col) => {
+      const value = cells[col] ?? '';
+      return (alignments[col] ?? 'left') === 'right'
+        ? value.padStart(width)
+        : value.padEnd(width);
+    }).join(' | ')} |`;
+
+  const separator = `| ${widths.map((width, col) => (
+    (alignments[col] ?? 'left') === 'right'
+      ? `${'-'.repeat(width - 1)}:`
+      : '-'.repeat(width)
+  )).join(' | ')} |`;
+
+  return [
+    formatRow(escapedHeaders),
+    separator,
+    ...escapedRows.map(formatRow),
+  ];
 }
 
 function escapeTableCell(value: string): string {
