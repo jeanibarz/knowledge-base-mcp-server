@@ -308,6 +308,7 @@ function parsePositiveInt(raw: string, prefix: string): number {
   const value = raw.slice(prefix.length);
   if (!/^\d+$/.test(value)) throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw}`);
   const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) throw new Error(`invalid ${prefix.slice(0, -1)}: ${raw}`);
   if (parsed <= 0) throw new Error(`${prefix.slice(0, -1)} must be > 0`);
   return parsed;
 }

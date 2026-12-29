@@ -257,4 +257,37 @@ describe('FR-CLI-833: kb tag', () => {
       await fsp.rm(fixture.tempDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects symlinks that resolve to hidden dotfiles or non-Markdown files (#1573)', async () => {
+    const fixture = await makeTmpKb();
+    try {
+      const kbDir = path.join(fixture.rootDir, 'alpha');
+      const secretNote = path.join(kbDir, '.secret.md');
+      const plainTxt = path.join(kbDir, 'notes.txt');
+      const linkSecret = path.join(kbDir, 'link-secret.md');
+      const linkTxt = path.join(kbDir, 'link-txt.md');
+      await fsp.writeFile(secretNote, '---\ntags:\n  - top-secret-tag\n---\nsecret\n', 'utf-8');
+      await fsp.writeFile(plainTxt, 'plain\n', 'utf-8');
+      await fsp.symlink(secretNote, linkSecret);
+      await fsp.symlink(plainTxt, linkTxt);
+
+      await expect(tagNote({
+        rootDir: fixture.rootDir,
+        target: 'alpha/link-secret.md',
+        add: ['injected'],
+        remove: [],
+        apply: false,
+      })).rejects.toThrow(/visible Markdown note/);
+      await expect(tagNote({
+        rootDir: fixture.rootDir,
+        target: 'alpha/link-txt.md',
+        add: ['injected'],
+        remove: [],
+        apply: true,
+      })).rejects.toThrow(/Markdown note/);
+      expect(await fsp.readFile(plainTxt, 'utf-8')).toBe('plain\n');
+    } finally {
+      await fsp.rm(fixture.tempDir, { recursive: true, force: true });
+    }
+  });
 });

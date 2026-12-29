@@ -261,4 +261,18 @@ describe('runDiffIndexCli', () => {
     expect(stdout.join('')).toBe('');
     expect(stderr.join('')).toContain('index version directory not found');
   });
+
+  it('rejects unsafe integers for --top-k and --k (#1573)', async () => {
+    for (const args of [
+      ['--before=1', '--after=2', '--top-k=999999999999999999999999999999', '--query=q'],
+      ['--before=1', '--after=2', '--k=9007199254740992', '--query=q'],
+      ['--before=1', '--after=2', '--k=1e308', '--query=q'],
+    ]) {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const code = await runDiffIndexCli(args, createCliDeps({ stdout, stderr }));
+      expect(code).toBe(2);
+      expect(stderr.join('')).toMatch(/invalid --(?:top-k|k)/);
+    }
+  });
 });

@@ -13,6 +13,7 @@ import {
   modelRootArtifacts,
   openRegularFileNoFollow,
   readActiveIndexTarget,
+  resolveRealpathWithMissingSuffix,
   validateBackupDirectory,
   type BackupManifest,
 } from './cli-backup.js';
@@ -140,6 +141,7 @@ export async function restoreBackup(args: RestoreArgs): Promise<RestoreResult> {
 
       await copyManifestFilesToStaging(fromDir, tempRoot, manifest);
       await verifyStagedFiles(tempRoot, manifest);
+      await preflightModelRootArtifacts(modelDirPath);
 
       const restoredVersion = await nextAvailableIndexVersion(modelDirPath);
       finalVersionDir = path.join(modelDirPath, restoredVersion);
@@ -149,10 +151,17 @@ export async function restoreBackup(args: RestoreArgs): Promise<RestoreResult> {
       );
       await fsp.rename(stagedVersion, finalVersionDir);
 
-      await replaceModelRootArtifacts(tempRoot, modelDirPath, manifest);
-      await fsp.rm(path.join(modelDirPath, PENDING_SIDECAR_COMMIT_FILENAME), { force: true });
-      await swapActiveIndexSymlink(modelDirPath, restoredVersion);
-      swapped = true;
+      const rollbackDir = path.join(tempRoot, '.rollback');
+      const snapshot = await snapshotModelRootArtifacts(modelDirPath, rollbackDir);
+      try {
+        await replaceModelRootArtifacts(tempRoot, modelDirPath, manifest);
+        await fsp.rm(path.join(modelDirPath, PENDING_SIDECAR_COMMIT_FILENAME), { force: true });
+        await swapActiveIndexSymlink(modelDirPath, restoredVersion);
+        swapped = true;
+      } catch (err) {
+        await rollbackModelRootArtifacts(modelDirPath, snapshot).catch(() => undefined);
+        throw err;
+      }
 
       return {
         modelId: manifest.model_id,
@@ -174,45 +183,6 @@ function assertSafeRestoreSource(fromDir: string, faissIndexPath: string): void 
   const faissRoot = path.resolve(faissIndexPath);
   if (fromDir === faissRoot || fromDir.startsWith(`${faissRoot}${path.sep}`)) {
     throw new Error(`unsafe restore source: --from must be outside $FAISS_INDEX_PATH (${faissRoot})`);
-  }
-}
-
-async function resolveRealpathWithMissingSuffix(targetPath: string): Promise<string> {
-  let current = path.resolve(targetPath);
-  const suffix: string[] = [];
-  let symlinkHops = 0;
-  for (;;) {
-    try {
-      const resolved = await fsp.realpath(current);
-      return suffix.length === 0 ? resolved : path.join(resolved, ...suffix.reverse());
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        throw err;
-      }
-      // Follow dangling symlinks before walking to the parent so an alias
-      // targeting a not-yet-created directory under $FAISS_INDEX_PATH resolves.
-      try {
-        const st = await fsp.lstat(current);
-        if (st.isSymbolicLink() && symlinkHops < 40) {
-          const linkTarget = await fsp.readlink(current);
-          current = path.resolve(path.dirname(current), linkTarget);
-          symlinkHops += 1;
-          continue;
-        }
-      } catch (lstatErr) {
-        const lstatCode = (lstatErr as NodeJS.ErrnoException).code;
-        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
-          throw lstatErr;
-        }
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        throw err;
-      }
-      suffix.push(path.basename(current));
-      current = parent;
-    }
   }
 }
 
@@ -289,6 +259,76 @@ async function verifyStagedFiles(tempRoot: string, manifest: BackupManifest): Pr
   }
 }
 
+interface RootArtifactSnapshotEntry {
+  name: string;
+  backupPath: string | null;
+}
+
+function managedRootArtifactNames(): string[] {
+  return [...modelRootArtifacts(), PENDING_SIDECAR_COMMIT_FILENAME];
+}
+
+async function preflightModelRootArtifacts(modelDirPath: string): Promise<void> {
+  for (const name of managedRootArtifactNames()) {
+    const target = path.join(modelDirPath, name);
+    let st;
+    try {
+      st = await fsp.lstat(target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`unsafe restore destination: root artifact ${name} is a symlink`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`unsafe restore destination: root artifact ${name} is not a regular file`);
+    }
+  }
+}
+
+async function snapshotModelRootArtifacts(
+  modelDirPath: string,
+  rollbackDir: string,
+): Promise<RootArtifactSnapshotEntry[]> {
+  await fsp.mkdir(rollbackDir, { recursive: true });
+  const snapshot: RootArtifactSnapshotEntry[] = [];
+  for (const name of managedRootArtifactNames()) {
+    const target = path.join(modelDirPath, name);
+    let st;
+    try {
+      st = await fsp.lstat(target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        snapshot.push({ name, backupPath: null });
+        continue;
+      }
+      throw err;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) {
+      throw new Error(`unsafe restore destination: root artifact ${name} is not a regular file`);
+    }
+    const backupPath = path.join(rollbackDir, name);
+    await fsp.copyFile(target, backupPath);
+    snapshot.push({ name, backupPath });
+  }
+  return snapshot;
+}
+
+async function rollbackModelRootArtifacts(
+  modelDirPath: string,
+  snapshot: readonly RootArtifactSnapshotEntry[],
+): Promise<void> {
+  for (const { name, backupPath } of snapshot) {
+    const target = path.join(modelDirPath, name);
+    if (backupPath === null) {
+      await fsp.rm(target, { force: true });
+    } else {
+      await atomicReplaceFile(backupPath, target);
+    }
+  }
+}
+
 async function replaceModelRootArtifacts(
   tempRoot: string,
   modelDirPath: string,
@@ -309,15 +349,50 @@ async function replaceModelRootArtifacts(
 
 async function atomicReplaceFile(source: string, target: string): Promise<void> {
   await fsp.mkdir(path.dirname(target), { recursive: true });
-  const tmp = `${target}.restore.${process.pid}.${Date.now()}.tmp`;
-  await fsp.copyFile(source, tmp);
-  await fsp.rename(tmp, target);
+  const tmp = `${target}.restore.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let renamed = false;
+  try {
+    const srcHandle = await openRegularFileNoFollow(source, path.basename(source));
+    try {
+      const srcStat = await srcHandle.stat();
+      const dstHandle = await fsp.open(
+        tmp,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        srcStat.mode & 0o777,
+      );
+      try {
+        await copyFileHandle(srcHandle, dstHandle);
+        await dstHandle.sync();
+      } finally {
+        await dstHandle.close().catch(() => undefined);
+      }
+    } finally {
+      await srcHandle.close().catch(() => undefined);
+    }
+    await fsp.rename(tmp, target);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    }
+  }
 }
 
 async function swapActiveIndexSymlink(modelDirPath: string, targetVersion: string): Promise<void> {
-  const tmpLink = path.join(modelDirPath, `.index.restore.${process.pid}.${Date.now()}.tmp`);
-  await fsp.symlink(targetVersion, tmpLink, 'dir');
-  await fsp.rename(tmpLink, path.join(modelDirPath, 'index'));
+  const tmpLink = path.join(
+    modelDirPath,
+    `.index.restore.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  let renamed = false;
+  try {
+    await fsp.symlink(targetVersion, tmpLink, 'dir');
+    await fsp.rename(tmpLink, path.join(modelDirPath, 'index'));
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      await fsp.rm(tmpLink, { force: true }).catch(() => undefined);
+    }
+  }
 }
 
 async function nextAvailableIndexVersion(modelDirPath: string): Promise<string> {

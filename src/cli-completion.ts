@@ -141,6 +141,14 @@ ${dynamicCases}      *)
       flag="\${cur%%=*}"
       value_prefix="$flag="
       value_cur="\${cur#*=}"
+    elif [[ "$cur" == "=" && "$prev" == --* ]]; then
+      flag="$prev"
+      value_prefix=""
+      value_cur=""
+    elif [[ "$prev" == "=" && \${COMP_CWORD} -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == --* ]]; then
+      flag="\${COMP_WORDS[COMP_CWORD-2]}"
+      value_prefix=""
+      value_cur="$cur"
     elif [[ "$prev" == --* ]]; then
       flag="$prev"
       value_prefix=""

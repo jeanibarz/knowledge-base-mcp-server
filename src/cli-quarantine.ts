@@ -218,6 +218,12 @@ export function parseQuarantineArgs(rest: string[]): QuarantineArgs {
   if (out.action !== 'clear' && out.all) {
     throw new Error('--all is only supported with clear');
   }
+  if (out.action !== 'list') {
+    if (out.kb === undefined) throw new Error('--kb is required');
+    if (!(out.action === 'clear' && out.all) && out.path === undefined) {
+      throw new Error('--path is required');
+    }
+  }
   return out;
 }
 

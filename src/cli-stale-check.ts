@@ -478,7 +478,7 @@ async function checkUrlsConcurrently(
   await Promise.all(workers);
 }
 
-async function defaultUrlChecker(url: string): Promise<UrlCheckOutcome> {
+export async function defaultUrlChecker(url: string): Promise<UrlCheckOutcome> {
   // Lazy import: pulls axios only when we actually have URLs to check.
   const { default: axios } = await import('axios');
   const opts = {
@@ -489,12 +489,18 @@ async function defaultUrlChecker(url: string): Promise<UrlCheckOutcome> {
   try {
     let res = await axios.head(url, opts);
     if (res.status === 405 || res.status === 501) {
-      // Fall back to a ranged GET so we don't pull the whole body.
-      res = await axios.get(url, {
+      // Fall back to a ranged GET so we don't pull the whole body, and destroy
+      // the stream immediately so the socket is not leaked (#1573).
+      const getRes = await axios.get(url, {
         ...opts,
         headers: { Range: 'bytes=0-0' },
         responseType: 'stream',
       });
+      try {
+        res = getRes;
+      } finally {
+        (getRes.data as { destroy?: () => void } | undefined)?.destroy?.();
+      }
     }
     if (res.status >= 200 && res.status < 400) return { status: 'OK' };
     return { status: 'HTTP_ERROR', detail: `HTTP ${res.status}` };

@@ -87,7 +87,9 @@ describe('parseLogsArgs', () => {
     expect(() => parseLogsArgs(['show', '--request-id=a', '--query-sha=b'])).toThrow(/exactly one/);
     expect(() => parseLogsArgs(['recent', '--request-id=a'])).toThrow(/recent does not accept/);
     expect(() => parseLogsArgs(['recent', '--limit=0'])).toThrow(/between 1 and 500/);
+    expect(() => parseLogsArgs(['recent', '--limit=9007199254740992'])).toThrow(/invalid --limit/);
     expect(() => parseLogsArgs(['recent', '--slow', '--min-ms=0'])).toThrow(/at least 1/);
+    expect(() => parseLogsArgs(['recent', '--slow', '--min-ms=9007199254740992'])).toThrow(/invalid --min-ms/);
   });
 
   it('parses the summary action in both forms and rejects show-only filters', () => {
