@@ -287,6 +287,88 @@ describe('doctor bug-report bundle', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('closes env, JSON-key, tail-boundary, and flag redaction bypasses (#1504)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bug-report-bypasses-'));
+    const boundarySecret = 'BoundarySecretToken987654321';
+    const kbCreds = ['kb-creds', 'plain', '888'].join('-');
+    const stderrPrefix = `${'x'.repeat(200)}Authorization: Bearer ${boundarySecret}`;
+    const stderrSuffix = 'y'.repeat(16 * 1024 - 10);
+    try {
+      const result = await createDoctorBugReportBundle({
+        outputParentDir: tempDir,
+        env: {
+          OPENAI_TOKEN: 'openai-token-plain-111',
+          HUGGINGFACE_TOKEN: 'hf-token-plain-222',
+          OLLAMA_TOKEN: 'ollama-token-plain-333',
+          KB_API_TOKEN: 'kb-api-token-plain-444',
+          MCP_TOKEN: 'mcp-token-plain-555',
+          KB_AUTH: 'kb-auth-plain-666',
+          KB_PASS: 'kb-pass-plain-777',
+          KB_CREDENTIALS: kbCreds,
+          KB_MAX_TOKENS: '512',
+        },
+        buildDoctorReport: async () => minimalDoctorReport(),
+        runStats: async () => {
+          process.stdout.write(JSON.stringify({
+            password: 'stats-plain-password-99',
+            api_key: 'stats-plain-api-key-88',
+          }));
+          process.stderr.write(`${stderrPrefix}${stderrSuffix}`);
+          return 0;
+        },
+        runLogs: async () => {
+          process.stdout.write(JSON.stringify({
+            events: [{ token: 'log-plain-token-abc123' }],
+          }));
+          return 0;
+        },
+        command: [
+          process.execPath,
+          '-e',
+          `process.stderr.write(${JSON.stringify(`${stderrPrefix}${stderrSuffix}`)});`,
+          '--',
+          '--credentials=super-creds-value-123',
+          '--auth',
+          'super-auth-value-456',
+          '--pass',
+          'super-pass-value-789',
+        ],
+      });
+
+      const runtime = await fsp.readFile(path.join(result.bundle_dir, 'runtime.json'), 'utf-8');
+      expect(runtime).toContain('"name": "KB_MAX_TOKENS"');
+      expect(runtime).toContain('"value": "512"');
+      const bundleText = await readBundleText(result.bundle_dir, result.files);
+      for (const secret of [
+        'openai-token-plain-111',
+        'hf-token-plain-222',
+        'ollama-token-plain-333',
+        'kb-api-token-plain-444',
+        'mcp-token-plain-555',
+        'kb-auth-plain-666',
+        'kb-pass-plain-777',
+        kbCreds,
+        'stats-plain-password-99',
+        'stats-plain-api-key-88',
+        'log-plain-token-abc123',
+        boundarySecret,
+        'super-creds-value-123',
+        'super-auth-value-456',
+        'super-pass-value-789',
+      ]) {
+        expect(bundleText).not.toContain(secret);
+      }
+      const command = JSON.parse(
+        await fsp.readFile(path.join(result.bundle_dir, 'command.json'), 'utf-8'),
+      ) as { command: string[] };
+      expect(command.command).toContain('--credentials=[REDACTED]');
+      expect(command.command).toContain('--auth');
+      expect(command.command).toContain('--pass');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function readBundleText(bundleDir: string, files: string[]): Promise<string> {

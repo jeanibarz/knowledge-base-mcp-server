@@ -4,9 +4,13 @@ export type SecretFindingCategory =
   | 'aws_access_key'
   | 'gcp_api_key'
   | 'github_token'
+  | 'provider_token'
   | 'jwt'
   | 'ssh_private_key'
   | 'bearer_token'
+  | 'authorization_header'
+  | 'cookie_header'
+  | 'credential_url'
   | 'azure_storage_key'
   | 'key_value_secret'
   | 'high_entropy';
@@ -59,13 +63,20 @@ const SECRET_PATTERNS: ReadonlyArray<{
   { category: 'aws_access_key', pattern: /\b(?:A3T[A-Z0-9]|AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA)[A-Z0-9]{16}\b/g },
   { category: 'gcp_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { category: 'github_token', pattern: /\bgh[opsu]_[A-Za-z0-9_]{36,}\b/g },
+  {
+    category: 'provider_token',
+    pattern: /\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|ghr_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})\b/g,
+  },
   { category: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
   { category: 'ssh_private_key', pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
+  { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s:@]+:([^/\s@]+)@/gi },
+  { category: 'authorization_header', pattern: /\bAuthorization\s*:\s*Basic\s+[^\s"'`,;]+/gi },
+  { category: 'cookie_header', pattern: /^[ \t]*(?:Cookie|Set-Cookie)\s*:\s*\S[^\r\n]*/gim },
   { category: 'bearer_token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi, entropyCheck: true },
   { category: 'azure_storage_key', pattern: /\bAccountKey=[A-Za-z0-9+/=]{40,}\b/gi, entropyCheck: true },
   {
     category: 'key_value_secret',
-    pattern: /\b(?:password|passwd|pwd|api[_-]?key|secret|token)\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})/gi,
+    pattern: /\b[A-Za-z0-9_-]{0,63}(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)[A-Za-z0-9_-]{0,63}['"]?\s*[:=]\s*['"]?([A-Za-z0-9._~+/=-]{12,})/gi,
     entropyCheck: true,
   },
 ];

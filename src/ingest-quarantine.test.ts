@@ -506,5 +506,25 @@ describe('ingest quarantine manifest', () => {
         expect(await q.countIngestQuarantine(kbPath)).toBe(2);
       });
     });
+
+    it('normalizes ./ and redundant separators in quarantine keys and rejects . (#1518)', async () => {
+      await withQ(async ({ q, kbPath }) => {
+        const record = await q.recordIngestFailure({
+          kbPath,
+          relativePath: './foo.md',
+          error: Object.assign(new Error('bad'), { code: 'EINVAL' }),
+          sourceHash: 'h1',
+          now,
+        });
+        expect(record.relative_path).toBe('foo.md');
+        await expect(q.shouldRetryIngest(kbPath, 'foo.md', { sourceHash: 'h1', now: soon }))
+          .resolves.toMatchObject({ retry: false, reason: 'backoff_active' });
+        await expect(q.getIngestQuarantineRecord(kbPath, 'a//./b.md')).resolves.toBeNull();
+        await expect(q.recordIngestFailure({ kbPath, relativePath: '.', error: new Error('bad') }))
+          .rejects.toThrow(/invalid quarantine relative path/);
+        await expect(q.recordIngestFailure({ kbPath, relativePath: './', error: new Error('bad') }))
+          .rejects.toThrow(/invalid quarantine relative path/);
+      });
+    });
   });
 });

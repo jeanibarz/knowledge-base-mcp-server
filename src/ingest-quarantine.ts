@@ -534,5 +534,10 @@ function normalizeRelativePath(relativePath: string): string {
   assertNoTraversal(relativePath);
   // A backslash is a valid filename character on POSIX. Only translate it
   // when it is the host platform's path separator, as on Windows.
-  return path.sep === '\\' ? relativePath.replace(/\\/g, '/') : relativePath;
+  const sepNormalized = path.sep === '\\' ? relativePath.replace(/\\/g, '/') : relativePath;
+  const normalized = path.posix.normalize(sepNormalized).replace(/\/+$/, '');
+  if (normalized === '' || normalized === '.') {
+    throw new Error(`invalid quarantine relative path: ${JSON.stringify(relativePath)}`);
+  }
+  return normalized;
 }

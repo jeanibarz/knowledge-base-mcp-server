@@ -278,6 +278,23 @@ describe('removeOrphanSidecars', () => {
   it('is a no-op without an .index directory', async () => {
     expect(await removeOrphanSidecars(path.join(root, 'nokb'))).toEqual([]);
   });
+
+  it('does not follow a symlinked .index directory or delete external files (#1497)', async () => {
+    const kb = path.join(root, 'kb');
+    const external = path.join(root, 'external');
+    await fsp.mkdir(kb, { recursive: true });
+    await fsp.mkdir(external, { recursive: true });
+    const hash = 'c'.repeat(64);
+    const extHash = path.join(external, 'secret-note.md');
+    const extManifest = path.join(external, 'data.chunks.json');
+    await fsp.writeFile(extHash, hash);
+    await fsp.writeFile(extManifest, '{}');
+    await fsp.symlink(external, path.join(kb, '.index'), 'dir');
+
+    expect(await removeOrphanSidecars(kb)).toEqual([]);
+    await expect(fsp.stat(extHash)).resolves.toBeDefined();
+    await expect(fsp.stat(extManifest)).resolves.toBeDefined();
+  });
 });
 
 describe('FaissStoreAdapter.removeDocuments', () => {

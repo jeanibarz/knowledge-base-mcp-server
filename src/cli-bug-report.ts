@@ -18,6 +18,7 @@ import type { DoctorReport } from './cli-doctor-types.js';
 const BUG_REPORT_SCHEMA_VERSION = 'kb.doctor.bug_report.v1';
 const DEFAULT_LOG_LIMIT = 50;
 const COMMAND_STDERR_TAIL_BYTES = 16 * 1024;
+const COMMAND_STDERR_OVERLAP_BYTES = 64 * 1024;
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
 
@@ -71,14 +72,21 @@ export async function createDoctorBugReportBundle(
   }
 
   const written: WrittenFile[] = [];
-  const writeJson = async (name: string, value: unknown): Promise<void> => {
+  const writeJson = async (
+    name: string,
+    value: unknown,
+    extraRedaction?: RedactionSummary,
+  ): Promise<void> => {
     const redacted = redactJsonValue(value);
+    const summary = extraRedaction === undefined
+      ? redacted.redaction
+      : combineRedactionSummaries(true, redacted.redaction, extraRedaction);
     await writePrivateUtf8File(
       bundleDir,
       name,
       `${JSON.stringify(redacted.value, null, 2)}\n`,
     );
-    written.push({ name, redaction: redacted.redaction });
+    written.push({ name, redaction: summary });
   };
   const writeText = async (name: string, text: string): Promise<void> => {
     const redacted = redactSecrets(text);
@@ -104,7 +112,8 @@ export async function createDoctorBugReportBundle(
   await writeJson('runtime.json', buildRuntimeSummary(options.env ?? process.env));
 
   if (options.command !== undefined) {
-    await writeJson('command.json', await runSupportCommand(options.command));
+    const commandResult = await runSupportCommand(options.command);
+    await writeJson('command.json', commandResult.result, commandResult.stderrRedaction);
   }
 
   const manifestRedaction = combineRedactionSummaries(
@@ -147,8 +156,22 @@ function isPosixPermissionsSupported(): boolean {
   return process.platform !== 'win32';
 }
 
-function redactJsonValue(value: unknown): { value: unknown; redaction: RedactionSummary } {
+function isSensitiveJsonKey(key: string): boolean {
+  return /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i
+    .test(key);
+}
+
+function redactJsonValue(value: unknown, key?: string): { value: unknown; redaction: RedactionSummary } {
   if (typeof value === 'string') {
+    if (key !== undefined && isSensitiveJsonKey(key)) {
+      if (value === '' || value === REDACTION_PLACEHOLDER) {
+        return { value, redaction: emptyRedactionSummary(true) };
+      }
+      return {
+        value: REDACTION_PLACEHOLDER,
+        redaction: { enabled: true, total: 1, by_type: { json_secret: 1 } },
+      };
+    }
     const redacted = redactSecrets(value);
     return { value: redacted.text, redaction: redacted.summary };
   }
@@ -162,9 +185,9 @@ function redactJsonValue(value: unknown): { value: unknown; redaction: Redaction
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     const summaries: RedactionSummary[] = [];
-    for (const [key, child] of Object.entries(value)) {
-      const redacted = redactJsonValue(child);
-      out[key] = redacted.value;
+    for (const [entryKey, child] of Object.entries(value)) {
+      const redacted = redactJsonValue(child, entryKey);
+      out[entryKey] = redacted.value;
       summaries.push(redacted.redaction);
     }
     return {
@@ -178,18 +201,25 @@ function redactJsonValue(value: unknown): { value: unknown; redaction: Redaction
 async function writeCapturedJson(
   fileName: string,
   run: () => Promise<{ exitCode: number; stdout: string; stderr: string }>,
-  writeJson: (name: string, value: unknown) => Promise<void>,
+  writeJson: (name: string, value: unknown, extraRedaction?: RedactionSummary) => Promise<void>,
 ): Promise<void> {
   const captured = await run();
   const parsed = parseJsonOrNull(captured.stdout);
-  await writeJson(fileName, {
-    command_exit_code: captured.exitCode,
-    payload: parsed,
-    parse_error: parsed === null && captured.stdout.trim() !== ''
-      ? 'command did not emit valid JSON'
-      : null,
-    stderr_tail: tailString(captured.stderr, COMMAND_STDERR_TAIL_BYTES),
-  });
+  // Redact full stderr before tailing so a secret prefix just before the 16 KiB
+  // cut cannot strip the context needed to recognize the trailing secret (#1504).
+  const redactedStderr = redactSecrets(captured.stderr);
+  await writeJson(
+    fileName,
+    {
+      command_exit_code: captured.exitCode,
+      payload: parsed,
+      parse_error: parsed === null && captured.stdout.trim() !== ''
+        ? 'command did not emit valid JSON'
+        : null,
+      stderr_tail: tailString(redactedStderr.text, COMMAND_STDERR_TAIL_BYTES),
+    },
+    redactedStderr.summary,
+  );
 }
 
 function parseJsonOrNull(text: string): unknown {
@@ -267,11 +297,13 @@ function redactEnvValue(name: string, value: string): string {
 }
 
 function isSensitiveEnvName(name: string): boolean {
-  return /(?:API_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|REFRESH_?TOKEN|SESSION_?TOKEN|PRIVATE_?KEY|CLIENT_?SECRET|SECRET|PASSWORD|PASSWD|COOKIE|AUTHORIZATION)/i
+  return /(?:API_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|REFRESH_?TOKEN|SESSION_?TOKEN|PRIVATE_?KEY|CLIENT_?SECRET|SECRET|PASSWORD|PASSWD|CREDENTIALS?|COOKIE|AUTHORIZATION|(?:^|_)(?:TOKEN|AUTH|PASS)(?:$|_))/i
     .test(name);
 }
 
-async function runSupportCommand(command: string[]): Promise<CommandBundleResult> {
+async function runSupportCommand(
+  command: string[],
+): Promise<{ result: CommandBundleResult; stderrRedaction: RedactionSummary }> {
   if (command.length === 0) {
     throw new Error('bug-report support command is empty');
   }
@@ -281,23 +313,30 @@ async function runSupportCommand(command: string[]): Promise<CommandBundleResult
     const child = spawn(cmd, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] });
     const stderrChunks: Buffer[] = [];
     let stderrBytes = 0;
+    const maxBufferedBytes = COMMAND_STDERR_TAIL_BYTES + COMMAND_STDERR_OVERLAP_BYTES;
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
       stderrChunks.push(chunk);
-      trimTailBuffers(stderrChunks, COMMAND_STDERR_TAIL_BYTES);
+      trimTailBuffers(stderrChunks, maxBufferedBytes);
     });
     child.on('error', reject);
     child.on('close', (code, signal) => {
-      const rawStderrTail = Buffer.concat(stderrChunks).toString('utf-8');
+      // Keep a bounded overlap window before the 16 KiB tail so secrets that
+      // straddle the cut still carry their prefix when redacted (#1504).
+      const rawStderrWindow = Buffer.concat(stderrChunks).toString('utf-8');
+      const redactedStderr = redactSecrets(rawStderrWindow);
       resolve({
-        command: redactCommandArguments(command),
-        exit_code: code ?? 1,
-        signal,
-        duration_ms: Math.max(0, Date.now() - started),
-        stdout_bytes: 0,
-        stderr_bytes: stderrBytes,
-        stderr_tail: redactSecrets(rawStderrTail).text,
-        stderr_truncated: stderrBytes > COMMAND_STDERR_TAIL_BYTES,
+        result: {
+          command: redactCommandArguments(command),
+          exit_code: code ?? 1,
+          signal,
+          duration_ms: Math.max(0, Date.now() - started),
+          stdout_bytes: 0,
+          stderr_bytes: stderrBytes,
+          stderr_tail: tailString(redactedStderr.text, COMMAND_STDERR_TAIL_BYTES),
+          stderr_truncated: stderrBytes > COMMAND_STDERR_TAIL_BYTES,
+        },
+        stderrRedaction: redactedStderr.summary,
       });
     });
   });
@@ -328,7 +367,7 @@ function redactCommandArguments(command: string[]): string[] {
 
 function isSensitiveCommandValueFlag(arg: string): boolean {
   const flag = arg.replace(/^-+/, '').toLowerCase();
-  return /(?:^|[-_])(?:token|api[-_]?key|access[-_]?token|auth[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|client[-_]?secret|secret|password|passwd|cookie|authorization)$/
+  return /(?:^|[-_])(?:token|api[-_]?key|access[-_]?token|auth[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|client[-_]?secret|secret|password|passwd|pass|credentials?|auth|cookie|authorization)$/
     .test(flag);
 }
 
