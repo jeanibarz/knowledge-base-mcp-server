@@ -328,14 +328,16 @@ export class ReindexTriggerWatcher {
     // stat to schedule another onTrigger against a shutting-down server.
     if (this.stopped) return;
 
+    // Issue #1512 — check sawAbsent before comparing mtimeMs so a trigger file
+    // deleted and recreated with an equal or older mtime still fires.
+    if (this.sawAbsent) {
+      this.sawAbsent = false;
+      this.lastMtimeMs = mtimeMs;
+      this.requestRun();
+      return;
+    }
+
     if (this.lastMtimeMs === null) {
-      if (this.sawAbsent) {
-        // File just appeared post-startup (poll N saw ENOENT; poll N+1
-        // sees a real mtime). That IS the signal we're watching for.
-        this.lastMtimeMs = mtimeMs;
-        this.requestRun();
-        return;
-      }
       // First successful stat AND no prior absence observed: a trigger
       // file that predates server startup is NOT a signal that new
       // content landed while we were running.

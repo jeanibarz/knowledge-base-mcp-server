@@ -548,4 +548,47 @@ describe('ReindexTriggerWatcher RFC 017 M0b cooperative deferral', () => {
 
     expect(onTrigger).toHaveBeenCalledTimes(1);
   });
+
+  it('fires when trigger file is deleted and recreated with equal or older mtime (#1512)', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-trigger-recreate-'));
+    try {
+      const triggerPath = path.join(dir, 'trigger');
+      await fsp.writeFile(triggerPath, 'v1');
+      const baseSec = Math.floor(Date.now() / 1000) - 60;
+      await fsp.utimes(triggerPath, baseSec, baseSec);
+
+      const onTrigger = jest.fn().mockResolvedValue(undefined);
+      const watcher = new ReindexTriggerWatcher(triggerPath, onTrigger, 60_000);
+
+      await watcher.poll(); // baseline seed
+      expect(onTrigger).toHaveBeenCalledTimes(0);
+
+      // Delete then recreate with equal mtime.
+      await fsp.rm(triggerPath);
+      await watcher.poll();
+      expect(onTrigger).toHaveBeenCalledTimes(0);
+
+      await fsp.writeFile(triggerPath, 'v2');
+      await fsp.utimes(triggerPath, baseSec, baseSec);
+      await watcher.poll();
+      await new Promise((r) => setImmediate(r));
+      expect(onTrigger).toHaveBeenCalledTimes(1);
+
+      // Subsequent poll with same mtime must NOT re-fire (sawAbsent reset).
+      await watcher.poll();
+      await new Promise((r) => setImmediate(r));
+      expect(onTrigger).toHaveBeenCalledTimes(1);
+
+      // Delete then recreate with strictly older mtime.
+      await fsp.rm(triggerPath);
+      await watcher.poll();
+      await fsp.writeFile(triggerPath, 'v3');
+      await fsp.utimes(triggerPath, baseSec - 10, baseSec - 10);
+      await watcher.poll();
+      await new Promise((r) => setImmediate(r));
+      expect(onTrigger).toHaveBeenCalledTimes(2);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

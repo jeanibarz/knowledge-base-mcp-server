@@ -11,6 +11,7 @@
 // for now; M1+M2 will pass per-model directories (`models/<id>/`) to enable
 // concurrent operations on different models.
 
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'os';
@@ -93,18 +94,38 @@ export interface WithWriteLockOptions {
   retries?: properLockfile.LockOptions['retries'];
 }
 
+async function canonicalResourceKey(resource: string): Promise<string> {
+  const resolved = path.resolve(resource);
+  try {
+    return await fsp.realpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function canonicalResourceKeySync(resource: string): string {
+  const resolved = path.resolve(resource);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export async function withWriteLock<T>(
   resource: string,
   fn: () => Promise<T>,
   options?: WithWriteLockOptions,
 ): Promise<T> {
-  const resourceKey = path.resolve(resource);
+  const initialKey = await canonicalResourceKey(resource);
   const currentLocks = heldWriteLocks.getStore();
-  if (currentLocks?.has(resourceKey)) return fn();
+  if (currentLocks?.has(initialKey)) return fn();
 
   // proper-lockfile requires the locked resource path to exist; mkdir-p
   // handles both first-run and subdirectory cases (M1+M2's per-model dirs).
   await fsp.mkdir(resource, { recursive: true });
+  const resourceKey = await canonicalResourceKey(resource);
+  if (currentLocks?.has(resourceKey)) return fn();
 
   const lockfilePath = path.join(resource, '.kb-write.lock');
   const ownerPath = writeLockOwnerPathFor(resource);
@@ -168,7 +189,7 @@ export async function withWriteLock<T>(
  */
 export function isWriteLockHeld(resource: string): boolean {
   const currentLocks = heldWriteLocks.getStore();
-  return currentLocks?.has(path.resolve(resource)) === true;
+  return currentLocks?.has(canonicalResourceKeySync(resource)) === true;
 }
 
 /**
