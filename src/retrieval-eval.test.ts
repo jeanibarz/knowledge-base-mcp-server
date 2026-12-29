@@ -749,6 +749,34 @@ describe('evaluateRetrievalCase', () => {
     );
   });
 
+  it('computes exact idealAlphaDcg when greedy ranking is suboptimal (#1527)', () => {
+    const judgments = [
+      { source: 'j1.md', relevance: 1, groups: ['a', 'b'] },
+      { source: 'j2.md', relevance: 1, groups: ['a', 'c'] },
+      { source: 'j3.md', relevance: 1, groups: ['b', 'd'] },
+    ];
+    // Greedy picks j1 then j2/j3 (2 + 1.5/log2(3)); exact optimal is [j2, j3] (2 + 2/log2(3)).
+    const optimal = evaluateRetrievalCase(
+      fixtureCase({ k: 2, relevanceJudgments: judgments }),
+      [doc('j2.md'), doc('j3.md')],
+      FRESH,
+    );
+    const greedy = evaluateRetrievalCase(
+      fixtureCase({ k: 2, relevanceJudgments: judgments }),
+      [doc('j1.md'), doc('j2.md')],
+      FRESH,
+    );
+    const expectedIdeal = 2 + 2 / Math.log2(3);
+    const expectedGreedy = 2 + 1.5 / Math.log2(3);
+
+    expect(optimal.diversityMetrics.intent?.alphaNdcgAtK).toBeCloseTo(1, 6);
+    expect(greedy.diversityMetrics.intent?.alphaNdcgAtK).toBeLessThan(1);
+    expect(greedy.diversityMetrics.intent?.alphaNdcgAtK).toBeCloseTo(
+      expectedGreedy / expectedIdeal,
+      6,
+    );
+  });
+
   it('matches expectedMetadata objects regardless of key order', () => {
     const result = evaluateRetrievalCase(
       fixtureCase({
