@@ -24,6 +24,7 @@ export interface RunStateFile {
   started_at: string;
   kbs_in_scope: string[];
   hostname?: string;
+  run_id?: string;
 }
 
 export function runStateFilePath(): string {

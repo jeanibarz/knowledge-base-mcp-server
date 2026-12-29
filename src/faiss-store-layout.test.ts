@@ -154,6 +154,37 @@ describe('HNSW versioned layout', () => {
     // Issue #1179 — refusing the version must not delete the shared pointer.
     expect(await fsp.readlink(path.join(modelDir, 'index'))).toBe('index.v0');
   });
+
+  it('replaces a stale tmpLink left behind before symlink swap in FAISS and HNSW atomic saves (#1568)', async () => {
+    const embeddings = {
+      embedDocuments: async (texts: string[]) => texts.map((_, i) => [i, 1]),
+      embedQuery: async () => [0, 1],
+    };
+
+    const faissDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-stale-tmp-faiss-'));
+    const hnswDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-stale-tmp-hnsw-'));
+    try {
+      const staleFaissTmp = path.join(faissDir, `.index.tmp.${process.pid}.7`);
+      await fsp.symlink('index.stale', staleFaissTmp);
+      const store = await FaissStore.fromTexts(['alpha'], [{}], embeddings);
+      await saveFaissStoreAtomic({ store, modelDir: faissDir, modelId: 'model', swapCounter: 7, indexType: 'flat' });
+      expect(await fsp.readlink(path.join(faissDir, 'index'))).toBe('index.v0');
+      await expect(fsp.lstat(staleFaissTmp)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const staleHnswTmp = path.join(hnswDir, `.index.tmp.${process.pid}.9`);
+      await fsp.symlink('index.stale', staleHnswTmp);
+      const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+        documents: [{ pageContent: 'alpha', metadata: {} } as never],
+        vectors: [[0, 1]],
+      }, hnswConfig);
+      await saveHnswIndexAtomic({ adapter, modelDir: hnswDir, modelId: 'model', swapCounter: 9, config: hnswConfig });
+      expect(await fsp.readlink(path.join(hnswDir, 'index'))).toBe('index.v0');
+      await expect(fsp.lstat(staleHnswTmp)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fsp.rm(faissDir, { recursive: true, force: true });
+      await fsp.rm(hnswDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // Issue #1179 — a version a process cannot use must keep its `index`

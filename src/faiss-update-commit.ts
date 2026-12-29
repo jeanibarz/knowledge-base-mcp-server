@@ -417,9 +417,17 @@ export async function finalizeFreshnessAndBackfill(
     const manifestStartedAtMs = Date.now();
     const activeIndexFilePath = await callbacks.resolveActiveIndexFilePath();
     if (!input.hasIndex && input.shouldPurgePersistedIndexIfEmpty) {
-      await callbacks.purgePersistedIndexStore(
-        input.forceReindex ? 'force_reindex' : input.rebuildReason,
-      );
+      // Deletion-emptied indexes depend only on absent files (purgeDeletedSourceVectors
+      // already excludes failed KBs), so an unrelated file failure must not leave deleted
+      // vectors on disk. Only rebuild-emptied stores require a clean scan before purging.
+      const canPurge =
+        (!input.forceReindex && input.rebuildReason === 'deleted_sources') ||
+        (input.failureCount === 0 && input.deferredNonQuiescentCount === 0);
+      if (canPurge) {
+        await callbacks.purgePersistedIndexStore(
+          input.forceReindex ? 'force_reindex' : input.rebuildReason,
+        );
+      }
     } else if (activeIndexFilePath !== null && !input.skipFreshnessManifestWrite) {
       // Issue #1345 — write the freshness record even when the run had
       // file-level failures: skipping it makes the next refresh misread

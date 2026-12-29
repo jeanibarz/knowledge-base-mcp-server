@@ -46,38 +46,80 @@ async function hasCompletedMigrationTarget(): Promise<boolean> {
   return pathExists(modelNameFilePath(active.modelId));
 }
 
+async function readOldModelName(oldModelFile: string): Promise<string | null> {
+  try {
+    const trimmed = (await fsp.readFile(oldModelFile, 'utf-8')).trim();
+    return trimmed === '' ? null : trimmed;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function resolveMigrationModelId(oldModelName: string): string {
+  const provider = (process.env.EMBEDDING_PROVIDER?.trim() || 'huggingface') as EmbeddingProvider;
+  const newModelId = deriveModelId(provider, oldModelName);
+  if (!isValidModelId(newModelId)) {
+    throw new InvalidModelIdError(newModelId);
+  }
+  return newModelId;
+}
+
 async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
   const oldIndexDir = path.join(FAISS_INDEX_PATH, 'faiss.index');
   const oldModelFile = path.join(FAISS_INDEX_PATH, 'model_name.txt');
   const newModelsDir = path.join(FAISS_INDEX_PATH, 'models');
 
   const hasOldIndex = await pathExists(oldIndexDir);
+  const hasOldModel = await pathExists(oldModelFile);
+  // Avoid reading active.txt when no legacy files exist, so callers like
+  // `kb models list`/`remove` can report unreadable/malformed active.txt themselves.
+  if (!hasOldIndex && !hasOldModel) {
+    return;
+  }
   const hasNewModels = await pathExists(newModelsDir);
-  if (!hasOldIndex || hasNewModels) {
+  const migrationCompleted = hasNewModels && (await hasCompletedMigrationTarget());
+
+  if (migrationCompleted) {
     // Cleanup: stray model_name.txt at root after a previous migration's
     // crash recovery (pseudo-code in §4.8). Only remove while holding the
     // migration lock and after verifying active.txt + target model_name.txt
     // exist so a lock-fallthrough peer cannot delete model_name.txt mid-migration.
-    if (
-      holdsMigrationLock &&
-      hasNewModels &&
-      (await pathExists(oldModelFile)) &&
-      (await hasCompletedMigrationTarget())
-    ) {
+    if (holdsMigrationLock && hasOldModel) {
       logger.info(`Removing straggler ${oldModelFile} from a previous migration`);
       await fsp.unlink(oldModelFile).catch(() => {});
     }
     return;
   }
 
-  // Pre-RFC-012 indexes — round-1 failure F5: refuse, don't silently mis-id.
-  let oldModelName: string | null = null;
-  try {
-    oldModelName = (await fsp.readFile(oldModelFile, 'utf-8')).trim();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  if (!hasOldIndex) {
+    // Crash recovery: oldIndexDir was already moved into models/<id>/faiss.index,
+    // but model_name.txt and/or active.txt were not yet finalized.
+    if (holdsMigrationLock && hasOldModel && hasNewModels) {
+      const oldModelName = await readOldModelName(oldModelFile);
+      if (oldModelName !== null) {
+        const newModelId = resolveMigrationModelId(oldModelName);
+        const targetDir = path.join(newModelsDir, newModelId);
+        if (await pathExists(path.join(targetDir, 'faiss.index'))) {
+          await renameIfPresent(oldModelFile, path.join(targetDir, 'model_name.txt'));
+          await writeActiveModelAtomic(newModelId);
+          logger.info(`Completed interrupted migration for models/${newModelId}/`);
+        }
+      }
+    }
+    return;
   }
-  if (oldModelName === null || oldModelName === '') {
+
+  // If models/ already exists without a completed target and we did not acquire
+  // the lock, a peer may be mid-migration — do not race it or throw on a
+  // transiently missing root model_name.txt.
+  if (hasNewModels && !holdsMigrationLock) {
+    return;
+  }
+
+  // Pre-RFC-012 indexes — round-1 failure F5: refuse, don't silently mis-id.
+  const oldModelName = await readOldModelName(oldModelFile);
+  if (oldModelName === null) {
     throw new MigrationRefusedError(
       `Cannot determine which model built ${oldIndexDir} — model_name.txt is missing. ` +
       `Set EMBEDDING_PROVIDER + the model env vars to the values used when the index was built ` +
@@ -85,11 +127,7 @@ async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
     );
   }
 
-  const provider = (process.env.EMBEDDING_PROVIDER ?? 'huggingface') as EmbeddingProvider;
-  const newModelId = deriveModelId(provider, oldModelName);
-  if (!isValidModelId(newModelId)) {
-    throw new InvalidModelIdError(newModelId);
-  }
+  const newModelId = resolveMigrationModelId(oldModelName);
   const targetDir = path.join(newModelsDir, newModelId);
   await fsp.mkdir(targetDir, { recursive: true });
 

@@ -443,6 +443,59 @@ describe('faiss-update-scan', () => {
       expect(notQuiescentWarning?.code).toBe('KB_REFRESH_NOT_QUIESCENT');
     });
 
+    it('treats ENOTDIR when reading a sidecar hash as missing rather than a load failure (#1568)', async () => {
+      const kbPath = path.join(tmpDir, 'kb');
+      // Previously "notes" was a file with sidecar `.index/notes`, then became a directory `notes/a.md`.
+      await fsp.mkdir(path.join(kbPath, '.index'), { recursive: true });
+      await fsp.writeFile(path.join(kbPath, '.index', 'notes'), 'old-hash', 'utf-8');
+      const nestedFile = path.join(kbPath, 'notes', 'a.md');
+      await writeAgedFile(nestedFile, '# nested note\n');
+
+      const { scanAndClassifyKbFiles } = await loadIsolatedScanModule(tmpDir);
+      const { summary, recordFailure, recordWarning } = createRunSummaryRecorder('m1', 'global', Date.now());
+      const progress = createUpdateProgressEmitter({
+        modelId: 'm1',
+        provider: 'huggingface',
+        modelName: 'test-model',
+        startedAtMs: Date.now(),
+        totalFiles: 1,
+        progressIntervalFiles: 1,
+        summary,
+      });
+      const { recordDeferred } = createDeferredPathTracker(0, recordWarning, summary);
+      const { quarantine, recordFailure: qFail } = makeStubQuarantine();
+
+      const res = await scanAndClassifyKbFiles({
+        knowledgeBaseFiles: [
+          {
+            knowledgeBaseName: 'kb',
+            knowledgeBasePath: kbPath,
+            filePaths: [nestedFile],
+          },
+        ],
+        modelId: 'm1',
+        fsConcurrency: 1,
+        refreshQuiesceMs: 0,
+        forceReindex: false,
+        rebuildFromEmptyIndex: false,
+        hasLoadedIndex: true,
+        docstoreEntries: () => [],
+        semanticBackfillDone: new Set(),
+        quarantineSnapshot: new IngestQuarantineSnapshot(),
+        quarantine,
+        progress,
+        summary,
+        recordFailure,
+        recordDeferred,
+      });
+
+      expect(summary.failure_count).toBe(0);
+      expect(qFail).not.toHaveBeenCalled();
+      expect(res.extractionJobs.map((j) => ({ rel: j.relativePath, storedHash: j.storedHash }))).toEqual([
+        { rel: 'notes/a.md', storedHash: null },
+      ]);
+    });
+
     it('heals unchanged vectorless files only under current root and shares lazy docstore cache', async () => {
       const kbPath = path.join(tmpDir, 'kb');
       const missingVecPath = path.join(kbPath, 'orphan-sidecar.md');

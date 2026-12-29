@@ -89,6 +89,14 @@ describe('model-storage-layout: isRegisteredModel', () => {
     expect(await isRegisteredModel(REGISTERED_ID)).toBe(false);
   });
 
+  it('returns false and readStoredModelName returns null when model_name.txt is empty or whitespace-only (#1568)', async () => {
+    jest.resetModules();
+    const { isRegisteredModel, readStoredModelName } = await import('./model-storage-layout.js');
+    await seedRegistered(faissDir, REGISTERED_ID, '   \n\t  ');
+    expect(await readStoredModelName(REGISTERED_ID)).toBeNull();
+    expect(await isRegisteredModel(REGISTERED_ID)).toBe(false);
+  });
+
   it('returns false when .adding sentinel is present (mid-add)', async () => {
     jest.resetModules();
     const { isRegisteredModel } = await import('./model-storage-layout.js');

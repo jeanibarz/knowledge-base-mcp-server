@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+
+const execFileAsync = promisify(execFile);
 import type { Document } from '@langchain/core/documents';
 import {
   HNSW_DOCSTORE_FILENAME,
@@ -134,4 +139,58 @@ describe('HnswIndexAdapter', () => {
     expect(hits[0][0].pageContent).toBe('gamma');
     expect(await adapter.removeDocuments(() => false)).toBe(0);
   });
+
+  it('loads hnswlib-node under unmocked Node ESM for create, load, and removeDocuments (#1557)', async () => {
+    const moduleUrl = pathToFileURL(path.resolve('build/hnsw-index-adapter.js')).href;
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-hnsw-esm-'));
+    try {
+      const script = `
+        import { HnswIndexAdapter } from ${JSON.stringify(moduleUrl)};
+        const cfg = ${JSON.stringify(config)};
+        const docs = [
+          { pageContent: 'alpha', metadata: { knowledgeBase: 'kb-a' } },
+          { pageContent: 'beta', metadata: { knowledgeBase: 'kb-a' } },
+        ];
+        const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+          documents: docs,
+          vectors: [[0, 0], [10, 0]],
+        }, cfg);
+        await adapter.save(${JSON.stringify(dir)});
+        const loaded = await HnswIndexAdapter.load(${JSON.stringify(dir)}, cfg, 2);
+        const removed = await loaded.removeDocuments((doc) => doc.pageContent === 'alpha');
+        if (removed !== 1 || loaded.totalVectors() !== 1) {
+          throw new Error('Unexpected removeDocuments result: removed=' + removed + ', total=' + loaded.totalVectors());
+        }
+        console.log('ESM_OK');
+      `;
+      const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script]);
+      expect(stdout.trim()).toBe('ESM_OK');
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, 0, -2])(
+    'returns [] without embedding or searching when k=%s (#1558)',
+    async (k) => {
+      const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+        documents: docs(),
+        vectors: [
+          [0, 0],
+          [10, 0],
+          [0, 10],
+        ],
+      }, config);
+      const getQueryEmbedding = jest.fn();
+
+      const results = await adapter.similaritySearchUsingBestPath({
+        query: 'ignored',
+        k,
+        getQueryEmbedding,
+      });
+
+      expect(results).toEqual([]);
+      expect(getQueryEmbedding).not.toHaveBeenCalled();
+    },
+  );
 });
