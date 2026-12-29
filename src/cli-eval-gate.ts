@@ -24,10 +24,6 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { callChatCompletion, probeLlmEndpoint, type LlmChatMessage } from './llm-client.js';
 import {
-  redactOutboundLlmMessages,
-  resolveLlmOutboundRedactionEnabled,
-} from './outbound-redaction.js';
-import {
   GATE_VARIANTS,
   aggregateGateEval,
   computeGraderAdmissibility,
@@ -491,12 +487,11 @@ async function answerWithLlm(
 ): Promise<{ answer: string; model: string }> {
   const assertPolicy = () => assertLiveFixtureSourcesAllowed(sourcePaths);
   await assertPolicy();
-  const redactOutbound = resolveLlmOutboundRedactionEnabled(process.env, options.endpoint);
   const result = await callChatCompletion({
     endpoint: options.endpoint,
     operation: 'gate',
     ...(options.model !== undefined ? { model: options.model } : {}),
-    messages: redactOutboundLlmMessages(buildAnswerMessages(fixtureCase, sim.kept), redactOutbound),
+    messages: buildAnswerMessages(fixtureCase, sim.kept),
     temperature: 0.2,
     beforeAttempt: assertPolicy,
   });
@@ -514,12 +509,11 @@ async function gradeWithLlm(
     ? undefined
     : () => assertLiveFixtureSourcesAllowed(sourcePaths);
   await assertPolicy?.();
-  const redactOutbound = resolveLlmOutboundRedactionEnabled(process.env, options.endpoint);
   const result = await callChatCompletion({
     endpoint: options.endpoint,
     operation: 'gate',
     ...(options.model !== undefined ? { model: options.model } : {}),
-    messages: redactOutboundLlmMessages(buildGraderMessages(query, referenceAnswer, answer), redactOutbound),
+    messages: buildGraderMessages(query, referenceAnswer, answer),
     temperature: 0,
     ...(assertPolicy !== undefined ? { beforeAttempt: assertPolicy } : {}),
   });

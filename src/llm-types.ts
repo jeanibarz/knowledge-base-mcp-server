@@ -1,5 +1,6 @@
 import type { LlmProviderKind } from './config/llm-provider.js';
 import type { LlmCallOperation } from './llm-taxonomy.js';
+import type { RedactionSummary } from './redaction.js';
 
 export interface LlmChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -23,6 +24,8 @@ export interface ChatCompletionResult {
   usage?: ChatCompletionUsage;
   /** `choices[0].finish_reason` when the provider reports it (non-streaming calls only). */
   finishReason?: string;
+  /** Count-only summary of outbound secret redactions applied before send. */
+  redactionSummary?: RedactionSummary;
 }
 
 export interface LlmRetryOptions {
@@ -70,6 +73,16 @@ export interface ChatCompletionOptions {
   appTitle?: string;
   /** OpenRouter `HTTP-Referer` attribution header (only sent when an apiKey is set). */
   httpReferer?: string;
+  /**
+   * Override outbound secret redaction policy. When omitted, `callChatCompletion`
+   * enforces `resolveLlmOutboundRedactionEnabled(process.env, endpoint)` centrally.
+   */
+  redact?: boolean;
+  /**
+   * Optional observer invoked immediately after outbound redaction runs and
+   * before the request is sent (receives count-only summary and final messages).
+   */
+  onRedacted?: (summary: RedactionSummary, messages: readonly LlmChatMessage[]) => void;
 }
 
 export interface LlmProbeResult {

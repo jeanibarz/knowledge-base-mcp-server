@@ -50,10 +50,6 @@ import { resolveLlmProvider } from './config/llm-provider.js';
 import { KBError } from './errors.js';
 import { writeFileAtomicDurable } from './file-utils.js';
 import { callChatCompletion, LlmClientError } from './llm-client.js';
-import {
-  redactOutboundLlmMessages,
-  resolveLlmOutboundRedactionEnabled,
-} from './outbound-redaction.js';
 import { logger } from './logger.js';
 import { llmCallMetrics, type LlmCallMetrics } from './metrics-recording.js';
 import { retrievalViewText } from './retrieval-views.js';
@@ -907,16 +903,11 @@ async function callPrefaceLlm(args: {
   const result = await callChatCompletion({
     endpoint: args.endpoint,
     operation: 'preface',
-    // Issue #1348 — preface prompts carry document/chunk text; scrub secrets
-    // before they cross the trust boundary whenever the endpoint is remote
-    // (or KB_ASK_REDACT_OUTBOUND explicitly asks for it).
-    messages: redactOutboundLlmMessages(
-      [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userMessage },
-      ],
-      resolveLlmOutboundRedactionEnabled(process.env, args.endpoint),
-    ),
+    // Issue #1348 — callChatCompletion enforces outbound secret redaction centrally.
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: userMessage },
+    ],
     temperature: 0.2,
     maxTokens,
     timeoutMs: CONTEXTUAL_LLM_TIMEOUT_MS,
