@@ -814,6 +814,30 @@ describe('.reindex.run.json + PID liveness', () => {
     await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
   });
 
+  it('does not delete a peer run-state file with matching pid/started_at but different run_id (#1568)', async () => {
+    let rewrittenPeer: Record<string, unknown> | undefined;
+    const result = await runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        const current = JSON.parse(
+          await fsp.readFile(runner.runStateFilePath(), 'utf-8'),
+        ) as Record<string, unknown>;
+        rewrittenPeer = { ...current, run_id: 'different-run-id' };
+        await fsp.writeFile(
+          runner.runStateFilePath(),
+          JSON.stringify(rewrittenPeer, null, 2),
+          'utf-8',
+        );
+        return makeNeverRunSummary();
+      },
+    });
+    expect(result.outcome).toBe('completed');
+    const surviving = JSON.parse(await fsp.readFile(runner.runStateFilePath(), 'utf-8'));
+    expect(surviving).toEqual(rewrittenPeer);
+  });
+
   it('writes the run-state file during a run and removes it on success', async () => {
     let stateAtMidRun: unknown = null;
     const result = await runner.runReindex({

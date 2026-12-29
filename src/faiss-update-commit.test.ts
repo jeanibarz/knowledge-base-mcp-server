@@ -879,7 +879,7 @@ describe('faiss-update-commit', () => {
         code: 'ENOENT',
       });
 
-      // Empty index purge chooses rebuildReason when forceReindex=false and the scan was clean.
+      // Empty index purge chooses rebuildReason when forceReindex=false, even when an unrelated file fails.
       await commit.finalizeFreshnessAndBackfill(
         {
           modelDir,
@@ -889,7 +889,7 @@ describe('faiss-update-commit', () => {
           forceReindex: false,
           rebuildReason: 'deleted_sources',
           skipFreshnessManifestWrite: false,
-          failureCount: 0,
+          failureCount: 1,
           semanticBackfillDone: new Set(),
           semanticBackfillKbs: new Set(),
           semanticFlagMatches: true,
