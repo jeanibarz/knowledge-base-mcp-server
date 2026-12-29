@@ -156,12 +156,14 @@ function isPosixPermissionsSupported(): boolean {
   return process.platform !== 'win32';
 }
 
+const SENSITIVE_JSON_KEY_RE =
+  /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i;
+
 function isSensitiveJsonKey(key: string): boolean {
   const normalized = key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
-  return /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i
-    .test(normalized);
+  return SENSITIVE_JSON_KEY_RE.test(key) || SENSITIVE_JSON_KEY_RE.test(normalized);
 }
 
 function isSensitiveUrlParam(name: string): boolean {

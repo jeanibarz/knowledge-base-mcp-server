@@ -482,6 +482,9 @@ describe('doctor bug-report bundle', () => {
           process.stdout.write(JSON.stringify({
             bearerToken: 'camel-bearer-secret-111',
             dbPass: 'camel-pass-secret-222',
+            passWord: 'mixed-password-secret-333',
+            userPassWord: 'mixed-user-password-secret-444',
+            passWd: 'mixed-passwd-secret-555', // pragma: allowlist secret gitleaks:allow
             maxTokens: 512,
             tokenCount: 12,
           }));
@@ -510,6 +513,9 @@ describe('doctor bug-report bundle', () => {
         'envf789',
         'camel-bearer-secret-111',
         'camel-pass-secret-222',
+        'mixed-password-secret-333',
+        'mixed-user-password-secret-444',
+        'mixed-passwd-secret-555',
         'curlpass123',
         'attachedpass456',
         'eqpass789',
@@ -522,6 +528,9 @@ describe('doctor bug-report bundle', () => {
       expect(stats.payload).toEqual({
         bearerToken: '[REDACTED]',
         dbPass: '[REDACTED]',
+        passWord: '[REDACTED]',
+        userPassWord: '[REDACTED]',
+        passWd: '[REDACTED]',
         maxTokens: 512,
         tokenCount: 12,
       });

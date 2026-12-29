@@ -412,6 +412,7 @@ describe('KB_EXTERNAL_SHELF_ROOTS (#1088)', () => {
       await fsp.symlink(path.join(allowed, 'eng'), path.join(rootDir, 'AAA-alias'), 'dir');
       await fsp.symlink(path.join(allowed, 'eng'), path.join(rootDir, 'bbb-valid'), 'dir');
       process.env.KB_EXTERNAL_SHELF_ROOTS = allowed;
+      expect((await listKnowledgeBases(rootDir)).sort()).toEqual(['bbb-valid', 'local']);
       expect(await listResolvableKnowledgeBases(rootDir)).toContain('bbb-valid');
       const listing = await listKnowledgeBaseDocuments({ rootDir });
       expect(listing.documents.map((d) => `${d.kbName}/${d.relativePath}`).sort()).toEqual([
