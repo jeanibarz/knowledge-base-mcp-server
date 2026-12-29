@@ -14,7 +14,7 @@ last_verified: 2026-12-29
 
 # Sibling-Sites Sweep
 
-After fixing a bug (and before declaring a fix complete), check the rest of the codebase for other sites sharing the same failure class. Use `rg` — it completes in ~13 ms and finds injected calls (e.g. `deps.callChatCompletion`) that TypeScript LS and `graphify` miss.
+After fixing a bug (and before declaring a fix complete), check the rest of the codebase for other sites sharing the same failure class. Use `rg` — it finishes in tens of milliseconds and finds injected calls (e.g. `deps.callChatCompletion`) that TypeScript LS and `graphify` miss.
 
 > **Host notes:**
 > - `/usr/bin/sg` on Linux is `newgrp`, **not** `ast-grep`. Do not invoke `sg` expecting an AST search.
@@ -54,7 +54,7 @@ Check: `new URL('/v1/...', 'https://proxy.example/api')` drops `/api`. Join rela
 rg -n "['\"\`]faiss\.index['\"\`]" src --glob '!*.test.ts'
 ```
 
-Check: only `src/model-storage-layout.ts` and `src/faiss-store-layout.ts` should define dense index filenames (HNSW uses `hnsw.index`).
+Check: only `src/faiss-store-layout.ts` (`FAISS_INDEX_FILENAME`, `LEGACY_INDEX_NAME`) and `src/hnsw-index-adapter.ts` (`HNSW_INDEX_FILENAME`) should define dense index filenames (HNSW uses `hnsw.index`).
 
 ### 4. Hand-rolled `.tmp` temp-file templates
 
