@@ -318,4 +318,28 @@ describe('FaissStoreAdapter', () => {
     expect(timing.query_cache).toBe('unavailable');
     expect(typeof timing.query_search_ms).toBe('number');
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, 0, -3])(
+    'returns [] without calling native search when k=%s (#1558)',
+    async (k) => {
+      const embeddings = {
+        embedDocuments: jest.fn(async () => [[1, 0]]),
+        embedQuery: jest.fn(async () => [1, 0]),
+      };
+      const adapter = await FaissStoreAdapter.fromEmbeddedDocuments(
+        { documents: [{ pageContent: 'a', metadata: { source: 'a.md' } }] as never, vectors: [[1, 0]] },
+        embeddings as never,
+      );
+      const getQueryEmbedding = jest.fn();
+
+      const results = await adapter.similaritySearchUsingBestPath({
+        query: 'q',
+        k,
+        getQueryEmbedding,
+      });
+
+      expect(results).toEqual([]);
+      expect(getQueryEmbedding).not.toHaveBeenCalled();
+    },
+  );
 });

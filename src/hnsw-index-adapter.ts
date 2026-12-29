@@ -170,7 +170,7 @@ export class HnswIndexAdapter implements SearchIndexAdapter {
     timing?: FaissSearchTimingSink;
     getQueryEmbedding: () => Promise<QueryEmbeddingLookup>;
   }): Promise<ScoredIndexDocument[]> {
-    if (this.documents.length === 0 || options.k <= 0) return [];
+    if (this.documents.length === 0 || !Number.isSafeInteger(options.k) || options.k <= 0) return [];
 
     const embedStartedAt = Date.now();
     const cached = await options.getQueryEmbedding();

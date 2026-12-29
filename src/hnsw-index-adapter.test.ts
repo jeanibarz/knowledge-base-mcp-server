@@ -169,4 +169,28 @@ describe('HnswIndexAdapter', () => {
       await fsp.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, 0, -2])(
+    'returns [] without embedding or searching when k=%s (#1558)',
+    async (k) => {
+      const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+        documents: docs(),
+        vectors: [
+          [0, 0],
+          [10, 0],
+          [0, 10],
+        ],
+      }, config);
+      const getQueryEmbedding = jest.fn();
+
+      const results = await adapter.similaritySearchUsingBestPath({
+        query: 'ignored',
+        k,
+        getQueryEmbedding,
+      });
+
+      expect(results).toEqual([]);
+      expect(getQueryEmbedding).not.toHaveBeenCalled();
+    },
+  );
 });
