@@ -31,7 +31,14 @@ type HnswlibModule = {
 };
 
 async function importHnswlib(): Promise<HnswlibModule> {
-  return await import('hnswlib-node') as HnswlibModule;
+  const mod = (await import('hnswlib-node')) as unknown as Partial<HnswlibModule> & {
+    default?: HnswlibModule;
+  };
+  const resolved = typeof mod.HierarchicalNSW === 'function' ? (mod as HnswlibModule) : mod.default;
+  if (typeof resolved?.HierarchicalNSW !== 'function') {
+    throw new Error('Could not resolve HierarchicalNSW constructor from hnswlib-node');
+  }
+  return resolved;
 }
 
 function assertVectorShape(vectors: readonly number[][]): number {
