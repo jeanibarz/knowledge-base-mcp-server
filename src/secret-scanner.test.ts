@@ -332,6 +332,8 @@ describe('ingest secret scanner', () => {
       `secretValue: ${MID_ENTROPY_KEY_VALUE}`,
       `DB_PASSWORD_PROD=${MID_ENTROPY_KEY_VALUE}`,
       `api_key_v2=${MID_ENTROPY_KEY_VALUE}`,
+      `aws_secret_access_key=${MID_ENTROPY_KEY_VALUE}`,
+      `SECRET_KEY_BASE=${MID_ENTROPY_KEY_VALUE}`,
     ];
     for (const sample of realKeyValues) {
       expect(detectSecretsInText(sample)).toEqual(
@@ -339,6 +341,14 @@ describe('ingest secret scanner', () => {
       );
     }
 
+    expect(detectSecretsInText('postgres://user:$DB_PASSWORD@prod.internal/app')).toEqual([]);
+    expect(detectSecretsInText('Cookie: sessionid=$SESSION_TOKEN_PROD')).toEqual([]);
+    expect(detectSecretsInText('postgres://svc:$Summer2024@db.prod/app')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
+    );
+    expect(detectSecretsInText('Cookie: sessionid=$Abcdef12345')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'cookie_header' })]),
+    );
     expect(detectSecretsInText('postgres://admin:password@prod-db.internal/app')).toEqual(
       expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
     );
