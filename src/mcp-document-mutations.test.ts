@@ -1178,6 +1178,59 @@ describe('mcp-document-mutations', () => {
       }
     });
 
+    it('restores a concurrently created file on index failure after EEXIST fallback (#1529)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-eexist-rollback-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      const target = path.join(tempDir, 'alpha', 'race.md');
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockRejectedValueOnce(new Error('index boom'));
+      const { context } = createContext(tempDir, manager);
+      const createSpy = jest.spyOn(fileMutation, 'createFileAtomically').mockImplementationOnce(async () => {
+        await fsp.writeFile(target, 'CONCURRENT', 'utf-8');
+        throw Object.assign(new Error('file already exists'), { code: 'EEXIST' });
+      });
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'race.md', content: 'WINNER' },
+          context,
+        );
+        expect(result.isError).toBe(true);
+        expect(createSpy).toHaveBeenCalledTimes(1);
+        await expect(fsp.readFile(target, 'utf-8')).resolves.toBe('CONCURRENT');
+      } finally {
+        createSpy.mockRestore();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('restores a concurrently created in-KB symlink target on index failure after EEXIST fallback (#1529)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-eexist-symlink-rollback-'));
+      await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
+      const linkPath = path.join(tempDir, 'alpha', 'race.md');
+      const realTarget = path.join(tempDir, 'alpha', 'other.md');
+      await fsp.writeFile(realTarget, 'OTHER_ORIG', 'utf-8');
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockRejectedValueOnce(new Error('index boom'));
+      const { context } = createContext(tempDir, manager);
+      const createSpy = jest.spyOn(fileMutation, 'createFileAtomically').mockImplementationOnce(async () => {
+        await fsp.symlink(realTarget, linkPath);
+        throw Object.assign(new Error('file already exists'), { code: 'EEXIST' });
+      });
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'race.md', content: 'WINNER' },
+          context,
+        );
+        expect(result.isError).toBe(true);
+        expect(createSpy).toHaveBeenCalledTimes(1);
+        expect((await fsp.lstat(linkPath)).isSymbolicLink()).toBe(true);
+        await expect(fsp.readFile(realTarget, 'utf-8')).resolves.toBe('OTHER_ORIG');
+      } finally {
+        createSpy.mockRestore();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
     it('rejects handleAddDocument when policy flips to deny while waiting on the document write lock (#1499)', async () => {
       const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-policy-flip-'));
       await fsp.mkdir(path.join(tempDir, 'alpha'), { recursive: true });
