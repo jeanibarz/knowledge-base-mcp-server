@@ -82,6 +82,7 @@ import {
   readLlmContextPolicy,
 } from './sensitivity-policy.js';
 import { withSpan } from './otel-trace.js';
+import { getLexicalCoverage, type LexicalCoverage } from './mcp-retrieve-results.js';
 
 export const DEFAULT_ASK_CONTEXT_BUDGET_TOKENS = 6000;
 export const MIN_ASK_CONTEXT_BUDGET_TOKENS = 64;
@@ -252,6 +253,12 @@ export interface AskKnowledgeResult {
    */
   redaction: RedactionSummary;
   abstention_reason: string | null;
+  /**
+   * Count-only lexical coverage metadata attached when a scoped lexical fan-out
+   * fails for one or more KBs (partial or total failure; #1494). Computed from
+   * the current retrieval evidence and never stored in or gated by the answer cache.
+   */
+  lexical_coverage?: LexicalCoverage;
   timing?: Record<string, unknown>;
 }
 
@@ -437,6 +444,8 @@ export interface AskEvidence {
   results: SearchResultDocument[];
   /** Effective retrieval mode used to gather the evidence (auto → dense/hybrid). */
   searchMode: EffectiveSearchMode;
+  /** Count-only lexical failure coverage for this retrieval (partial or total; #1494). */
+  lexicalCoverage?: LexicalCoverage;
   /** Source paths represented in the most recent answer prompt (REPL-internal). */
   llmContextSourcePaths?: string[];
 }
@@ -479,6 +488,7 @@ export async function retrieveAskEvidence(
     // ids let it credit BM25-only matches. Populated per mode below.
     let denseDistanceById = new Map<string, number>();
     let lexicalHitIds: Set<string> | undefined;
+    let lexicalCoverage: LexicalCoverage | undefined;
     try {
       let startedAt = nowMs();
       await deps.bootstrapLayout();
@@ -556,6 +566,7 @@ export async function retrieveAskEvidence(
         }
         denseDistanceById = hybrid.denseDistanceById;
         lexicalHitIds = hybrid.lexicalHitIds;
+        lexicalCoverage = hybrid.lexicalCoverage;
       }
 
       results = await hydrateSensitivityPoliciesFromSource(results);
@@ -606,7 +617,12 @@ export async function retrieveAskEvidence(
     }
 
     retrieveSpan.setAttribute('kb.result_count', results.length);
-    return { activeModelId, results, searchMode: effectiveMode };
+    return {
+      activeModelId,
+      results,
+      searchMode: effectiveMode,
+      ...(lexicalCoverage !== undefined ? { lexicalCoverage } : {}),
+    };
   });
 }
 
@@ -614,6 +630,7 @@ interface HybridOrLexicalRetrieval {
   results: SearchResultDocument[];
   denseDistanceById: Map<string, number>;
   lexicalHitIds: Set<string>;
+  lexicalCoverage?: LexicalCoverage;
 }
 
 /**
@@ -660,9 +677,20 @@ async function retrieveHybridOrLexical(input: {
 
   if (effectiveMode === 'lexical') {
     const lexical = await runLexical();
+    if (kbs.length > 0 && lexical.failed >= kbs.length) {
+      const failedNames = lexical.failedKbs?.join(', ');
+      const suffix = failedNames !== undefined && failedNames.length > 0 ? `: ${failedNames}` : '';
+      throw new Error(`lexical retrieval failed for every scoped knowledge base${suffix}`);
+    }
+    const lexicalCoverage = getLexicalCoverage(kbs.length, lexical.failed);
     const hits = lexical.hits.slice(0, args.k);
     const lexicalHitIds = new Set(hits.map((hit) => chunkIdFromMetadata(hit.metadata)));
-    return { results: hits as unknown as SearchResultDocument[], denseDistanceById: new Map(), lexicalHitIds };
+    return {
+      results: hits as unknown as SearchResultDocument[],
+      denseDistanceById: new Map(),
+      lexicalHitIds,
+      ...(lexicalCoverage !== undefined ? { lexicalCoverage } : {}),
+    };
   }
 
   // Hybrid: dense + lexical legs in parallel, then RRF + opt-in rerank.
@@ -685,6 +713,7 @@ async function retrieveHybridOrLexical(input: {
     score: r.score,
   })));
   const [denseResults, lexical] = await Promise.all([densePromise, runLexical()]);
+  const lexicalCoverage = getLexicalCoverage(kbs.length, lexical.failed);
   if (timing) mergeAskDenseTiming(timing, denseTiming);
 
   const rerankConfig = resolveRerankerConfig(process.env, args.rerank, askScopeLabel(args));
@@ -715,6 +744,7 @@ async function retrieveHybridOrLexical(input: {
     results: rerankResult.results as unknown as SearchResultDocument[],
     denseDistanceById: fusion.denseDistanceById,
     lexicalHitIds: fusion.lexicalHitIds,
+    ...(lexicalCoverage !== undefined ? { lexicalCoverage } : {}),
   };
 }
 
@@ -731,7 +761,7 @@ export async function answerWithEvidence(
   totalStartedAt: number,
   timing: TimingPayload | null = null,
 ): Promise<AskKnowledgeResult> {
-  const { activeModelId, searchMode } = evidence;
+  const { activeModelId, searchMode, lexicalCoverage } = evidence;
   // Follow-up turns can reuse evidence across an arbitrary delay. Rehydrate
   // before packing so a source that became protected cannot enter this turn's
   // answer prompt through stale in-memory metadata.
@@ -928,6 +958,7 @@ export async function answerWithEvidence(
     context_packing: packedContext.payload,
     redaction: outboundSummary,
     abstention_reason: inferAskAbstentionReason(answer, packedContext.payload),
+    ...(lexicalCoverage !== undefined ? { lexical_coverage: lexicalCoverage } : {}),
     ...(compactTiming ? { timing: compactTiming } : {}),
   };
 }

@@ -53,6 +53,7 @@ import {
   type SaveTranscriptInput,
   type SaveTranscriptResult,
 } from './ask-repl.js';
+import { formatLexicalCoverageFooter } from './mcp-retrieve-results.js';
 import { createTtyProgress } from './tty-progress.js';
 
 export {
@@ -320,6 +321,9 @@ export async function runAsk(rest: string[], deps: RunAskDeps = defaultRunAskDep
         const chunk = c.chunk_id ? ` - chunk ${c.chunk_id}` : '';
         process.stdout.write(`- ${kb}${c.path}${score}${chunk}\n`);
       }
+    }
+    if (result.lexical_coverage !== undefined) {
+      process.stdout.write(`${result.citations.length > 0 ? '\n' : ''}${formatLexicalCoverageFooter(result.lexical_coverage)}\n`);
     }
     // Issue #739 — the LLM/context provenance footers are non-essential
     // metadata; --quiet drops them so the answer + sources are all that print.

@@ -1,8 +1,13 @@
 import { describe, expect, it, jest, beforeEach, afterEach } from '@jest/globals';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 
 import {
+  AskExecutionError,
+  answerWithEvidence,
   executeAsk,
+  retrieveAskEvidence,
   type AskExecutionArgs,
   type RunAskCoreDeps,
 } from './ask-core.js';
@@ -41,6 +46,7 @@ function makeManager(denseResults: Doc[]): { similaritySearch: jest.Mock } & Rec
 interface HybridDepsOverrides {
   manager: ReturnType<typeof makeManager>;
   lexicalHits?: Doc[];
+  answerCache?: AnswerCache;
   listLexicalKbs?: jest.Mock;
   runLexicalLeg?: jest.Mock;
   loadLexicalIndex?: RunAskCoreDeps['loadLexicalIndex'];
@@ -63,7 +69,7 @@ function makeDeps(overrides: HybridDepsOverrides): RunAskCoreDeps {
     loadReadOnlyIndex: jest.fn(async () => {}),
     withWriteLock: (jest.fn(async <T>(_resource: string, action: () => Promise<T>) => action())) as RunAskCoreDeps['withWriteLock'],
     callChatCompletion: callChatCompletion as unknown as RunAskCoreDeps['callChatCompletion'],
-    answerCache: new AnswerCache({ enabled: false, indexPath: '/tmp/kb-ask-hybrid-cache' }),
+    answerCache: overrides.answerCache ?? new AnswerCache({ enabled: false, indexPath: '/tmp/kb-ask-hybrid-cache' }),
     listLexicalKbs: listLexicalKbs as unknown as RunAskCoreDeps['listLexicalKbs'],
     runLexicalLeg: runLexicalLeg as unknown as RunAskCoreDeps['runLexicalLeg'],
     loadLexicalIndex: overrides.loadLexicalIndex,
@@ -235,6 +241,237 @@ describe('ask retrieval modes (#732)', () => {
     expect(result.retrieval.search_mode).toBe('hybrid');
     expect(runLexicalLeg).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('ask lexical coverage (#1494)', () => {
+  const prevEndpoint = process.env.KB_LLM_ENDPOINT;
+  let cacheDir: string;
+
+  beforeEach(async () => {
+    process.env.KB_LLM_ENDPOINT = 'http://127.0.0.1:8080/v1/chat/completions';
+    cacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-lex-cov-'));
+  });
+
+  afterEach(async () => {
+    if (prevEndpoint === undefined) delete process.env.KB_LLM_ENDPOINT;
+    else process.env.KB_LLM_ENDPOINT = prevEndpoint;
+    await fsp.rm(cacheDir, { recursive: true, force: true });
+  });
+
+  it('mode=lexical throws when every scoped KB fails and surfaces partial coverage otherwise', async () => {
+    const manager = makeManager([]);
+    const listLexicalKbs = jest.fn(async () => [
+      { kbName: 'alpha', kbPath: '/tmp/alpha' },
+      { kbName: 'beta', kbPath: '/tmp/beta' },
+    ]);
+
+    const partialDeps = makeDeps({
+      manager,
+      listLexicalKbs,
+      runLexicalLeg: jest.fn(async () => ({
+        hits: [denseDoc('runbooks/only.md', 'Surviving hit.', 3.0)],
+        refreshed: 0,
+        failed: 1,
+        failedKbs: ['alpha'],
+      })),
+    });
+    const partial = await executeAsk(
+      askArgs('INDEX_NOT_INITIALIZED', { kb: undefined, kbs: ['alpha', 'beta'], searchMode: 'lexical' }),
+      partialDeps,
+      Date.now(),
+    );
+    expect(partial.lexical_coverage).toEqual({ scoped: 2, failed: 1 });
+
+    const totalFailDeps = makeDeps({
+      manager,
+      listLexicalKbs,
+      runLexicalLeg: jest.fn(async () => ({
+        hits: [],
+        refreshed: 0,
+        failed: 2,
+        failedKbs: ['alpha', 'beta'],
+      })),
+    });
+    await expect(
+      executeAsk(
+        askArgs('INDEX_NOT_INITIALIZED', { kb: undefined, kbs: ['alpha', 'beta'], searchMode: 'lexical' }),
+        totalFailDeps,
+        Date.now(),
+      ),
+    ).rejects.toThrow(AskExecutionError);
+    await expect(
+      executeAsk(
+        askArgs('INDEX_NOT_INITIALIZED', { kb: undefined, kbs: ['alpha', 'beta'], searchMode: 'lexical' }),
+        totalFailDeps,
+        Date.now(),
+      ),
+    ).rejects.toThrow('lexical retrieval failed for every scoped knowledge base: alpha, beta');
+
+    const emptyScopeDeps = makeDeps({
+      manager,
+      listLexicalKbs: jest.fn(async () => []),
+      runLexicalLeg: jest.fn(async () => ({ hits: [], refreshed: 0, failed: 0, failedKbs: [] })),
+    });
+    const emptyScope = await executeAsk(
+      askArgs('INDEX_NOT_INITIALIZED', { kb: undefined, kbs: [], searchMode: 'lexical' }),
+      emptyScopeDeps,
+      Date.now(),
+    );
+    expect(emptyScope.lexical_coverage).toBeUndefined();
+  });
+
+  it('preserves lexicalCoverage across retrieveAskEvidence and answerWithEvidence', async () => {
+    const manager = makeManager([]);
+    const deps = makeDeps({
+      manager,
+      listLexicalKbs: jest.fn(async () => [
+        { kbName: 'alpha', kbPath: '/tmp/alpha' },
+        { kbName: 'beta', kbPath: '/tmp/beta' },
+      ]),
+      runLexicalLeg: jest.fn(async () => ({
+        hits: [],
+        refreshed: 0,
+        failed: 1,
+        failedKbs: ['beta'],
+      })),
+    });
+    const args = askArgs('NO_HITS_TOKEN', {
+      kb: undefined,
+      kbs: ['alpha', 'beta'],
+      searchMode: 'lexical',
+      timing: false,
+    });
+
+    const evidence = await retrieveAskEvidence(args, deps);
+    expect(evidence.lexicalCoverage).toEqual({ scoped: 2, failed: 1 });
+
+    const result = await answerWithEvidence(args, evidence, deps, Date.now());
+    expect(result.lexical_coverage).toEqual({ scoped: 2, failed: 1 });
+    expect(result.abstention_reason).toBe('no_retrieved_context');
+  });
+
+  it.each([true, false])(
+    'updates lexical_coverage across coverage transitions in hybrid mode (cache enabled=%s)',
+    async (cacheEnabled) => {
+      const manager = makeManager([]);
+      const callChatCompletion = jest.fn(async () => ({ content: 'No context found.', model: 'qwen3', raw: {} }));
+      const cache = new AnswerCache({ enabled: cacheEnabled, indexPath: cacheDir });
+      const listLexicalKbs = jest.fn(async (...callArgs: unknown[]) => {
+        const scope = callArgs[0];
+        const all = [
+          { kbName: 'alpha', kbPath: '/tmp/alpha' },
+          { kbName: 'beta', kbPath: '/tmp/beta' },
+          { kbName: 'gamma', kbPath: '/tmp/gamma' },
+        ];
+        if (Array.isArray(scope)) return all.filter((entry) => scope.includes(entry.kbName));
+        return all;
+      });
+      const states: string[][] = [[], ['alpha'], ['beta'], ['alpha', 'beta'], []];
+      const expected: Array<{ scoped: number; failed: number } | undefined> = [
+        undefined,
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 2 },
+        undefined,
+      ];
+
+      const observed: Array<{ scoped: number; failed: number } | undefined> = [];
+      for (const failedKbs of states) {
+        const deps = makeDeps({
+          manager,
+          answerCache: cache,
+          callChatCompletion,
+          listLexicalKbs,
+          runLexicalLeg: jest.fn(async () => ({
+            hits: [],
+            refreshed: 0,
+            failed: failedKbs.length,
+            failedKbs,
+          })),
+        });
+        const result = await executeAsk(
+          askArgs('EMPTY_COVERAGE_HYBRID', {
+            kb: undefined,
+            kbs: ['alpha', 'beta'],
+            searchMode: 'hybrid',
+            timing: false,
+          }),
+          deps,
+          Date.now(),
+        );
+        expect(result.abstention_reason).toBe('no_retrieved_context');
+        expect(result.timing).toBeUndefined();
+        observed.push(result.lexical_coverage);
+      }
+
+      expect(observed).toEqual(expected);
+      expect(callChatCompletion).toHaveBeenCalledTimes(cacheEnabled ? 1 : 5);
+    },
+  );
+
+  it.each([true, false])(
+    'updates lexical_coverage and fails on total outage in lexical mode (cache enabled=%s)',
+    async (cacheEnabled) => {
+      const manager = makeManager([]);
+      const callChatCompletion = jest.fn(async () => ({ content: 'No context found.', model: 'qwen3', raw: {} }));
+      const cache = new AnswerCache({ enabled: cacheEnabled, indexPath: cacheDir });
+      const listLexicalKbs = jest.fn(async (...callArgs: unknown[]) => {
+        const scope = callArgs[0];
+        const all = [
+          { kbName: 'alpha', kbPath: '/tmp/alpha' },
+          { kbName: 'beta', kbPath: '/tmp/beta' },
+          { kbName: 'gamma', kbPath: '/tmp/gamma' },
+        ];
+        if (Array.isArray(scope)) return all.filter((entry) => scope.includes(entry.kbName));
+        return all;
+      });
+      const states: string[][] = [[], ['alpha'], ['beta'], ['alpha', 'beta'], []];
+      const observed: Array<{ scoped: number; failed: number } | 'error' | undefined> = [];
+
+      for (const failedKbs of states) {
+        const deps = makeDeps({
+          manager,
+          answerCache: cache,
+          callChatCompletion,
+          listLexicalKbs,
+          runLexicalLeg: jest.fn(async () => ({
+            hits: [],
+            refreshed: 0,
+            failed: failedKbs.length,
+            failedKbs,
+          })),
+        });
+        try {
+          const result = await executeAsk(
+            askArgs('EMPTY_COVERAGE_LEXICAL', {
+              kb: undefined,
+              kbs: ['alpha', 'beta'],
+              searchMode: 'lexical',
+              timing: false,
+            }),
+            deps,
+            Date.now(),
+          );
+          expect(result.abstention_reason).toBe('no_retrieved_context');
+          expect(result.timing).toBeUndefined();
+          observed.push(result.lexical_coverage);
+        } catch (err) {
+          expect(err).toBeInstanceOf(AskExecutionError);
+          expect((err as Error).message).toContain('lexical retrieval failed for every scoped knowledge base: alpha, beta');
+          observed.push('error');
+        }
+      }
+
+      expect(observed).toEqual([
+        undefined,
+        { scoped: 2, failed: 1 },
+        { scoped: 2, failed: 1 },
+        'error',
+        undefined,
+      ]);
+      expect(callChatCompletion).toHaveBeenCalledTimes(cacheEnabled ? 1 : 4);
+    },
+  );
 });
 
 describe('ask reranking is opt-in (#732)', () => {
