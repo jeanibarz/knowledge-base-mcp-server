@@ -136,7 +136,7 @@ export function createSimilaritySearchPostFilter(options: {
     requiresOverfetch: scoped || filterMatcher.hasMetadataFilter || filterMatcher.hasRecencyFilter,
     apply(resultsWithScore) {
       return resultsWithScore.filter(([doc, score]) => {
-        if (score > threshold) {
+        if (!Number.isFinite(score) || score > threshold) {
           return false;
         }
         const metadata = doc.metadata as Record<string, unknown> | undefined;

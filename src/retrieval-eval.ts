@@ -942,7 +942,7 @@ function matchedJudgmentIndexes(
 ): Set<number> {
   const matched = new Set<number>();
   for (const doc of results) {
-    const index = bestMatchingJudgmentIndex(doc, judgments);
+    const index = bestMatchingJudgmentIndex(doc, judgments, matched);
     if (index !== undefined) matched.add(index);
   }
   return matched;

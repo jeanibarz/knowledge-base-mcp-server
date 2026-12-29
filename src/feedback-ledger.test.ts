@@ -308,6 +308,18 @@ describe('summarizeFeedbackEntries', () => {
     expect(summary.total_entries).toBe(7);
   });
 
+  it('compares last_flagged_at by parsed instant across timezone offsets and fractional seconds (#1570)', () => {
+    const summary = summarizeFeedbackEntries([
+      { ...row(1, 'q', 'tz.md', { verdict: 'stale' }), created_at: '2026-01-01T12:00:00Z' },
+      { ...row(2, 'q', 'tz.md', { verdict: 'misleading' }), created_at: '2026-01-01T10:30:00-02:00' },
+      { ...row(3, 'q', 'frac.md', { verdict: 'stale' }), created_at: '2026-01-01T12:00:00.500Z' },
+      { ...row(4, 'q', 'frac.md', { verdict: 'misleading' }), created_at: '2026-01-01T12:00:00Z' },
+    ]);
+    const bySource = new Map(summary.top_flagged_sources.map((s) => [s.source, s.last_flagged_at]));
+    expect(bySource.get('tz.md')).toBe('2026-01-01T10:30:00-02:00');
+    expect(bySource.get('frac.md')).toBe('2026-01-01T12:00:00.500Z');
+  });
+
   it('counts by stored verdict, so a relevant row graded 0 still counts as relevant', () => {
     const summary = summarizeFeedbackEntries([row(1, 'q', 'x.md', { verdict: 'relevant', relevance: 0 })]);
     expect(summary.relevant_share).toBe(1);

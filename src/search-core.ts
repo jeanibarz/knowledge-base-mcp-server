@@ -93,42 +93,47 @@ export interface AutoThresholdDecision {
  * Pick a knee-based distance cutoff from FAISS top-K scores (lower = closer).
  *
  * Scores must already be sorted ascending — FAISS returns them this way.
+ * Non-finite scores truncate the candidate prefix before knee detection so
+ * `kept` always stays a valid prefix length of `scores` containing only finite
+ * values (callers slice the original array with `slice(0, kept)`).
  * The largest first-difference is the "knee" where relevance falls off; the
  * cutoff is the score at the elbow (the last result kept). When the largest
  * gap is within 10% of the mean gap the distribution is uniform and we keep
- * everything (no clear knee).
+ * everything in the finite prefix (no clear knee).
  */
 export function computeAutoThreshold(scores: readonly number[]): AutoThresholdDecision {
-  if (scores.length === 0) {
+  const firstNonFinite = scores.findIndex((score) => !Number.isFinite(score));
+  const finiteScores = firstNonFinite < 0 ? scores : scores.slice(0, firstNonFinite);
+  if (finiteScores.length === 0) {
     return { threshold: 0, kneeIndex: null, kept: 0 };
   }
-  if (scores.length === 1) {
-    return { threshold: scores[0], kneeIndex: null, kept: 1 };
+  if (finiteScores.length === 1) {
+    return { threshold: finiteScores[0], kneeIndex: null, kept: 1 };
   }
 
   let sumDiff = 0;
   let maxDiff = -Infinity;
   let maxIdx = 0;
-  for (let i = 0; i < scores.length - 1; i += 1) {
-    const d = scores[i + 1] - scores[i];
+  for (let i = 0; i < finiteScores.length - 1; i += 1) {
+    const d = finiteScores[i + 1] - finiteScores[i];
     sumDiff += d;
     if (d > maxDiff) {
       maxDiff = d;
       maxIdx = i;
     }
   }
-  const meanDiff = sumDiff / (scores.length - 1);
+  const meanDiff = sumDiff / (finiteScores.length - 1);
 
   if (maxDiff <= meanDiff * 1.1) {
     return {
-      threshold: scores[scores.length - 1],
+      threshold: finiteScores[finiteScores.length - 1],
       kneeIndex: null,
-      kept: scores.length,
+      kept: finiteScores.length,
     };
   }
 
   return {
-    threshold: scores[maxIdx],
+    threshold: finiteScores[maxIdx],
     kneeIndex: maxIdx,
     kept: maxIdx + 1,
   };
@@ -332,7 +337,7 @@ function stalenessFromManifest(
       }),
     };
   }
-  const scopedEntry = manifest.kbs[scopedKb];
+  const scopedEntry = Object.hasOwn(manifest.kbs, scopedKb) ? manifest.kbs[scopedKb] : undefined;
   if (scopedEntry === undefined) return null;
   const globalFiles = Object.values(manifest.kbs)
     .reduce((sum, entry) => sum + entry.file_count, 0);
@@ -626,7 +631,7 @@ function classifyDropReason(input: {
   if (input.scopedKb !== undefined && input.kb !== input.scopedKb) {
     return 'kb_scope';
   }
-  if (input.score > input.threshold) {
+  if (!Number.isFinite(input.score) || input.score > input.threshold) {
     return 'threshold';
   }
   const filterDrop = input.filterMatcher.classifyMetadataOrRecencyDrop(input.metadata);

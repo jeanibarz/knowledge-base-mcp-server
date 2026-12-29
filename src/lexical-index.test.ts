@@ -397,4 +397,52 @@ describe('LexicalIndex', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('hides transiently missing files during query without permanently evicting them (#1569)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-transient-missing-'));
+    try {
+      const rootDir = path.join(tmp, 'kbs');
+      const faissDir = path.join(tmp, 'faiss');
+      const kbPath = await seedKb(rootDir, 'docs', {
+        'a.md': 'TRANSIENT_TOKEN alpha note.',
+        'b.md': 'TRANSIENT_TOKEN beta note.',
+      });
+      const { LexicalIndex } = await freshLexical(rootDir, faissDir);
+      const { LexicalIndexCache } = await import('./lexical-index-cache.js');
+      const { deadSourceGuard } = await import('./deleted-sources.js');
+
+      const seed = await LexicalIndex.load('docs', kbPath);
+      await seed.refresh();
+      await seed.save();
+
+      const cache = new LexicalIndexCache();
+      const cached = await cache.load('docs', kbPath);
+      expect((await cached.query('TRANSIENT_TOKEN', 2)).map((h) => h.metadata.relativePath).sort()).toEqual([
+        'docs/a.md',
+        'docs/b.md',
+      ]);
+
+      const fileA = path.join(kbPath, 'a.md');
+      const backupA = path.join(tmp, 'a.md.bak');
+      await fsp.rename(fileA, backupA);
+      deadSourceGuard.invalidate(fileA);
+
+      const during = await cached.query('TRANSIENT_TOKEN', 1);
+      expect(during.map((h) => h.metadata.relativePath)).toEqual(['docs/b.md']);
+      expect(cached.numFiles()).toBe(2);
+
+      await fsp.rename(backupA, fileA);
+      deadSourceGuard.invalidate(fileA);
+      const cachedAgain = await cache.load('docs', kbPath);
+      expect(cachedAgain).toBe(cached);
+      const after = await cachedAgain.query('TRANSIENT_TOKEN', 2);
+      expect(after.map((h) => h.metadata.relativePath).sort()).toEqual([
+        'docs/a.md',
+        'docs/b.md',
+      ]);
+      expect(cachedAgain.numFiles()).toBe(2);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

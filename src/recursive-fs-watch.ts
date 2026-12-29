@@ -455,6 +455,10 @@ export class RecursiveKbWatcher {
     // with forward slashes) matches identically on Windows.
     const relativePath = rawTarget.split(path.sep).join('/');
     if (relativePath === '' || relativePath === '.') return;
+    // Mirror `discoverNewDirectory` / walker semantics: ignore dotfiles and
+    // dot-prefixed directories (e.g. `.index/note.md`, `.git/HEAD.md`,
+    // `.hidden.md`) even when a sidecar retains an ingestable extension.
+    if (relativePath.split('/').some((seg) => seg.startsWith('.'))) return;
 
     // Reuse the indexer's exact filter set: dotfile / `_seen.jsonl` /
     // `logs/` / extension allowlist / operator excludes. Directory

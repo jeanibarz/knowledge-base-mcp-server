@@ -384,7 +384,9 @@ function chunkIndex(metadata: Record<string, unknown>): number | null {
   const raw = metadata.chunkIndex;
   if (typeof raw === 'number' && Number.isSafeInteger(raw)) return raw;
   if (typeof raw === 'string') {
-    const parsed = Number(raw);
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
     if (Number.isSafeInteger(parsed)) return parsed;
   }
   return null;

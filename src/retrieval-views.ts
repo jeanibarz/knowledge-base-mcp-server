@@ -190,7 +190,8 @@ export function collapseRetrievalViewResults<T extends Document & { score?: numb
   results.forEach((result, index) => {
     const metadata = result.metadata as Record<string, unknown>;
     const id = canonicalRetrievalId(metadata);
-    const score = typeof result.score === 'number' ? result.score : 0;
+    const missingScore = scoreDirection === 'higher' ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+    const score = typeof result.score === 'number' && !Number.isNaN(result.score) ? result.score : missingScore;
     const existing = groups.get(id);
     const hit = { ...result, rank: index + 1, score };
     if (existing === undefined) {
@@ -208,9 +209,11 @@ export function collapseRetrievalViewResults<T extends Document & { score?: numb
     const scores = group.hits.map((hit) => hit.score);
     const bestScore = scoreDirection === 'higher' ? Math.max(...scores) : Math.min(...scores);
     const strengthMultiplier = 1 + Math.min(group.hits.length - 1, 6) * 0.05;
-    const strengthenedScore = scoreDirection === 'higher'
-      ? bestScore * strengthMultiplier
-      : bestScore / strengthMultiplier;
+    const strengthenedScore = !Number.isFinite(bestScore)
+      ? bestScore
+      : scoreDirection === 'higher'
+        ? (bestScore >= 0 ? bestScore * strengthMultiplier : bestScore / strengthMultiplier)
+        : (bestScore >= 0 ? bestScore / strengthMultiplier : bestScore * strengthMultiplier);
     const sortedHits = [...group.hits].sort((a, b) => a.rank - b.rank);
     const zoomOut = mergeParentContext(sortedHits);
     const metadata = {
@@ -235,8 +238,9 @@ export function collapseRetrievalViewResults<T extends Document & { score?: numb
   }
 
   collapsed.sort((left, right) => {
-    const leftScore = typeof left.score === 'number' ? left.score : Number.POSITIVE_INFINITY;
-    const rightScore = typeof right.score === 'number' ? right.score : Number.POSITIVE_INFINITY;
+    const fallback = scoreDirection === 'higher' ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+    const leftScore = typeof left.score === 'number' && !Number.isNaN(left.score) ? left.score : fallback;
+    const rightScore = typeof right.score === 'number' && !Number.isNaN(right.score) ? right.score : fallback;
     return scoreDirection === 'higher' ? rightScore - leftScore : leftScore - rightScore;
   });
   return collapsed;

@@ -509,4 +509,32 @@ describe('LLM query decomposition — outbound redaction (issue #1348)', () => {
     expect(result.trace.subqueries[0]?.redundantEvidenceCount).toBe(0);
     expect(result.trace.subqueries[0]?.evidenceIds).toEqual(['dup.md#0', 'uniq.md#0']);
   });
+
+  it('does not parse blank chunkIndex strings as chunk 0 (#1569)', async () => {
+    const result = await runQueryDecomposition({
+      query: 'blank chunk index test',
+      k: 3,
+      budget: defaultQueryDecompositionBudget({ maxSubqueries: 1, maxIterations: 1, maxTotalCandidates: 10 }),
+      provider: {
+        name: 'stub',
+        async decompose() {
+          return [];
+        },
+        async judgeSufficiency() {
+          return { sufficient: true, missingAspects: [] };
+        },
+      },
+      retrieveSubquery: async () => [
+        { pageContent: 'blank', metadata: { source: 'doc.md', chunkIndex: '' }, score: 1 },
+        { pageContent: 'spaces', metadata: { source: 'doc.md', chunkIndex: '   ' }, score: 1 },
+        { pageContent: 'zero', metadata: { source: 'doc.md', chunkIndex: 0 }, score: 1 },
+      ],
+    });
+    expect(result.trace.subqueries[0]?.evidenceIds).toEqual([
+      'meta:{"source":"doc.md","chunkIndex":""}',
+      'meta:{"source":"doc.md","chunkIndex":"   "}',
+      'doc.md#0',
+    ]);
+    expect(result.results).toHaveLength(3);
+  });
 });

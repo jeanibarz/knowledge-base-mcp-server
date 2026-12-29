@@ -203,4 +203,17 @@ describe('createSimilaritySearchPostFilter KB-subset scope (#975)', () => {
     expect(filter.apply([kbRow('alpha'), kbRow('beta')]).map(([doc]) => doc.pageContent))
       .toEqual(['alpha/d.md']);
   });
+
+  it('drops non-finite scores instead of letting them bypass threshold (#1569)', () => {
+    const filter = createSimilaritySearchPostFilter({
+      threshold: 0.5,
+      knowledgeBasesRootDir: root,
+    });
+    expect(filter.apply([
+      kbRow('alpha', 'nan.md', Number.NaN),
+      kbRow('alpha', 'inf.md', Number.POSITIVE_INFINITY),
+      kbRow('alpha', 'ninf.md', Number.NEGATIVE_INFINITY),
+      kbRow('alpha', 'ok.md', 0.4),
+    ]).map(([doc]) => doc.pageContent)).toEqual(['alpha/ok.md']);
+  });
 });

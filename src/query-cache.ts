@@ -82,6 +82,8 @@ interface CacheMeta {
   dim: number;
   created_at: string;
   vector_sha256?: string;
+  /** Content-addressed vector filename swapped atomically via meta.json (#1569). */
+  vector_file?: string;
 }
 
 export class QueryEmbeddingCache {
@@ -281,20 +283,28 @@ export class QueryEmbeddingCache {
       return null;
     }
 
+    const vectorPath = resolveVectorPath(paths, meta);
+    if (vectorPath === null) {
+      await this.recordCorrupt(paths);
+      return null;
+    }
+
     let buffer: Buffer;
     try {
-      buffer = await fsp.readFile(paths.vectorPath);
+      buffer = await fsp.readFile(vectorPath);
     } catch {
-      // A read failure may be transient; keep the entry for a later attempt.
+      // A read failure may be transient (or a concurrent writer swapped
+      // meta.json and unlinked the superseded versioned vector); keep the
+      // live entry for a later attempt.
       return null;
     }
     if (buffer.byteLength !== meta.dim * 4) {
-      await this.recordCorrupt(paths);
+      await this.recordCorrupt(paths, vectorPath);
       return null;
     }
     if (meta.vector_sha256 !== undefined) {
       if (!isSha256Hex(meta.vector_sha256) || sha256Buffer(buffer) !== meta.vector_sha256) {
-        await this.recordCorrupt(paths);
+        await this.recordCorrupt(paths, vectorPath);
         return null;
       }
     }
@@ -302,7 +312,7 @@ export class QueryEmbeddingCache {
     for (let offset = 0; offset < buffer.byteLength; offset += 4) {
       const value = buffer.readFloatLE(offset);
       if (!Number.isFinite(value)) {
-        await this.recordCorrupt(paths);
+        await this.recordCorrupt(paths, vectorPath);
         return null;
       }
       out.push(value);
@@ -317,25 +327,45 @@ export class QueryEmbeddingCache {
       stale: 30_000,
       retries: { retries: 5, factor: 1.5, minTimeout: 25, maxTimeout: 250 },
     });
-    const vectorTmp = `${paths.vectorPath}.${process.pid}.${Date.now()}.tmp`;
+    const buffer = Buffer.allocUnsafe(embedding.length * 4);
+    embedding.forEach((value, index) => buffer.writeFloatLE(value, index * 4));
+    const vectorSha256 = sha256Buffer(buffer);
+    const versionedVectorName = `${paths.cacheKey}.${vectorSha256}.f32`;
+    const versionedVectorPath = path.join(paths.modelCacheDir, versionedVectorName);
+    const vectorTmp = `${versionedVectorPath}.${process.pid}.${Date.now()}.tmp`;
     const metaTmp = `${paths.metaPath}.${process.pid}.${Date.now()}.tmp`;
+    let createdNewVector = false;
+    let metaSwapped = false;
     try {
-      const previousSize = await fileSizeIfPresentAsync(paths.vectorPath);
-      const buffer = Buffer.allocUnsafe(embedding.length * 4);
-      embedding.forEach((value, index) => buffer.writeFloatLE(value, index * 4));
+      const previousVectorPath = await readPreviousVectorPath(paths);
+      const previousSize = previousVectorPath === null
+        ? 0
+        : await fileSizeIfPresentAsync(previousVectorPath);
+      const targetAlreadyExists = await pathExists(versionedVectorPath);
+      if (!targetAlreadyExists) {
+        await fsp.writeFile(vectorTmp, buffer);
+        await fsp.rename(vectorTmp, versionedVectorPath);
+        createdNewVector = true;
+      }
       const meta: CacheMeta = {
         schema_version: QUERY_CACHE_SCHEMA_VERSION,
         model_id: paths.modelId,
         dim: embedding.length,
         created_at: new Date().toISOString(),
-        vector_sha256: sha256Buffer(buffer),
+        vector_sha256: vectorSha256,
+        vector_file: versionedVectorName,
       };
-      await fsp.writeFile(vectorTmp, buffer);
-      await fsp.rename(vectorTmp, paths.vectorPath);
       await fsp.writeFile(metaTmp, `${JSON.stringify(meta, null, 2)}\n`, 'utf-8');
       await fsp.rename(metaTmp, paths.metaPath);
+      metaSwapped = true;
+      if (previousVectorPath !== null && previousVectorPath !== versionedVectorPath) {
+        await fsp.unlink(previousVectorPath).catch(() => undefined);
+      }
       return { previousSize, size: buffer.byteLength };
     } finally {
+      if (createdNewVector && !metaSwapped) {
+        await fsp.unlink(versionedVectorPath).catch(() => undefined);
+      }
       await Promise.all([
         fsp.unlink(vectorTmp).catch(() => undefined),
         fsp.unlink(metaTmp).catch(() => undefined),
@@ -346,13 +376,13 @@ export class QueryEmbeddingCache {
     }
   }
 
-  private async recordCorrupt(paths: QueryCachePaths): Promise<void> {
+  private async recordCorrupt(paths: QueryCachePaths, vectorPath?: string): Promise<void> {
     this.corruptions += 1;
     this.diskBytes = undefined;
-    await Promise.all([
-      fsp.unlink(paths.vectorPath).catch(() => undefined),
-      fsp.unlink(paths.metaPath).catch(() => undefined),
-    ]);
+    const targets = vectorPath !== undefined && vectorPath !== paths.vectorPath
+      ? [vectorPath, paths.metaPath]
+      : [paths.vectorPath, paths.metaPath];
+    await Promise.all(targets.map((target) => fsp.unlink(target).catch(() => undefined)));
   }
 
   private async enforceDiskLimit(): Promise<void> {
@@ -364,7 +394,7 @@ export class QueryEmbeddingCache {
 
     const files = await listCacheVectorFiles(queryCacheRoot(this.indexPath));
     this.diskBytes = await evictOldestFilesAsync(files, this.diskMaxBytes, async (file) => {
-      await fsp.unlink(file.path.replace(/\.f32$/, '.meta.json')).catch(() => undefined);
+      await unlinkMatchingMetaForVector(file.path);
     });
     this.writesSinceReconcile = 0;
   }
@@ -441,16 +471,13 @@ export function queryCachePaths(args: {
   }
   const indexPath = args.indexPath ?? FAISS_INDEX_PATH;
   const normalizedQuery = normalizeQueryForCache(args.query);
-  const cacheKey = crypto
-    .createHash('sha256')
-    .update(QUERY_CACHE_SCHEMA_VERSION)
-    .update('\x1f')
-    .update(args.modelId)
-    .update('\x1f')
-    .update(normalizedQuery)
-    .update('\x1f')
-    .update(args.queryPrefix ?? '')
-    .digest('hex');
+  const hash = crypto.createHash('sha256');
+  for (const field of [QUERY_CACHE_SCHEMA_VERSION, args.modelId, normalizedQuery, args.queryPrefix ?? '']) {
+    hash.update(`${Buffer.byteLength(field, 'utf-8')}:`, 'utf-8');
+    hash.update(field, 'utf-8');
+    hash.update('\n', 'utf-8');
+  }
+  const cacheKey = hash.digest('hex');
   const modelCacheDir = path.join(queryCacheRoot(indexPath), args.modelId);
   return {
     indexPath,
@@ -490,6 +517,57 @@ function sha256Buffer(buffer: Buffer): string {
 
 function isSha256Hex(value: string): boolean {
   return /^[0-9a-f]{64}$/.test(value);
+}
+
+function isVersionedVectorFilename(cacheKey: string, value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const prefix = `${cacheKey}.`;
+  const suffix = '.f32';
+  if (!value.startsWith(prefix) || !value.endsWith(suffix)) return false;
+  const digest = value.slice(prefix.length, -suffix.length);
+  return isSha256Hex(digest);
+}
+
+function resolveVectorPath(paths: QueryCachePaths, meta: Partial<CacheMeta>): string | null {
+  if (meta.vector_file === undefined) return paths.vectorPath;
+  if (!isVersionedVectorFilename(paths.cacheKey, meta.vector_file)) return null;
+  if (meta.vector_sha256 !== undefined && meta.vector_file !== `${paths.cacheKey}.${meta.vector_sha256}.f32`) {
+    return null;
+  }
+  return path.join(paths.modelCacheDir, meta.vector_file);
+}
+
+async function readPreviousVectorPath(paths: QueryCachePaths): Promise<string | null> {
+  try {
+    const raw = await fsp.readFile(paths.metaPath, 'utf-8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (isPlainJsonObject(parsed)) {
+      const resolved = resolveVectorPath(paths, parsed as Partial<CacheMeta>);
+      if (resolved !== null && await pathExists(resolved)) return resolved;
+    }
+  } catch {
+    // Fall through to legacy vectorPath check below.
+  }
+  return (await pathExists(paths.vectorPath)) ? paths.vectorPath : null;
+}
+
+async function unlinkMatchingMetaForVector(vectorFilePath: string): Promise<void> {
+  const dir = path.dirname(vectorFilePath);
+  const basename = path.basename(vectorFilePath);
+  const versionedMatch = /^([0-9a-f]{64})\.[0-9a-f]{64}\.f32$/.exec(basename);
+  if (versionedMatch === null) {
+    await fsp.unlink(vectorFilePath.replace(/\.f32$/, '.meta.json')).catch(() => undefined);
+    return;
+  }
+  const metaPath = path.join(dir, `${versionedMatch[1]}.meta.json`);
+  try {
+    const parsed = JSON.parse(await fsp.readFile(metaPath, 'utf-8')) as unknown;
+    if (isPlainJsonObject(parsed) && (parsed as Partial<CacheMeta>).vector_file === basename) {
+      await fsp.unlink(metaPath).catch(() => undefined);
+    }
+  } catch {
+    // Meta already removed or unreadable; nothing safe to unlink.
+  }
 }
 
 async function listCacheVectorFiles(root: string): Promise<DiskEntryFile[]> {

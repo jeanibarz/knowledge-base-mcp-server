@@ -198,7 +198,7 @@ export function formatSourcesBlock(result: AskKnowledgeResult): string {
  * gate.
  */
 export function buildHistoryContext(history: ReplHistoryTurn[], limit: number): string {
-  if (history.length === 0) return '';
+  if (history.length === 0 || !(limit > 0)) return '';
   const recent = history.slice(-limit);
   const lines = ['Earlier conversation in this session (most recent last):'];
   for (const turn of recent) {
@@ -248,7 +248,7 @@ export async function runAskRepl(opts: RunAskReplOptions): Promise<number> {
     const taskContext = withHistory ? buildHistoryContext(session.history, historyLimit) : '';
     return {
       ...opts.baseArgs,
-      ...(session.kb !== undefined ? { kb: session.kb } : { kb: undefined }),
+      ...(session.kb !== undefined ? { kb: session.kb, kbs: undefined } : { kb: undefined }),
       question,
       refresh,
       timing: false,
@@ -339,9 +339,14 @@ export async function runAskRepl(opts: RunAskReplOptions): Promise<number> {
       case 'kb':
         if (command.name === null) {
           errOutput.write(`Knowledge base: ${session.kb ?? 'all (unscoped)'}\n`);
+        } else if (command.name === session.kb) {
+          errOutput.write(`Already scoped to knowledge base: ${command.name}.\n`);
         } else {
           session.kb = command.name;
           session.evidence = null;
+          session.lastResult = null;
+          session.lastQuestion = null;
+          session.history = [];
           errOutput.write(`Switched to knowledge base: ${command.name} (evidence refreshes on next question).\n`);
         }
         return;

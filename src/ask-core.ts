@@ -841,7 +841,7 @@ export async function answerWithEvidence(
 
   let answer: string;
   let llmModel: string | null = null;
-  let outboundSummary: RedactionSummary = emptyRedactionSummary(false);
+  let outboundSummary: RedactionSummary = emptyRedactionSummary(redactionEnabled);
   let cacheStatus: AnswerCacheStatus = answerCache.enabled ? 'miss' : 'disabled';
 
   const cached = await answerCache.get(answerCacheKey);
@@ -1362,9 +1362,14 @@ function truncateContentToTokenBudget(
     }
     return '';
   }
-  const markerTokens = estimateTokens('\n[truncated]');
-  const truncated = truncatePlainTextToTokenBudget(value, budgetTokens - markerTokens);
-  return truncated.trim() === '' ? '' : `${truncated}\n[truncated]`;
+  const marker = '\n[truncated]';
+  // Reserve the same 1-char header-newline slack as the wrapped branch above so
+  // headers whose trimmed length is divisible by APPROX_CHARS_PER_TOKEN do not
+  // push the combined snippet one token over budget (#1570).
+  const maxBodyChars = budgetTokens * APPROX_CHARS_PER_TOKEN - 1 - marker.length;
+  if (maxBodyChars <= 0) return '';
+  const truncated = truncatePlainTextToCharBudget(value, maxBodyChars);
+  return truncated.trim() === '' ? '' : `${truncated}${marker}`;
 }
 
 export function splitInjectionGuardWrapper(
@@ -1406,7 +1411,11 @@ function matchesConfiguredWrapOpen(open: string, configuredOpen: string): boolea
 }
 
 function truncatePlainTextToTokenBudget(value: string, budgetTokens: number): string {
-  const maxChars = Math.max(0, budgetTokens * APPROX_CHARS_PER_TOKEN);
+  return truncatePlainTextToCharBudget(value, Math.max(0, budgetTokens * APPROX_CHARS_PER_TOKEN));
+}
+
+function truncatePlainTextToCharBudget(value: string, rawMaxChars: number): string {
+  const maxChars = Math.max(0, rawMaxChars);
   if (value.length <= maxChars) return value;
   const hardCut = value.slice(0, maxChars).trimEnd();
   const boundary = findLastBoundary(hardCut);

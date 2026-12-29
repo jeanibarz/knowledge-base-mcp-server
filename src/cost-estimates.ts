@@ -101,8 +101,8 @@ function isLocalHostname(host: string): boolean {
     }
     const mappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(v6);
     if (mappedDotted) return isPrivateIpv4(mappedDotted[1]);
-    if (/^f[cd][0-9a-f]{0,2}:/.test(v6)) return true; // fc00::/7 unique-local
-    if (/^fe[89ab][0-9a-f]?:/.test(v6)) return true;  // fe80::/10 link-local
+    if (/^f[cd][0-9a-f]{2}:/.test(v6)) return true; // fc00::/7 unique-local
+    if (/^fe[89ab][0-9a-f]:/.test(v6)) return true;  // fe80::/10 link-local
   }
   return false;
 }

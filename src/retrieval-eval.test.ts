@@ -749,6 +749,30 @@ describe('evaluateRetrievalCase', () => {
     );
   });
 
+  it('counts distinct overlapping judgments across retrieved documents in recallAtK and precisionAtK (#1570)', () => {
+    const result = evaluateRetrievalCase(
+      fixtureCase({
+        k: 2,
+        relevanceJudgments: [
+          { source: 'docs/**', relevance: 3 },
+          { source: 'docs/a.md', relevance: 1 },
+        ],
+      }),
+      [doc('docs/b.md'), doc('docs/a.md')],
+      FRESH,
+    );
+    expect(result.rankedMetrics).toMatchObject({
+      k: 2,
+      judgedRelevantCount: 2,
+      retrievedRelevantCount: 2,
+      ndcgAt10: 1,
+      recallAtK: 1,
+      precisionAtK: 1,
+      map: 1,
+      mapAtK: 1,
+    });
+  });
+
   it('computes exact idealAlphaDcg when greedy ranking is suboptimal (#1527)', () => {
     const judgments = [
       { source: 'j1.md', relevance: 1, groups: ['a', 'b'] },

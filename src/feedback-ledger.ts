@@ -134,7 +134,7 @@ export function summarizeFeedbackEntries(
     }
     source.verdict_counts[entry.verdict]++;
     if (entry.verdict !== 'relevant'
-      && (source.last_flagged_at === undefined || entry.created_at > source.last_flagged_at)) {
+      && (source.last_flagged_at === undefined || isLaterTimestamp(entry.created_at, source.last_flagged_at))) {
       source.last_flagged_at = entry.created_at;
     }
   }
@@ -421,6 +421,15 @@ function chooseStrongerJudgment(
   if (incoming.relevance > existing.relevance) return mergeGroups(incoming, existing);
   if (incoming.relevance < existing.relevance) return mergeGroups(existing, incoming);
   return chooseLatestJudgment(existing, incoming);
+}
+
+function isLaterTimestamp(candidate: string, current: string): boolean {
+  const candidateMs = Date.parse(candidate);
+  const currentMs = Date.parse(current);
+  if (Number.isFinite(candidateMs) && Number.isFinite(currentMs)) {
+    return candidateMs > currentMs;
+  }
+  return candidate > current;
 }
 
 function chooseLatestJudgment(
