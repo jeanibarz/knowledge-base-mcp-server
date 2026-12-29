@@ -170,6 +170,13 @@ describe('buildHistoryContext', () => {
     expect(ctx).toContain('q4');
     expect(ctx).not.toContain('q0');
   });
+
+  it('returns empty when limit is zero, negative, or NaN (#1562)', () => {
+    const turns = [{ question: 'q1', answer: 'a1' }];
+    expect(buildHistoryContext(turns, 0)).toBe('');
+    expect(buildHistoryContext(turns, -2)).toBe('');
+    expect(buildHistoryContext(turns, Number.NaN)).toBe('');
+  });
 });
 
 describe('formatSourcesBlock', () => {
@@ -350,6 +357,81 @@ describe('runAskRepl loop', () => {
     const h = await runScript(['q1', '/kb other', 'q2', '/exit'], { kb: 'ops' });
     expect(h.manager.similaritySearch).toHaveBeenCalledTimes(2);
     expect(h.err.text()).toContain('Switched to knowledge base: other');
+  });
+
+  it('clears stale session state and baseArgs.kbs when switching KBs with /kb (#1562)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-repl-kb-switch-'));
+    const source = path.join(tempDir, 'note.md');
+    await fsp.writeFile(source, '# note\n', 'utf-8');
+    const manager = makeManager(source);
+    let callCount = 0;
+    const seenPrompts: string[] = [];
+    const call = jest.fn(async (options: ChatCompletionOptions) => {
+      callCount += 1;
+      seenPrompts.push(options.messages.map((m) => String(m.content)).join('\n'));
+      return { content: callCount === 1 ? 'ANSWER_FROM_ALPHA' : 'ANSWER_FROM_BETA', model: 'qwen3', raw: {} };
+    }) as unknown as ChatMock;
+    const saveTranscript = jest.fn(async (input: SaveTranscriptInput): Promise<SaveTranscriptResult> => ({
+      kb: input.kb,
+      path: 'saved.md',
+    }));
+    const out = sink();
+    const err = sink();
+
+    try {
+      const code = await runAskRepl({
+        baseArgs: { ...baseArgs(undefined), kbs: ['alpha'] },
+        coreDeps: makeCoreDeps(manager, call),
+        input: scripted(['q1', '/kb beta', '/sources', '/save', 'q2', '/exit']),
+        output: out.stream,
+        errOutput: err.stream,
+        env: { NO_COLOR: '1' },
+        saveTranscript,
+      });
+      expect(code).toBe(0);
+      expect(saveTranscript).not.toHaveBeenCalled();
+      expect(err.text()).toContain('No sources yet');
+      expect(err.text()).toContain('Nothing to save yet');
+      expect(seenPrompts).toHaveLength(2);
+      expect(seenPrompts[1]).not.toContain('ANSWER_FROM_ALPHA');
+      expect(manager.similaritySearch).toHaveBeenCalledTimes(2);
+      expect(manager.similaritySearch.mock.calls[0]?.[3]).toBeUndefined();
+      expect(manager.similaritySearch.mock.calls[0]?.[6]).toEqual({ knowledgeBaseNames: ['alpha'] });
+      expect(manager.similaritySearch.mock.calls[1]?.[3]).toBe('beta');
+      expect(manager.similaritySearch.mock.calls[1]?.[6]).toBeUndefined();
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears baseArgs.kbs whenever session.kb is active (#1562)', async () => {
+    const manager = makeManager();
+    const out = sink();
+    const err = sink();
+    const code = await runAskRepl({
+      baseArgs: { ...baseArgs('alpha'), kbs: ['alpha'] },
+      coreDeps: makeCoreDeps(manager, staticAnswer()),
+      input: scripted(['q1', '/exit']),
+      output: out.stream,
+      errOutput: err.stream,
+      env: { NO_COLOR: '1' },
+    });
+    expect(code).toBe(0);
+    expect(manager.similaritySearch).toHaveBeenCalledTimes(1);
+    expect(manager.similaritySearch.mock.calls[0]?.[3]).toBe('alpha');
+    expect(manager.similaritySearch.mock.calls[0]?.[6]).toBeUndefined();
+  });
+
+  it('preserves session state when /kb names the already active KB (#1562)', async () => {
+    const saveTranscript = jest.fn(async (input: SaveTranscriptInput): Promise<SaveTranscriptResult> => ({
+      kb: input.kb,
+      path: 'saved.md',
+    }));
+    const h = await runScript(['q1', '/kb ops', '/save', 'q2', '/exit'], { kb: 'ops', saveTranscript });
+    expect(h.code).toBe(0);
+    expect(h.err.text()).toContain('Already scoped to knowledge base: ops.');
+    expect(h.manager.similaritySearch).toHaveBeenCalledTimes(1);
+    expect(saveTranscript).toHaveBeenCalledTimes(1);
   });
 
   it('serves /sources from the last answer and handles unknown commands', async () => {
