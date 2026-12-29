@@ -154,6 +154,7 @@ describe('faiss-update-commit', () => {
         resolveActiveIndexFilePath: jest.fn(async () => null),
         purgePersistedIndexStore: jest.fn(async () => undefined),
         purgeStaleSidecars: jest.fn(async () => undefined),
+        invalidateMetadataSidecar: jest.fn(async () => undefined),
       };
 
       await expect(
@@ -161,6 +162,7 @@ describe('faiss-update-commit', () => {
       ).rejects.toThrow(/Expected write lock to be held/);
       expect(callbacks.purgePersistedIndexStore).not.toHaveBeenCalled();
       expect(callbacks.purgeStaleSidecars).not.toHaveBeenCalled();
+      expect(callbacks.invalidateMetadataSidecar).not.toHaveBeenCalled();
     });
 
     it('is a no-op when no pending manifest exists', async () => {
@@ -169,6 +171,7 @@ describe('faiss-update-commit', () => {
         resolveActiveIndexFilePath: jest.fn(async () => path.join(modelDir, 'index', 'faiss.index')),
         purgePersistedIndexStore: jest.fn(async () => undefined),
         purgeStaleSidecars: jest.fn(async () => undefined),
+        invalidateMetadataSidecar: jest.fn(async () => undefined),
       };
 
       await writeLock.withWriteLock(modelDir, () =>
@@ -177,6 +180,7 @@ describe('faiss-update-commit', () => {
       expect(callbacks.purgePersistedIndexStore).not.toHaveBeenCalled();
       expect(callbacks.purgeStaleSidecars).not.toHaveBeenCalled();
       expect(callbacks.resolveActiveIndexFilePath).not.toHaveBeenCalled();
+      expect(callbacks.invalidateMetadataSidecar).not.toHaveBeenCalled();
     });
 
     it('leaves a save-started manifest intact while its same-host owner is alive', async () => {
@@ -192,6 +196,7 @@ describe('faiss-update-commit', () => {
         resolveActiveIndexFilePath: jest.fn(async () => null),
         purgePersistedIndexStore: jest.fn(async () => undefined),
         purgeStaleSidecars: jest.fn(async () => undefined),
+        invalidateMetadataSidecar: jest.fn(async () => undefined),
       };
 
       await writeLock.withWriteLock(modelDir, () =>
@@ -199,6 +204,7 @@ describe('faiss-update-commit', () => {
       );
       expect(callbacks.purgePersistedIndexStore).not.toHaveBeenCalled();
       expect(callbacks.purgeStaleSidecars).not.toHaveBeenCalled();
+      expect(callbacks.invalidateMetadataSidecar).not.toHaveBeenCalled();
       await expect(readPendingSidecarCommitManifest(modelDir)).resolves.toMatchObject({
         phase: 'save-started',
       });
@@ -226,12 +232,14 @@ describe('faiss-update-commit', () => {
         purgeStaleSidecars: jest.fn(async (reason: string) => {
           order.push(`sidecars:${reason}`);
         }),
+        invalidateMetadataSidecar: jest.fn(async () => undefined),
       };
 
       await writeLock.withWriteLock(modelDir, () =>
         commit.recoverPendingSidecarCommit(modelDir, 'test-model', callbacks),
       );
       expect(order).toEqual(['store:pending_sidecar_commit', 'sidecars:pending_sidecar_commit']);
+      expect(callbacks.invalidateMetadataSidecar).not.toHaveBeenCalled();
       await expect(readPendingSidecarCommitManifest(modelDir)).resolves.toBeNull();
     });
 
@@ -249,24 +257,36 @@ describe('faiss-update-commit', () => {
       });
 
       const { commit, writeLock } = await loadIsolatedCommitModule(kbRoot, faissDir);
+      const refusedInvalidate = jest.fn(async () => undefined);
       await expect(
         writeLock.withWriteLock(modelDir, () =>
           commit.recoverPendingSidecarCommit(modelDir, 'test-model', {
             resolveActiveIndexFilePath: async () => null,
             purgePersistedIndexStore: async () => undefined,
             purgeStaleSidecars: async () => undefined,
+            invalidateMetadataSidecar: refusedInvalidate,
           }),
         ),
       ).rejects.toThrow(/marked save-complete/);
+      expect(refusedInvalidate).not.toHaveBeenCalled();
       await expect(fsp.stat(sidecarPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
+      const events: string[] = [];
       await writeLock.withWriteLock(modelDir, () =>
         commit.recoverPendingSidecarCommit(modelDir, 'test-model', {
           resolveActiveIndexFilePath: async () => path.join(modelDir, 'index', 'faiss.index'),
           purgePersistedIndexStore: async () => undefined,
           purgeStaleSidecars: async () => undefined,
+          invalidateMetadataSidecar: async () => {
+            events.push(
+              (await readPendingSidecarCommitManifest(modelDir)) === null
+                ? 'invalidate:after-clear'
+                : 'invalidate:before-clear',
+            );
+          },
         }),
       );
+      expect(events).toEqual(['invalidate:before-clear']);
       await expect(fsp.readFile(sidecarPath, 'utf-8')).resolves.toBe(hash);
       await expect(fsp.readFile(chunkManifestPath, 'utf-8')).resolves.toBe(JSON.stringify(manifest));
       await expect(readPendingSidecarCommitManifest(modelDir)).resolves.toBeNull();

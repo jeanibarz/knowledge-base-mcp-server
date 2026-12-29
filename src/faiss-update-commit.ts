@@ -46,6 +46,7 @@ export interface PendingCommitRecoveryCallbacks {
   // Must invoke manager wrappers (withSidecarLock + loadedPersistedGeneration/cache resets), NOT raw helpers.
   purgePersistedIndexStore: (reason: PersistedStorePurgeReason) => Promise<void>;
   purgeStaleSidecars: (reason: SidecarPurgeReason) => Promise<void>;
+  invalidateMetadataSidecar: () => Promise<void>;
 }
 
 /**
@@ -100,6 +101,10 @@ export async function recoverPendingSidecarCommit(
   );
   await writeSidecarHashes(pending.pending_hash_writes);
   await writeChunkManifests(pending.pending_chunk_manifest_writes);
+  // Issue #1496 — the recovered index may have replaced vectors without
+  // changing ntotal, so drop any surviving metadata-sidecar.jsonl rather than
+  // letting equal-totalChunks fast-path short-circuit scoped queries to [].
+  await callbacks.invalidateMetadataSidecar();
   await clearPendingSidecarCommitManifest(modelDir);
 }
 
