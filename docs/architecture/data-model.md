@@ -90,7 +90,7 @@ Normal completion removes the manifest after all sidecars are durable. On startu
 
 ### Model registry
 
-`$FAISS_INDEX_PATH/active.txt` records the active `model_id`; callers can override it with `KB_ACTIVE_MODEL` (`src/model-resolution.ts:3`, `:141-142`). Each registered model lives at `$FAISS_INDEX_PATH/models/<model_id>/`, where `<model_id>` is derived from provider and model name (`README.md:102`, `src/model-storage-layout.ts:34-40`).
+`$FAISS_INDEX_PATH/active.txt` records the active `model_id`; callers can override it with `KB_ACTIVE_MODEL` (`src/model-resolution.ts:3`, `:169-188`). Each registered model lives at `$FAISS_INDEX_PATH/models/<model_id>/`, where `<model_id>` is derived from provider and model name (`README.md:102`, `src/model-storage-layout.ts:34-40`).
 
 A model is registered only when its directory exists, `model_name.txt` exists, and `.adding` does not exist (`src/model-storage-layout.ts:440-459`). `model_name.txt` is written per model during `FaissIndexManager.initialize()` (`src/FaissIndexManager.ts:327-334`) and stores the configured embedding model name, not the derived model id.
 
@@ -254,5 +254,5 @@ This page is verified against the following source files. If one of these files 
 - Query embedding cache: `src/query-cache.ts`.
 - Model registry, model sidecars, incomplete-add sentinel: `src/model-resolution.ts`, `src/model-storage-layout.ts`.
 - Sidecar write path: `src/file-ingest.ts:118-144`, `src/FaissIndexManager.ts:782-793`.
-- Active-model resolution: `src/model-resolution.ts:1-13`, `:121-191`.
+- Active-model resolution: `src/model-resolution.ts:1-13`, `:124-225`.
 - Per-model directory and `model_name.txt`: `src/model-storage-layout.ts:440-459`, `src/FaissIndexManager.ts:327-334`.

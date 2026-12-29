@@ -2535,9 +2535,14 @@ Stdout/stderr and exit codes:
 - Errors from the `models` command family print `kb models: ...` or
   `kb models <verb>: ...` to stderr and use exit `1` for runtime/layout errors
   and `2` for argv/configuration errors.
+- When active-model resolution fails for a reason other than no registered
+  model (e.g., malformed/unregistered `active.txt`, invalid/unregistered
+  `KB_ACTIVE_MODEL`, or I/O error), `kb models list` writes
+  `kb models list: warning: could not resolve active model: <message>` to
+  stderr while still exiting `0` with `active_model_id: null`.
 
 Source and test anchors: `src/cli-models.ts:20-64`,
-`src/cli-models.ts:88-177`, `src/model-resolution.ts:37-75`,
+`src/cli-models.ts:152-217`, `src/model-resolution.ts:37-75`,
 `src/cli-json-contracts.test.ts`.
 
 ## `kb models gc --dry-run --format=json`

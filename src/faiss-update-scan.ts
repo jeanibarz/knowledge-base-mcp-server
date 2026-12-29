@@ -276,8 +276,9 @@ export async function scanAndClassifyKbFiles(
         try {
           const buffer = await fsp.readFile(job.indexFilePath);
           storedHash = buffer.toString('utf-8');
-        } catch {
-          // The hash file may not exist yet; that's fine.
+        } catch (error: unknown) {
+          // The hash file may not exist yet; other read errors must surface.
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error;
         }
         return {
           ...job,

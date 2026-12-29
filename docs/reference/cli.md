@@ -1109,6 +1109,9 @@ Verbs:
                         without an explicit `--model=` use the new active id.
   remove <id>           Delete the per-model index directory. Forces a
                         rebuild on the next `kb models add <same id>`.
+                        Refuses to delete the active model or when the active
+                        model cannot be determined (exit 2 on resolution
+                        errors, exit 1 on unexpected errors).
   gc --dry-run          Plan inactive model directory cleanup without
                         deleting anything. Reports active-by-file/env
                         protection, incomplete state, byte size, downgrade

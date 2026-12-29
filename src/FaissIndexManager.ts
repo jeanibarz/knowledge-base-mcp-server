@@ -1618,15 +1618,26 @@ export class FaissIndexManager {
         const fallbackDocuments: IngestedFileEntry[] = [];
         for (const { knowledgeBaseName, knowledgeBasePath, filePaths } of knowledgeBaseFiles) {
           for (const filePath of filePaths) {
-            if (deferredNonQuiescentPaths.has(filePath)) {
+            if (deferredNonQuiescentPaths.has(filePath) || loaderFailurePaths.has(filePath)) {
               continue;
             }
             const relativePath = path.relative(knowledgeBasePath, filePath);
-            let fileHash: string | null = null;
+            let fileHash: string;
             try {
               fileHash = await calculateSHA256(filePath);
-            } catch {
-              // The first pass already records read failures. Avoid double-counting here.
+            } catch (error: unknown) {
+              // Skip files that vanished after the first pass; record other read errors
+              // without ingesting with a placeholder hash.
+              if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+                logger.warn(`Quarantining unreadable fallback file ${filePath}:`, toError(error));
+                runSummary.files_skipped += 1;
+                loaderFailurePaths.add(filePath);
+                recordFailure(relativePath, 'load', error);
+                await recordQuarantineFailure(knowledgeBasePath, relativePath, null, error);
+              } else {
+                logger.debug(`Skipping fallback file that vanished after scan: ${filePath}`);
+              }
+              continue;
             }
             const retryDecision = await shouldRetryIngest(
               knowledgeBasePath,
@@ -1639,9 +1650,7 @@ export class FaissIndexManager {
             const result = await loadAndChunkScannedFile(
               { knowledgeBaseName, filePath, relativePath },
               {
-                quiescence: fileHash === null
-                  ? { mode: 'none' }
-                  : { mode: 'hash-only', refreshQuiesceMs, fileHash },
+                quiescence: { mode: 'hash-only', refreshQuiesceMs, fileHash },
               },
             );
             if (result.kind === 'deferred') {
@@ -1652,16 +1661,14 @@ export class FaissIndexManager {
               if (result.phase === 'load') {
                 logger.warn(`Quarantining fallback load failure for ${filePath}:`, toError(result.error));
               }
-              if (!loaderFailurePaths.has(filePath)) {
-                runSummary.files_skipped += 1;
-                recordFailure(relativePath, result.phase, result.error);
-                await recordQuarantineFailure(
-                  knowledgeBasePath,
-                  relativePath,
-                  fileHash,
-                  result.error,
-                );
-              }
+              runSummary.files_skipped += 1;
+              recordFailure(relativePath, result.phase, result.error);
+              await recordQuarantineFailure(
+                knowledgeBasePath,
+                relativePath,
+                fileHash,
+                result.error,
+              );
               continue;
             }
             const { documents, semanticHash: fallbackSemanticHash } = result;
@@ -1683,7 +1690,7 @@ export class FaissIndexManager {
                 documents,
                 manifest: buildChunkManifest(
                   documents,
-                  fileHash ?? '0'.repeat(64),
+                  fileHash,
                   fallbackSemanticHash,
                 ),
               });
