@@ -17,6 +17,47 @@
 // (`recommendedTypeChecked`, `src/` non-test files only) and are informational.
 import tseslint from 'typescript-eslint';
 
+// Repeat-class ratchets (issue #1522): block NEW files from introducing
+// hardcoded `'faiss.index'` literals or hand-rolled `.tmp` template strings.
+// Existing sites are explicitly allowlisted so the gate starts green with
+// zero churn; shrink these sets as legacy callers migrate.
+// Kept in disjoint flat-config blocks so the two `no-restricted-syntax`
+// selectors never clobber one another (flat config replaces rule options per file).
+const FAISS_INDEX_IGNORED = [
+  'src/faiss-store-layout.ts',
+  'src/faiss-sidecar-recovery.ts',
+  'src/cli-doctor-environment.ts',
+  'src/layout-bootstrap.ts',
+  'src/model-resolution.ts',
+  'src/diff-index-core.ts',
+];
+const TMP_TEMPLATE_IGNORED = [
+  'src/query-cache.ts',
+  'src/ask-answer-cache.ts',
+  'src/disk-cache-utils.ts',
+  'src/faiss-store-layout.ts',
+  'src/cli-research.ts',
+  'src/docstore-cas.ts',
+  'src/lexical-index.ts',
+  'src/cli-restore.ts',
+  'src/llm-profiles.ts',
+  'src/cli-backup.ts',
+];
+const BOTH_IGNORED = FAISS_INDEX_IGNORED.filter((file) => TMP_TEMPLATE_IGNORED.includes(file));
+const FAISS_ONLY_IGNORED = FAISS_INDEX_IGNORED.filter((file) => !TMP_TEMPLATE_IGNORED.includes(file));
+const TMP_ONLY_IGNORED = TMP_TEMPLATE_IGNORED.filter((file) => !FAISS_INDEX_IGNORED.includes(file));
+
+const FAISS_INDEX_SELECTOR = {
+  selector: "Literal[value='faiss.index']",
+  message:
+    "Use FAISS_INDEX_FILENAME / layout helpers from src/faiss-store-layout.ts instead of hardcoding 'faiss.index' (HNSW uses hnsw.index).",
+};
+const TMP_TEMPLATE_SELECTOR = {
+  selector: 'TemplateElement[value.raw=/\\.tmp(\\b|\\.)/]',
+  message:
+    'Use writeFileAtomicDurable() from src/file-utils.ts (uses .kb-tmp.) instead of hand-rolling .tmp temp-file templates.',
+};
+
 export default tseslint.config(
   {
     ignores: ['build/**', 'node_modules/**', 'src/**/*.test.ts', 'src/test-support/**', 'src/e2e/**'],
@@ -47,6 +88,25 @@ export default tseslint.config(
       '@typescript-eslint/no-unsafe-return': 'off', // 2
       '@typescript-eslint/no-misused-promises': 'off', // 1
       'prefer-const': 'off', // 1
+    },
+  },
+  {
+    files: ['src/**/*.ts'],
+    ignores: [...BOTH_IGNORED, ...FAISS_ONLY_IGNORED, ...TMP_ONLY_IGNORED],
+    rules: {
+      'no-restricted-syntax': ['error', FAISS_INDEX_SELECTOR, TMP_TEMPLATE_SELECTOR],
+    },
+  },
+  {
+    files: FAISS_ONLY_IGNORED,
+    rules: {
+      'no-restricted-syntax': ['error', TMP_TEMPLATE_SELECTOR],
+    },
+  },
+  {
+    files: TMP_ONLY_IGNORED,
+    rules: {
+      'no-restricted-syntax': ['error', FAISS_INDEX_SELECTOR],
     },
   },
 );
