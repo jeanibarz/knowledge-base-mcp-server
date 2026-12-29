@@ -198,7 +198,7 @@ function redactJsonValue(
     const out: Record<string, unknown> = {};
     const summaries: RedactionSummary[] = [];
     for (const [entryKey, child] of Object.entries(value)) {
-      const redacted = redactJsonValue(child, isSensitiveJsonKey(entryKey));
+      const redacted = redactJsonValue(child, parentSensitive || isSensitiveJsonKey(entryKey));
       out[entryKey] = redacted.value;
       summaries.push(redacted.redaction);
     }

@@ -73,7 +73,6 @@ const SECRET_PATTERNS: ReadonlyArray<{
   {
     category: 'authorization_header',
     pattern: /\bAuthorization\s*:\s*Basic\s+([^\s"'`,;]+)/gi,
-    entropyCheck: true,
   },
   { category: 'cookie_header', pattern: /^[ \t]*(?:Cookie|Set-Cookie)\s*:\s*(\S[^\r\n]*)/gim },
   { category: 'bearer_token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi, entropyCheck: true },
@@ -252,7 +251,11 @@ function shouldSkipSecretMatch(category: SecretFindingCategory, match: RegExpMat
     const token = match[1] ?? '';
     if (!/^[A-Za-z0-9+/=_-]{8,}$/.test(token)) return true;
     if (isPlaceholderTemplateOrLiteral(token)) return true;
-    return /placeholder|example|redacted|base64|credentials|encoded|your[-_]/i.test(token);
+    if (/placeholder|example|redacted|base64|credentials|encoded|your[-_]/i.test(token)) return true;
+    // Shannon entropy is bounded above by log2(length), so short real Basic
+    // tokens (e.g. 10-char base64 of `a:bcdef`, max ~3.32) can never hit 3.5.
+    const minEntropy = Math.min(MIN_SECRET_ENTROPY, Math.log2(token.length) - 0.5);
+    return shannonEntropy(token) < minEntropy;
   }
   if (category === 'cookie_header') {
     const headerValue = match[1] ?? '';

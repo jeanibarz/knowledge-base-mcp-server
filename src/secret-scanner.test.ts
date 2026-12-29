@@ -368,4 +368,14 @@ describe('ingest secret scanner', () => {
       expect.arrayContaining([expect.objectContaining({ category: 'credential_url' })]),
     );
   });
+
+  it('uses a length-aware entropy floor for short Basic authorization tokens (#1552)', () => {
+    // base64("a:bcdef") -> "YTpiY2RlZg" (length 10, entropy ~3.12 < 3.5 but > log2(10)-0.5)
+    expect(detectSecretsInText('Authorization: Basic YTpiY2RlZg')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ category: 'authorization_header' })]),
+    );
+    // Low-entropy short token remains ignored.
+    expect(detectSecretsInText('Authorization: Basic abababab')).toEqual([]);
+    expect(detectSecretsInText('Authorization: Basic aabbccdd')).toEqual([]);
+  });
 });

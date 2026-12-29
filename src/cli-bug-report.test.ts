@@ -434,6 +434,38 @@ describe('doctor bug-report bundle', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('propagates sensitivity into objects nested under sensitive keys and arrays (#1552)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bug-report-nested-sensitive-'));
+    try {
+      const result = await createDoctorBugReportBundle({
+        outputParentDir: tempDir,
+        buildDoctorReport: async () => minimalDoctorReport(),
+        runStats: async () => {
+          process.stdout.write(JSON.stringify({
+            credentials: [{ name: 'db', value: 'plain-in-array-object' }],
+            auth: { user: 'alice', nested: { detail: 'plain-in-nested-object' } },
+          }));
+          return 0;
+        },
+        runLogs: async () => 0,
+      });
+
+      const stats = JSON.parse(
+        await fsp.readFile(path.join(result.bundle_dir, 'stats.json'), 'utf-8'),
+      ) as { payload: Record<string, unknown> };
+      expect(stats.payload).toEqual({
+        credentials: [{ name: '[REDACTED]', value: '[REDACTED]' }],
+        auth: { user: '[REDACTED]', nested: { detail: '[REDACTED]' } },
+      });
+      const bundleText = await readBundleText(result.bundle_dir, result.files);
+      expect(bundleText).not.toContain('plain-in-array-object');
+      expect(bundleText).not.toContain('plain-in-nested-object');
+      expect(bundleText).not.toContain('alice');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function readBundleText(bundleDir: string, files: string[]): Promise<string> {
