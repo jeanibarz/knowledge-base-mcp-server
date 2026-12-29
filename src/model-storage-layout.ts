@@ -439,8 +439,10 @@ export async function isRegisteredModel(modelId: string): Promise<boolean> {
   try {
     const st = await fsp.stat(dir);
     if (!st.isDirectory()) return false;
-  } catch {
-    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw err;
   }
   // Has model_name.txt?
   if (!(await pathExists(modelNameFilePath(modelId)))) return false;

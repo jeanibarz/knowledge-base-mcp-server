@@ -103,6 +103,23 @@ describe('model-storage-layout: isRegisteredModel', () => {
     await seedRegistered(faissDir);
     expect(await isRegisteredModel(REGISTERED_ID)).toBe(true);
   });
+
+  it('returns false on ENOTDIR when models root is a file (#1544)', async () => {
+    jest.resetModules();
+    const { isRegisteredModel } = await import('./model-storage-layout.js');
+    await fsp.writeFile(path.join(faissDir, 'models'), 'not-a-directory');
+    expect(await isRegisteredModel(REGISTERED_ID)).toBe(false);
+  });
+
+  it('rethrows non-ENOENT/ENOTDIR stat errors such as ELOOP (#1544)', async () => {
+    jest.resetModules();
+    const { isRegisteredModel } = await import('./model-storage-layout.js');
+    const modelsDir = path.join(faissDir, 'models');
+    const modelPath = path.join(modelsDir, REGISTERED_ID);
+    await fsp.mkdir(modelsDir, { recursive: true });
+    await fsp.symlink(modelPath, modelPath);
+    await expect(isRegisteredModel(REGISTERED_ID)).rejects.toMatchObject({ code: 'ELOOP' });
+  });
 });
 
 describe('model-storage-layout: .adding sentinel + classifyIncompleteModelState', () => {
