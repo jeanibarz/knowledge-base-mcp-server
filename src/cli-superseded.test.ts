@@ -33,6 +33,8 @@ describe('parseSupersededArgs', () => {
   it('rejects invalid flags', () => {
     expect(() => parseSupersededArgs(['--kb=ops', '--format=yaml'])).toThrow('invalid --format');
     expect(() => parseSupersededArgs(['--kb=ops', '--k=0'])).toThrow('invalid --k');
+    expect(() => parseSupersededArgs(['--kb=ops', '--k=1e308'])).toThrow('invalid --k');
+    expect(() => parseSupersededArgs(['--kb=ops', '--k=9007199254740992'])).toThrow('invalid --k');
     expect(() => parseSupersededArgs(['--kb=ops', '--zzz'])).toThrow('unknown flag');
   });
 });

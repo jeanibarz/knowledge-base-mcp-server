@@ -910,7 +910,7 @@ describe('resolveJudgeRedactionEnabled', () => {
     },
   );
 
-  it('falls back to the provider remote flag for an unrecognized override', () => {
+  it('fails closed to true for an unrecognized override regardless of provider (#1572)', () => {
     mockResolveLlmProvider.mockReturnValue(provider(true));
     expect(
       resolveJudgeRedactionEnabled({ KB_ASK_REDACT_OUTBOUND: 'maybe' } as NodeJS.ProcessEnv),
@@ -918,7 +918,7 @@ describe('resolveJudgeRedactionEnabled', () => {
     mockResolveLlmProvider.mockReturnValue(provider(false));
     expect(
       resolveJudgeRedactionEnabled({ KB_ASK_REDACT_OUTBOUND: 'maybe' } as NodeJS.ProcessEnv),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('falls back to the provider remote flag when the override is empty or absent', () => {

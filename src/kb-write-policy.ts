@@ -191,6 +191,18 @@ export async function readKbWritePolicy(kbDir: string): Promise<KbWritePolicy> {
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
+      let isDanglingSymlink = false;
+      try {
+        isDanglingSymlink = (await fsp.lstat(policyPath)).isSymbolicLink();
+      } catch (lstatError: unknown) {
+        const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)?.code;
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          throw lstatError;
+        }
+      }
+      if (isDanglingSymlink) {
+        throw policyShapeError(policyPath);
+      }
       return { mutations: 'allow', policyPath, present: false };
     }
     throw error;

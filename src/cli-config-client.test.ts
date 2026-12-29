@@ -563,13 +563,33 @@ describe('kb config client: active model and value hygiene', () => {
     expect(report.env.FAISS_INDEX_PATH).not.toContain('~');
   });
 
-  it('replaces URLs that embed credentials or a query string with placeholders', async () => {
+  it('replaces URLs that embed credentials, query strings, fragments, or fail parsing with placeholders', async () => {
     process.env.EMBEDDING_PROVIDER = 'openai';
     process.env.OPENAI_BASE_URL = 'https://user:SECRET-in-url@proxy.example/v1';
     let report = await runJson('cursor');
     expect(report.env.OPENAI_BASE_URL).toBe('<OPENAI_BASE_URL>');
     expect(report.placeholders).toContain('OPENAI_BASE_URL');
     expect(JSON.stringify(report)).not.toContain('SECRET-in-url');
+
+    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1#api_key=sk-fragsecret123456'; // pragma: allowlist secret gitleaks:allow
+    report = await runJson('cursor');
+    expect(report.env.OPENAI_BASE_URL).toBe('<OPENAI_BASE_URL>');
+    expect(report.placeholders).toContain('OPENAI_BASE_URL');
+    expect(JSON.stringify(report)).not.toContain('sk-fragsecret123456');
+
+    process.env.OPENAI_BASE_URL = 'https://user:supersecret@proxy.example.com:99999/v1';
+    report = await runJson('cursor');
+    expect(report.env.OPENAI_BASE_URL).toBe('<OPENAI_BASE_URL>');
+    expect(report.placeholders).toContain('OPENAI_BASE_URL');
+    expect(JSON.stringify(report)).not.toContain('supersecret');
+
+    process.env.OPENAI_BASE_URL = 'https://proxy.example/v1?';
+    report = await runJson('cursor');
+    expect(report.env.OPENAI_BASE_URL).toBe('<OPENAI_BASE_URL>');
+
+    process.env.OPENAI_BASE_URL = 'not a url';
+    report = await runJson('cursor');
+    expect(report.env.OPENAI_BASE_URL).toBe('<OPENAI_BASE_URL>');
 
     process.env.OPENAI_BASE_URL = 'https://proxy.example/v1';
     report = await runJson('cursor');
@@ -809,12 +829,20 @@ describe('kb config client --format=link', () => {
   });
 
   it('leaves a credential-bearing URL out of the link too', async () => {
-    Object.assign(process.env, { EMBEDDING_PROVIDER: 'openai', OPENAI_BASE_URL: 'https://user:pw@proxy.example/v1' });
-    const { code, lines } = await runLink('cursor');
-    expect(code).toBe(0);
-    expect(stderr).toContain('OPENAI_BASE_URL');
-    expect((decodeCursorLink(lines[0]).server as { env: object }).env).not.toHaveProperty('OPENAI_BASE_URL');
-    expect(stdout).not.toContain('proxy.example');
+    for (const url of [
+      'https://user:pw@proxy.example/v1',
+      'https://proxy.example/v1#api_key=sk-fragsecret123456', // pragma: allowlist secret gitleaks:allow
+      'https://user:supersecret@proxy.example:99999/v1',
+    ]) {
+      stdout = '';
+      stderr = '';
+      Object.assign(process.env, { EMBEDDING_PROVIDER: 'openai', OPENAI_BASE_URL: url });
+      const { code, lines } = await runLink('cursor');
+      expect(code).toBe(0);
+      expect(stderr).toContain('OPENAI_BASE_URL');
+      expect((decodeCursorLink(lines[0]).server as { env: object }).env).not.toHaveProperty('OPENAI_BASE_URL');
+      expect(stdout).not.toContain('proxy.example');
+    }
   });
 
   it.each(SUPPORTED_CLIENTS.filter((c) => !(LINK_CLIENTS as readonly string[]).includes(c)))(

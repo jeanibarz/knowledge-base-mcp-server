@@ -443,4 +443,20 @@ describe('KB write policy', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  itSymlink('fails closed when .kb-policy.json is a dangling symlink (#1572)', async () => {
+    const { tempDir, kbDir, targetPath } = await makeKb();
+    try {
+      await fsp.symlink(
+        path.join(tempDir, 'missing-policy.json'),
+        path.join(kbDir, KB_WRITE_POLICY_FILENAME),
+      );
+      await expect(readKbWritePolicy(kbDir)).rejects.toMatchObject({ code: 'VALIDATION' });
+      await expect(assertKbWritePolicyAllowsMutation(kbDir, targetPath)).rejects.toMatchObject({
+        code: 'VALIDATION',
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -380,4 +380,104 @@ describe('kb restore', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('preflights directory root artifacts before mutating live state or leaking tmp files (#1573)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-restore-preflight-dir-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const modelDir = path.join(faissDir, 'models', MODEL_ID);
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const { backup, restore } = await freshModules(faissDir);
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v1',
+        faissBytes: 'good-faiss',
+        docstoreBytes: 'good-docstore',
+        makeActive: true,
+      });
+      await backup.createBackup({ outputDir, modelId: MODEL_ID });
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v2',
+        faissBytes: 'live-faiss',
+        docstoreBytes: 'live-docstore',
+        makeActive: true,
+      });
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      await fsp.writeFile(path.join(modelDir, 'pending-manifest.json'), '{}', 'utf-8');
+      // Replace metadata-sidecar.jsonl with a directory.
+      await fsp.rm(path.join(modelDir, 'metadata-sidecar.jsonl'), { force: true });
+      await fsp.mkdir(path.join(modelDir, 'metadata-sidecar.jsonl'));
+
+      await expect(restore.restoreBackup({ fromDir: outputDir }))
+        .rejects.toThrow(/not a regular file/);
+      expect(await fsp.readlink(path.join(modelDir, 'index'))).toBe('index.v2');
+      expect(await fsp.readFile(path.join(modelDir, 'index-type.txt'), 'utf-8')).toBe('hnsw\n');
+      expect(await fsp.readFile(path.join(modelDir, 'pending-manifest.json'), 'utf-8')).toBe('{}');
+      const entries = await fsp.readdir(modelDir);
+      expect(entries.filter((name) => name.includes('.restore.'))).toEqual([]);
+      expect(entries).not.toContain('index.v3');
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back root artifacts and cleans up tmp files if symlink swap fails (#1573)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-restore-rollback-'));
+    try {
+      const faissDir = path.join(tmp, '.faiss');
+      const outputDir = path.join(tmp, 'snapshot');
+      const modelDir = path.join(faissDir, 'models', MODEL_ID);
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const { backup, restore } = await freshModules(faissDir);
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v1',
+        faissBytes: 'good-faiss',
+        docstoreBytes: 'good-docstore',
+        makeActive: true,
+      });
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'flat\n', 'utf-8');
+      await backup.createBackup({ outputDir, modelId: MODEL_ID });
+      await seedModelVersion({
+        faissDir,
+        version: 'index.v2',
+        faissBytes: 'live-faiss',
+        docstoreBytes: 'live-docstore',
+        makeActive: true,
+      });
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n', 'utf-8');
+      await fsp.writeFile(path.join(modelDir, 'pending-manifest.json'), '{"pending":true}\n', 'utf-8');
+
+      const realFsPromises = await import('fs/promises');
+      const origRename = realFsPromises.rename;
+      jest.resetModules();
+      jest.doMock('fs/promises', () => ({
+        ...realFsPromises,
+        rename: jest.fn(async (oldPath: Parameters<typeof realFsPromises.rename>[0], newPath: Parameters<typeof realFsPromises.rename>[1]) => {
+          if (String(oldPath).includes('.index.restore.')) {
+            throw Object.assign(new Error('injected swap failure'), { code: 'EIO' });
+          }
+          return origRename(oldPath, newPath);
+        }),
+      }));
+      try {
+        const mocked = await freshModules(faissDir);
+        await expect(mocked.restore.restoreBackup({ fromDir: outputDir }))
+          .rejects.toThrow(/injected swap failure/);
+      } finally {
+        jest.dontMock('fs/promises');
+        jest.resetModules();
+      }
+      expect(await fsp.readlink(path.join(modelDir, 'index'))).toBe('index.v2');
+      expect(await fsp.readFile(path.join(modelDir, 'index-type.txt'), 'utf-8')).toBe('hnsw\n');
+      expect(await fsp.readFile(path.join(modelDir, 'pending-manifest.json'), 'utf-8')).toBe('{"pending":true}\n');
+      const entries = await fsp.readdir(modelDir);
+      expect(entries.filter((name) => name.includes('.restore.'))).toEqual([]);
+      expect(entries).not.toContain('index.v3');
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

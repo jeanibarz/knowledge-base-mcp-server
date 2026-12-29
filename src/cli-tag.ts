@@ -268,6 +268,9 @@ export async function tagNote(opts: TagNoteOptions): Promise<TagNoteResult> {
 
   const kbDir = await resolveKnowledgeBaseDir(opts.rootDir, reference.knowledgeBase);
   const policyKbDir = await fsp.realpath(kbDir);
+  const resolvedDocumentPath = await fsp.realpath(documentPath);
+  const resolvedRelativePath = path.relative(policyKbDir, resolvedDocumentPath).replace(/\\/g, '/');
+  assertTagTargetIsNote(resolvedRelativePath);
   const original = await fsp.readFile(documentPath, 'utf-8');
   let mutation = applyTagUpdates(original, opts);
   if (opts.apply && mutation.changed) {

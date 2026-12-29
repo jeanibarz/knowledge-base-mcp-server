@@ -89,13 +89,37 @@ describe('resolveLlmOutboundRedactionEnabled', () => {
     ).toBe(false);
   });
 
-  it('ignores unrecognized flag values and falls back to the egress check', () => {
+  it('fails closed on unrecognized flag values for both remote and local endpoints (#1572)', () => {
     expect(
       resolveLlmOutboundRedactionEnabled(
         { KB_ASK_REDACT_OUTBOUND: 'banana' },
         'https://llm.example.com/v1/chat/completions',
       ),
     ).toBe(true);
+    expect(
+      resolveLlmOutboundRedactionEnabled(
+        { KB_ASK_REDACT_OUTBOUND: 'maybe' },
+        'http://127.0.0.1:8080/v1/chat/completions',
+      ),
+    ).toBe(true);
+    expect(
+      resolveLlmOutboundRedactionEnabled(
+        { KB_ASK_REDACT_OUTBOUND: 'tru' },
+        'http://127.0.0.1:8080/v1/chat/completions',
+      ),
+    ).toBe(true);
+    expect(
+      resolveLlmOutboundRedactionEnabled(
+        { KB_ASK_REDACT_OUTBOUND: 'yes' },
+        'http://127.0.0.1:8080/v1/chat/completions',
+      ),
+    ).toBe(true);
+    expect(
+      resolveLlmOutboundRedactionEnabled(
+        { KB_ASK_REDACT_OUTBOUND: 'off' },
+        'http://127.0.0.1:8080/v1/chat/completions',
+      ),
+    ).toBe(false);
   });
 });
 

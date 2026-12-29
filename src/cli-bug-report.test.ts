@@ -466,6 +466,78 @@ describe('doctor bug-report bundle', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts user-only URL creds, URL query/fragment params, camelCase keys, and -u flags (#1573)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bug-report-urls-camel-'));
+    try {
+      const report = minimalDoctorReport();
+      report.llm_endpoint.endpoint = 'https://urltok123@llm.example/v1?key=qsecret456#sig=fsecret789';
+      const result = await createDoctorBugReportBundle({
+        outputParentDir: tempDir,
+        env: {
+          OPENAI_BASE_URL: 'https://envtok123@proxy.example/v1?api_key=envq456#signature=envf789',
+        },
+        buildDoctorReport: async () => report,
+        runStats: async () => {
+          process.stdout.write(JSON.stringify({
+            bearerToken: 'camel-bearer-secret-111',
+            dbPass: 'camel-pass-secret-222',
+            passWord: 'mixed-password-secret-333',
+            userPassWord: 'mixed-user-password-secret-444',
+            passWd: 'mixed-passwd-secret-555', // pragma: allowlist secret gitleaks:allow
+            maxTokens: 512,
+            tokenCount: 12,
+          }));
+          return 0;
+        },
+        runLogs: async () => 0,
+        command: [
+          process.execPath,
+          '-e',
+          'process.exit(0)',
+          '--',
+          '-u',
+          'alice:curlpass123',
+          '-ubob:attachedpass456',
+          '--user=carol:eqpass789',
+        ],
+      });
+
+      const bundleText = await readBundleText(result.bundle_dir, result.files);
+      for (const secret of [
+        'urltok123',
+        'qsecret456',
+        'fsecret789',
+        'envtok123',
+        'envq456',
+        'envf789',
+        'camel-bearer-secret-111',
+        'camel-pass-secret-222',
+        'mixed-password-secret-333',
+        'mixed-user-password-secret-444',
+        'mixed-passwd-secret-555',
+        'curlpass123',
+        'attachedpass456',
+        'eqpass789',
+      ]) {
+        expect(bundleText).not.toContain(secret);
+      }
+      const stats = JSON.parse(
+        await fsp.readFile(path.join(result.bundle_dir, 'stats.json'), 'utf-8'),
+      ) as { payload: Record<string, unknown> };
+      expect(stats.payload).toEqual({
+        bearerToken: '[REDACTED]',
+        dbPass: '[REDACTED]',
+        passWord: '[REDACTED]',
+        userPassWord: '[REDACTED]',
+        passWd: '[REDACTED]',
+        maxTokens: 512,
+        tokenCount: 12,
+      });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function readBundleText(bundleDir: string, files: string[]): Promise<string> {

@@ -532,13 +532,14 @@ function absolutePath(value: string): string {
   return path.resolve(value);
 }
 
-/** True when a URL embeds userinfo or a query string, which may hold a key. */
+/** True when a URL embeds userinfo, a query string, or a fragment, or cannot be parsed cleanly. */
 function urlCarriesCredentials(value: string): boolean {
+  if (/[@?#]/.test(value)) return true;
   try {
     const url = new URL(value);
-    return url.username !== '' || url.password !== '' || url.search !== '';
+    return url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '';
   } catch {
-    return false;
+    return true;
   }
 }
 

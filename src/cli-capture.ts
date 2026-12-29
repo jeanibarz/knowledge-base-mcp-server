@@ -118,8 +118,12 @@ export async function runCapture(rest: string[]): Promise<number> {
       KNOWLEDGE_BASES_ROOT_DIR,
       parsed.kb!,
       parsed.append!,
-      { mustExist: false },
+      { mustExist: true },
     );
+    const stat = await fsp.stat(documentPath);
+    if (!stat.isFile()) {
+      throw new Error(`append target is not a file: ${JSON.stringify(parsed.append!)}`);
+    }
     await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
       surface: 'cli',
       operation: 'append',

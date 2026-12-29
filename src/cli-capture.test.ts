@@ -76,4 +76,33 @@ describe('kb capture write policy', () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain('invalid --max-bytes');
   });
+
+  it('checks --append target exists and is a regular file before executing the command (#1573)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-cli-capture-preflight-'));
+    try {
+      const rootDir = path.join(tempDir, 'kbs');
+      const faissDir = path.join(tempDir, '.faiss');
+      const kbDir = path.join(rootDir, 'alpha');
+      const dirTarget = path.join(kbDir, 'dir.md');
+      const markerPath = path.join(tempDir, 'side-effect.txt');
+      await fsp.mkdir(dirTarget, { recursive: true });
+
+      const missing = runCli(
+        ['capture', '--kb=alpha', '--append=does-not-exist.md', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED')`],
+        { KNOWLEDGE_BASES_ROOT_DIR: rootDir, FAISS_INDEX_PATH: faissDir },
+      );
+      expect(missing.code).toBe(1);
+      await expect(fsp.stat(markerPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const notFile = runCli(
+        ['capture', '--kb=alpha', '--append=dir.md', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED')`],
+        { KNOWLEDGE_BASES_ROOT_DIR: rootDir, FAISS_INDEX_PATH: faissDir },
+      );
+      expect(notFile.code).toBe(1);
+      expect(notFile.stderr).toContain('append target is not a file');
+      await expect(fsp.stat(markerPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

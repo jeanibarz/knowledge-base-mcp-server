@@ -89,7 +89,7 @@ export async function createDoctorBugReportBundle(
     written.push({ name, redaction: summary });
   };
   const writeText = async (name: string, text: string): Promise<void> => {
-    const redacted = redactSecrets(text);
+    const redacted = redactBugReportText(text);
     await writePrivateUtf8File(bundleDir, name, redacted.text);
     written.push({ name, redaction: redacted.summary });
   };
@@ -156,9 +156,91 @@ function isPosixPermissionsSupported(): boolean {
   return process.platform !== 'win32';
 }
 
+const SENSITIVE_JSON_KEY_RE =
+  /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i;
+
 function isSensitiveJsonKey(key: string): boolean {
-  return /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i
-    .test(key);
+  const normalized = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+  return SENSITIVE_JSON_KEY_RE.test(key) || SENSITIVE_JSON_KEY_RE.test(normalized);
+}
+
+function isSensitiveUrlParam(name: string): boolean {
+  return /(?:api[_-]?key|key|token|secret|pass(?:word|wd)?|pwd|auth(?:orization)?|sig(?:nature)?|cred(?:ential)?s?|cookie|session|jwt|bearer|x[-_]amz[-_])/i
+    .test(name);
+}
+
+function redactUrlParams(raw: string): { text: string; count: number } {
+  let count = 0;
+  const text = raw.replace(/([?&;#]|^)([^=&;#]+)=([^&#;\s]*)/g, (match, sep: string, key: string, value: string) => {
+    if (value === '' || value === REDACTION_PLACEHOLDER) return match;
+    if (!isSensitiveUrlParam(key)) return match;
+    count++;
+    return `${sep}${key}=${REDACTION_PLACEHOLDER}`;
+  });
+  return { text, count };
+}
+
+function redactBugReportUrls(input: string): { text: string; count: number } {
+  let count = 0;
+  const text = input.replace(
+    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^\s"'<>]+)/gi,
+    (_match, scheme: string, rest: string) => {
+      // Split off trailing sentence/wrapper punctuation so it is preserved.
+      const trailingMatch = /[),.;\]]+$/.exec(rest);
+      const trailing = trailingMatch ? trailingMatch[0] : '';
+      let body = trailing ? rest.slice(0, -trailing.length) : rest;
+
+      // Redact username-only userinfo (`https://token@host/v1`) as well as user:pass@.
+      const slashIdx = body.search(/[/?#]/);
+      const authority = slashIdx === -1 ? body : body.slice(0, slashIdx);
+      const tail = slashIdx === -1 ? '' : body.slice(slashIdx);
+      const atIdx = authority.lastIndexOf('@');
+      if (atIdx !== -1) {
+        const userinfo = authority.slice(0, atIdx);
+        const host = authority.slice(atIdx + 1);
+        if (userinfo !== '' && userinfo !== REDACTION_PLACEHOLDER) {
+          count++;
+          body = `${REDACTION_PLACEHOLDER}@${host}${tail}`;
+        }
+      }
+
+      // Redact sensitive query/fragment parameters (`?key=...#sig=...`).
+      const qOrH = body.search(/[?#]/);
+      if (qOrH !== -1) {
+        const prefix = body.slice(0, qOrH);
+        const sep = body[qOrH];
+        const qhRest = body.slice(qOrH + 1);
+        const hashIdx = sep === '?' ? qhRest.indexOf('#') : -1;
+        if (hashIdx !== -1) {
+          const q = redactUrlParams(qhRest.slice(0, hashIdx));
+          const h = redactUrlParams(qhRest.slice(hashIdx + 1));
+          count += q.count + h.count;
+          body = `${prefix}?${q.text}#${h.text}`;
+        } else {
+          const part = redactUrlParams(qhRest);
+          count += part.count;
+          body = `${prefix}${sep}${part.text}`;
+        }
+      }
+      return `${scheme}${body}${trailing}`;
+    },
+  );
+  return { text, count };
+}
+
+function redactBugReportText(input: string): { text: string; summary: RedactionSummary } {
+  const urls = redactBugReportUrls(input);
+  const secrets = redactSecrets(urls.text);
+  const summary = urls.count > 0
+    ? combineRedactionSummaries(true, secrets.summary, {
+        enabled: true,
+        total: urls.count,
+        by_type: { credential_url: urls.count },
+      })
+    : secrets.summary;
+  return { text: secrets.text, summary };
 }
 
 function redactJsonValue(
@@ -175,7 +257,7 @@ function redactJsonValue(
         redaction: { enabled: true, total: 1, by_type: { json_secret: 1 } },
       };
     }
-    const redacted = redactSecrets(value);
+    const redacted = redactBugReportText(value);
     return { value: redacted.text, redaction: redacted.summary };
   }
   if (typeof value === 'number') {
@@ -219,7 +301,7 @@ async function writeCapturedJson(
   const parsed = parseJsonOrNull(captured.stdout);
   // Redact full stderr before tailing so a secret prefix just before the 16 KiB
   // cut cannot strip the context needed to recognize the trailing secret (#1504).
-  const redactedStderr = redactSecrets(captured.stderr);
+  const redactedStderr = redactBugReportText(captured.stderr);
   await writeJson(
     fileName,
     {
@@ -305,7 +387,7 @@ function summarizeEnv(env: NodeJS.ProcessEnv): Array<{ name: string; value: stri
 
 function redactEnvValue(name: string, value: string): string {
   if (isSensitiveEnvName(name)) return REDACTION_PLACEHOLDER;
-  return redactSecrets(value).text;
+  return redactBugReportText(value).text;
 }
 
 function isSensitiveEnvName(name: string): boolean {
@@ -336,7 +418,7 @@ async function runSupportCommand(
       // Keep a bounded overlap window before the 16 KiB tail so secrets that
       // straddle the cut still carry their prefix when redacted (#1504).
       const rawStderrWindow = Buffer.concat(stderrChunks).toString('utf-8');
-      const redactedStderr = redactSecrets(rawStderrWindow);
+      const redactedStderr = redactBugReportText(rawStderrWindow);
       resolve({
         result: {
           command: redactCommandArguments(command),
@@ -362,10 +444,18 @@ function redactCommandArguments(command: string[]): string[] {
       return REDACTION_PLACEHOLDER;
     }
 
+    if (arg === '-u' || arg === '--user') {
+      redactNext = true;
+      return arg;
+    }
+    if (/^-u.+/.test(arg) && !arg.startsWith('--')) {
+      return `-u${REDACTION_PLACEHOLDER}`;
+    }
+
     const equalsIndex = arg.indexOf('=');
     if (equalsIndex > 0) {
       const flag = arg.slice(0, equalsIndex);
-      if (isSensitiveCommandValueFlag(flag)) {
+      if (flag === '--user' || isSensitiveCommandValueFlag(flag)) {
         return `${flag}=${REDACTION_PLACEHOLDER}`;
       }
     }
@@ -373,7 +463,7 @@ function redactCommandArguments(command: string[]): string[] {
     if (isSensitiveCommandValueFlag(arg)) {
       redactNext = true;
     }
-    return redactSecrets(arg).text;
+    return redactBugReportText(arg).text;
   });
 }
 

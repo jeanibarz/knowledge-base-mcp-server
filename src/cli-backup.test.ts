@@ -325,4 +325,24 @@ describe('kb backup', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('refuses --output paths that resolve inside $FAISS_INDEX_PATH via a symlink (#1573)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-backup-output-symlink-'));
+    try {
+      const faissDir = path.join(tmp, 'faiss');
+      const aliasDir = path.join(tmp, 'faiss-alias');
+      await seedModel(faissDir);
+      await fsp.symlink(faissDir, aliasDir, 'dir');
+      process.env.KB_MIN_FREE_DISK_BYTES = '0';
+      const backup = await freshBackupModule(faissDir);
+
+      await expect(backup.createBackup({
+        outputDir: path.join(aliasDir, 'escaped-backup'),
+        modelId: MODEL_ID,
+      })).rejects.toThrow(/--output must be outside \$FAISS_INDEX_PATH/);
+      await expect(fsp.lstat(path.join(faissDir, 'escaped-backup'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -55,6 +55,8 @@ describe('isBlockedAddress', () => {
     ['198.19.255.254', 'RFC 2544 benchmarking upper bound'],
     ['2002:7f00:1::', '6to4 loopback'],
     ['2002:a9fe:a9fe::1', '6to4 cloud metadata'],
+    ['2001:0000:0000:0000:0000:0000:80ff:fffe', 'Teredo embedded 127.0.0.1 (#1572)'],
+    ['2001::1', 'Teredo prefix (#1572)'],
     ['fe80::1%eth0', 'link-local with zone id'],
   ])('blocks %s (%s)', (ip) => {
     expect(isBlockedAddress(ip)).toBe(true);

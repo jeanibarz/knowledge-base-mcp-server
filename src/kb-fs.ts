@@ -162,7 +162,14 @@ export async function dropExternalShelfAliases(rootDir: string, names: string[])
   if (parseExternalShelfRoots().length === 0) return names;
   const seen = new Map<string, string>();
   const dropped = new Set<string>();
-  for (const name of [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+  // Process valid KB names before invalid ones so an invalid-name alias (e.g.
+  // `AAA-alias`) neither shadows a valid alias nor escapes dedup into indexing.
+  const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const ordered = [
+    ...names.filter((name) => isValidKbName(name)).sort(byName),
+    ...names.filter((name) => !isValidKbName(name)).sort(byName),
+  ];
+  for (const name of ordered) {
     if (!(await isExternalShelfLink(rootDir, name))) continue;
     let real: string;
     try {

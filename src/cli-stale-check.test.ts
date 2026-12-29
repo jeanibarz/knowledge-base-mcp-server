@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import * as fsp from 'fs/promises';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { createTestCorpus } from './test-support/corpus.js';
 import {
+  defaultUrlChecker,
   extractReferences,
   formatReport,
   parseStaleCheckArgs,
@@ -440,5 +442,43 @@ describe('formatReport', () => {
     expect(formatReport(report)).toBe(formatReport(report, { format: 'md' }));
     expect(formatReport(report)).toContain('Summary:');
     expect(formatReport(report)).not.toContain('schema_version');
+  });
+
+  it('destroys the streamed response on HTTP 405/501 ranged GET fallback (#1573)', async () => {
+    let getClosed = false;
+    let resolveClosed: (() => void) | undefined;
+    const closedPromise = new Promise<void>((resolve) => { resolveClosed = resolve; });
+    const server = http.createServer((req, res) => {
+      if (req.method === 'HEAD') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      const timer = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write(Buffer.alloc(16 * 1024, 0x41));
+      }, 10);
+      res.on('close', () => {
+        clearInterval(timer);
+        getClosed = true;
+        resolveClosed?.();
+      });
+      res.write(Buffer.alloc(16 * 1024, 0x41));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('unexpected server address');
+      const outcome = await defaultUrlChecker(`http://127.0.0.1:${address.port}/resource`);
+      expect(outcome).toEqual({ status: 'OK' });
+      await Promise.race([
+        closedPromise,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('GET stream stayed open')), 2000)),
+      ]);
+      expect(getClosed).toBe(true);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

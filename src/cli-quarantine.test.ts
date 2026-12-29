@@ -139,9 +139,13 @@ describe('kb quarantine CLI', () => {
     const { deps, stderr } = makeDeps({ alpha: [] });
     deps.removeIngestQuarantineEntry = jest.fn(async () => false);
 
-    await expect(runQuarantine(['clear', '--kb=alpha'], deps)).resolves.toBe(1);
+    await expect(runQuarantine(['clear', '--kb=alpha'], deps)).resolves.toBe(2);
+    await expect(runQuarantine(['retry', '--path=bad.md'], deps)).resolves.toBe(2);
+    await expect(runQuarantine(['ack', '--kb=alpha'], deps)).resolves.toBe(2);
+    await expect(runQuarantine(['clear', '--kb=alpha', '--path=missing.md'], deps)).resolves.toBe(1);
     await expect(runQuarantine(['wat'], deps)).resolves.toBe(2);
     expect(stderr.join('')).toContain('--path is required');
+    expect(stderr.join('')).toContain('--kb is required');
     expect(stderr.join('')).toContain('unknown action: wat');
   });
 

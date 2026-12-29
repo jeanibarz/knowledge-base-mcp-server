@@ -378,4 +378,18 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('Authorization: Basic abababab')).toEqual([]);
     expect(detectSecretsInText('Authorization: Basic aabbccdd')).toEqual([]);
   });
+
+  it('detects [REDACTED]-prefixed secrets while ignoring standalone [REDACTED] (#1564)', () => {
+    expect(detectSecretsInText('password: [REDACTED]Xq7Rt2Vn9Kw4Zp').map((f) => f.category)).toContain('key_value_secret');
+    expect(detectSecretsInText('SECRET=[REDACTED]aB3xY9zK1mNpQ2').map((f) => f.category)).toContain('key_value_secret');
+    expect(detectSecretsInText('password: [REDACTED]')).toEqual([]);
+    expect(detectSecretsInText('password: [REDACTED] trailing prose')).toEqual([]);
+    expect(detectSecretsInText('SECRET=[REDACTED]aaaaaaaaaaaa')).toEqual([]);
+  });
+
+  it('uses a length-aware entropy floor for 8-11 char session cookies (#1572)', () => {
+    expect(detectSecretsInText('Cookie: sid=a1b2c3d4e5').map((f) => f.category)).toContain('cookie_header');
+    expect(detectSecretsInText('Cookie: session=abcdefghijk').map((f) => f.category)).toContain('cookie_header');
+    expect(detectSecretsInText('Cookie: sid=abababab')).toEqual([]);
+  });
 });

@@ -164,9 +164,15 @@ export function neutralizeWrapperDelimiters(
   options: WrapperDelimiterOptions,
 ): string {
   const codec = createWrapperDelimiterCodec(options);
-  const variantPatterns = codec.delimiters
-    .map((delimiter) => xmlClosingTagVariantPattern(delimiter, 'iy'))
-    .filter((pattern): pattern is RegExp => pattern !== null);
+  const variantPatterns = [
+    ...codec.delimiters
+      .map((delimiter) => xmlClosingTagVariantPattern(delimiter, 'iy'))
+      .filter((pattern): pattern is RegExp => pattern !== null),
+    ...[options.wrapOpen, options.renderedWrapOpen]
+      .filter((delimiter): delimiter is string => delimiter !== undefined)
+      .map((delimiter) => xmlOpeningTagVariantPattern(delimiter, 'iy'))
+      .filter((pattern): pattern is RegExp => pattern !== null),
+  ];
   const needsEncoding = codec.delimiters.some((delimiter) => content.includes(delimiter)) ||
     variantPatterns.some((pattern) => new RegExp(pattern.source, 'i').test(content)) ||
     [...codec.reserved].some((reserved) => content.includes(reserved));
@@ -336,12 +342,21 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Match XML-like closing tags case-insensitively and tolerantly of whitespace
-// and attributes (e.g. `</UNTRUSTED-DOC>`, `</untrusted-doc >`, `</untrusted-doc\n>`).
+// Match XML-like closing tags case-insensitively and tolerantly of whitespace,
+// self-closing slashes, and attributes (e.g. `</UNTRUSTED-DOC>`,
+// `</untrusted-doc >`, `</untrusted-doc/>`, `</untrusted-doc\n>`).
 function xmlClosingTagVariantPattern(delimiter: string, flags: string): RegExp | null {
   const match = delimiter.match(/^<\/([A-Za-z][A-Za-z0-9._:-]*)>$/);
   if (!match) return null;
-  return new RegExp(`<\\s*\\/\\s*${escapeRegExp(match[1])}(?:\\s[^<>]*)?>`, flags);
+  return new RegExp(`<\\s*\\/\\s*${escapeRegExp(match[1])}(?:[\\s/][^<>]*)?>`, flags);
+}
+
+// Match XML-like opening tag names case-insensitively with optional whitespace
+// after `<` (e.g. `<UNTRUSTED-DOC src="t.md">`, `< untrusted-doc>`).
+function xmlOpeningTagVariantPattern(delimiter: string, flags: string): RegExp | null {
+  const match = delimiter.match(/^<([A-Za-z][A-Za-z0-9._:-]*)(?:[\s/>]|$)/);
+  if (!match) return null;
+  return new RegExp(`<\\s*${escapeRegExp(match[1])}(?=[\\s/>]|$)`, flags);
 }
 
 // The static text an opening template emits before its {source} placeholder.

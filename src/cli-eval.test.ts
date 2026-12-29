@@ -78,6 +78,11 @@ describe('parseEvalArgs', () => {
     expect(() => parseEvalArgs(['scaffold', 'rollback', '--required-sources=   ']))
       .toThrow(/invalid --required-sources/);
   });
+
+  it('rejects unsafe integer --k values (#1555)', () => {
+    expect(() => parseEvalArgs(['fixture.yml', '--k=1e308'])).toThrow(/invalid --k/);
+    expect(() => parseEvalArgs(['fixture.yml', '--k=9007199254740992'])).toThrow(/invalid --k/);
+  });
 });
 
 describe('runEval delimited output', () => {

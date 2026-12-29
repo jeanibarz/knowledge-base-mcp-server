@@ -13,6 +13,11 @@
 
 import { isIPv4 } from 'node:net';
 
+import {
+  YES_NO_BOOL_FALSY,
+  YES_NO_BOOL_TRUTHY,
+  parseBooleanAllowlist,
+} from './config/boolean.js';
 import { resolveLlmProvider } from './config/llm-provider.js';
 import {
   combineRedactionSummaries,
@@ -20,9 +25,6 @@ import {
   redactSecrets,
   type RedactionSummary,
 } from './redaction.js';
-
-const REDACT_TRUTHY_VALUES = new Set(['on', 'true', '1', 'yes']);
-const REDACT_FALSY_VALUES = new Set(['off', 'false', '0', 'no']);
 
 /**
  * True when `endpoint` is an http(s) URL whose host is not loopback — i.e.
@@ -70,12 +72,12 @@ export function resolveLlmOutboundRedactionEnabled(
   env: NodeJS.ProcessEnv = process.env,
   endpoint: string | null | undefined = undefined,
 ): boolean {
-  const raw = env.KB_ASK_REDACT_OUTBOUND?.trim().toLowerCase();
-  if (raw !== undefined && raw !== '') {
-    if (REDACT_TRUTHY_VALUES.has(raw)) return true;
-    if (REDACT_FALSY_VALUES.has(raw)) return false;
-  }
-  return resolveLlmProvider(env).remote || isRemoteLlmEndpoint(endpoint);
+  return parseBooleanAllowlist(env.KB_ASK_REDACT_OUTBOUND, {
+    truthy: YES_NO_BOOL_TRUTHY,
+    falsy: YES_NO_BOOL_FALSY,
+    defaultValue: resolveLlmProvider(env).remote || isRemoteLlmEndpoint(endpoint),
+    unknownValue: true,
+  });
 }
 
 /**
