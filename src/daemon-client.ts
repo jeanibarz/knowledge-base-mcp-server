@@ -127,7 +127,15 @@ export function joinDaemonUrl(baseUrl: URL, suffix: string): URL {
 
 export function daemonEndpointFromEnv(env: NodeJS.ProcessEnv = process.env): DaemonEndpoint {
   if (env.KB_DAEMON_URL !== undefined && env.KB_DAEMON_URL.trim() !== '') {
-    return { url: new URL(env.KB_DAEMON_URL) };
+    const url = new URL(env.KB_DAEMON_URL);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new DaemonProtocolError(
+        url.protocol === 'unix:'
+          ? 'unsupported KB_DAEMON_URL protocol "unix:"; use KB_DAEMON_SOCKET for Unix-domain sockets'
+          : `unsupported KB_DAEMON_URL protocol ${JSON.stringify(url.protocol)}; expected http: or https:`,
+      );
+    }
+    return { url };
   }
   const socketPath = daemonSocketPathFromEnv(env);
   if (socketPath !== null) {

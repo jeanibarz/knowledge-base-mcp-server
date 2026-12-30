@@ -36,10 +36,11 @@ import {
   DEFAULT_MCP_KEEP_ALIVE_TIMEOUT_MS,
   DEFAULT_MCP_MAX_CONNECTIONS,
   DEFAULT_MCP_REQUEST_TIMEOUT_MS,
-  normalizeOrigin,
+  classifyOrigin,
   type AuthBackoffConfig,
   type TransportConfig,
 } from '../transport-config.js';
+import { clampTimeoutMs } from '../config/provider.js';
 import { logger } from '../logger.js';
 import { RemoteTransportLatencyMetrics } from '../metrics-recording.js';
 import {
@@ -152,7 +153,9 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
 
   constructor(options: BaseHttpHostOptions) {
     this.options = options;
-    this.originAllowList = new Set(options.config.allowedOrigins);
+    this.originAllowList = new Set(
+      options.config.allowedOrigins.filter((origin) => !classifyOrigin(origin).malformed),
+    );
     this.hostAllowList = new Set(
       (options.config.allowedHosts ?? []).map((host) => host.toLowerCase()),
     );
@@ -459,16 +462,18 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
     // The raw header is kept for the access log and the CORS echo because
     // browsers compare Access-Control-Allow-Origin against their sent
     // Origin byte-exactly.
-    const normalizedOrigin =
-      originHeader !== null ? normalizeOrigin(originHeader) : null;
+    const classifiedOrigin =
+      originHeader !== null ? classifyOrigin(originHeader) : null;
     // Incoming browser Origin headers must already be in exact RFC 6454 origin
     // serialization (no userinfo, path, query, fragment, default port, or
-    // trailing slash). Echo the normalized origin rather than the raw header.
+    // trailing slash) and must not be malformed (e.g. literal "null", #1607).
+    // Echo the normalized origin rather than the raw header.
     const canonicalRequestOrigin =
       originHeader !== null &&
-      normalizedOrigin !== null &&
-      normalizedOrigin === originHeader.toLowerCase()
-        ? normalizedOrigin
+      classifiedOrigin !== null &&
+      !classifiedOrigin.malformed &&
+      classifiedOrigin.normalized === originHeader.toLowerCase()
+        ? classifiedOrigin.normalized
         : null;
     const authPresent = Boolean(req.headers.authorization);
     const clientAddress = this.clientAddress(req);
@@ -696,8 +701,10 @@ export abstract class BaseHttpHost<TTransport extends { close(): Promise<void> }
     // slot is released as soon as the race settles (the probe keeps running in
     // the background, still bounded by KB_EMBED_TIMEOUT_MS).
     const timeoutMs =
-      this.options.readinessTimeoutMs !== undefined && this.options.readinessTimeoutMs > 0
-        ? this.options.readinessTimeoutMs
+      this.options.readinessTimeoutMs !== undefined &&
+      Number.isFinite(this.options.readinessTimeoutMs) &&
+      this.options.readinessTimeoutMs > 0
+        ? clampTimeoutMs(this.options.readinessTimeoutMs, DEFAULT_READINESS_PROBE_TIMEOUT_MS)
         : DEFAULT_READINESS_PROBE_TIMEOUT_MS;
 
     this.inFlight += 1;

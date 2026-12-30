@@ -537,4 +537,31 @@ describe('LLM query decomposition — outbound redaction (issue #1348)', () => {
     ]);
     expect(result.results).toHaveLength(3);
   });
+
+  it('clamps timeoutMs above MAX_SETTIMEOUT_MS instead of overflowing to 1ms (#1607)', async () => {
+    const started = Date.now();
+    const result = await runQueryDecomposition({
+      query: 'huge timeout test',
+      k: 1,
+      budget: {
+        maxSubqueries: 1,
+        maxIterations: 1,
+        maxTotalCandidates: 5,
+        timeoutMs: 3_000_000_000,
+      },
+      provider: {
+        name: 'slow-stub',
+        async decompose() {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return ['hop'];
+        },
+        async judgeSufficiency() {
+          return { sufficient: true, missingAspects: [] };
+        },
+      },
+      retrieveSubquery: async () => [chunk('doc.md', 0, 'answer')],
+    });
+    expect(result.trace.stopReason).not.toBe('timeout');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(20);
+  });
 });

@@ -4,6 +4,7 @@ import { chunkIdFromMetadata } from './rrf.js';
 import { defaultDecompositionCache } from './decomposition-cache.js';
 import type { DecompositionCache } from './decomposition-cache.js';
 import { resolveLlmProvider } from './config/llm-provider.js';
+import { clampTimeoutMs, MAX_SETTIMEOUT_MS } from './config/provider.js';
 import { readLlmContextPolicy } from './sensitivity-policy.js';
 
 export const QUERY_DECOMPOSITION_SCHEMA_VERSION = 'kb.search.query-decomposition.v1';
@@ -542,10 +543,12 @@ async function callProviderWithinDeadline<T>(
 ): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
   const remainingMs = deadline - now();
   if (remainingMs <= 0) return { timedOut: true };
+  // Clamp to Node's 32-bit setTimeout ceiling so huge budgets do not overflow to 1ms (#1607).
+  const clampedMs = clampTimeoutMs(remainingMs, MAX_SETTIMEOUT_MS);
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const timeout = new Promise<typeof PROVIDER_TIMEOUT>((resolve) => {
-      timer = setTimeout(() => resolve(PROVIDER_TIMEOUT), remainingMs);
+      timer = setTimeout(() => resolve(PROVIDER_TIMEOUT), clampedMs);
     });
     const pending = call();
     // Prevent an unhandledRejection if the timeout wins the race and `call()`
