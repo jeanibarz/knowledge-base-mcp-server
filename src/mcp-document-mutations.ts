@@ -920,9 +920,45 @@ export async function handleDeleteDocument(
             path.dirname(relativePath),
             path.basename(relativePath),
           );
+        let initialParentReal: string | null = null;
+        try {
+          initialParentReal = await fsp.realpath(path.dirname(documentPath));
+        } catch (parentErr: unknown) {
+          if (!isMissingPathError(parentErr)) throw parentErr;
+        }
         await withDocumentWriteLock(documentPath, async () => {
+          // Re-verify the parent directory still resolves inside kbReal and
+          // matches the pre-lock canonical parent so a parent symlink swap
+          // while waiting on the document lock cannot delete outside the KB
+          // or redirect deletion into another directory (#1589).
+          const kbReal = await fsp.realpath(kbDir);
+          const kbPrefix = kbReal.endsWith(path.sep) ? kbReal : `${kbReal}${path.sep}`;
+          let parentReal: string;
           try {
-            await fsp.rm(documentPath);
+            parentReal = await fsp.realpath(path.dirname(documentPath));
+          } catch (parentErr: unknown) {
+            if (isMissingPathError(parentErr)) {
+              throw new KBError(
+                'VALIDATION',
+                `Document not found in knowledge base "${args.knowledge_base_name}": ${JSON.stringify(args.path)}`,
+              );
+            }
+            throw parentErr;
+          }
+          const parentInsideKb = parentReal === kbReal || parentReal.startsWith(kbPrefix);
+          if (!parentInsideKb || (initialParentReal !== null && parentReal !== initialParentReal)) {
+            throw new KBError(
+              'PERMISSION_DENIED',
+              `Document path resolves outside the knowledge base or moved while waiting for lock: ${JSON.stringify(args.path)}`,
+            );
+          }
+          const safeTargetPath = path.join(parentReal, path.basename(documentPath));
+          await assertKbWritePolicyAllowsMutation(kbDir, safeTargetPath, {
+            surface: 'mcp',
+            operation: 'delete',
+          });
+          try {
+            await fsp.rm(safeTargetPath);
           } catch (rmError: unknown) {
             if (isMissingPathError(rmError)) {
               throw new KBError(
