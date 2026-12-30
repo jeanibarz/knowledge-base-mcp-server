@@ -228,4 +228,13 @@ describe('translateOllamaEmbeddingError', () => {
     expect(translated.message).not.toContain('non-retryable');
     expect(translated.message).toContain('internal server error');
   });
+
+  it('omits "after exhausting retries" when retried=false for a socket-like response (#1608)', () => {
+    const err = new FakeOllamaResponseError('unexpected EOF', 400);
+    const translated = translateOllamaEmbeddingError(err, 'fake-model', { retried: false });
+    expect(translated.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(translated.message).not.toContain('after exhausting retries');
+    expect(translated.message).toContain('without retrying');
+    expect(translated.message).toContain('unexpected EOF');
+  });
 });

@@ -38,8 +38,9 @@ export interface CostBreakdown {
  */
 export function usdPerMillionTokens(provider: EmbeddingProvider, modelName: string): number {
   if (provider === 'openai') {
-    if (modelName.includes('large')) return COSTS.openai['text-embedding-3-large'];
-    if (modelName.includes('ada')) return COSTS.openai['text-embedding-ada-002'];
+    const normalized = modelName.toLowerCase();
+    if (normalized.includes('large')) return COSTS.openai['text-embedding-3-large'];
+    if (normalized.includes('ada')) return COSTS.openai['text-embedding-ada-002'];
     return COSTS.openai.default;
   }
   return 0;

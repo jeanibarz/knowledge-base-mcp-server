@@ -445,4 +445,88 @@ describe('LexicalIndex', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('returns [] immediately when k is NaN or non-finite (#1593)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-nan-k-'));
+    try {
+      const rootDir = path.join(tmp, 'kbs');
+      const faissDir = path.join(tmp, 'faiss');
+      const kbPath = await seedKb(rootDir, 'docs', {
+        'a.md': 'hello world',
+      });
+      const { LexicalIndex } = await freshLexical(rootDir, faissDir);
+      const idx = await LexicalIndex.load('docs', kbPath);
+      await idx.refresh();
+
+      expect(await idx.query('hello', Number.NaN)).toEqual([]);
+      expect(await idx.query('hello', Number.POSITIVE_INFINITY)).toEqual([]);
+      expect(await idx.query('hello', Number.NEGATIVE_INFINITY)).toEqual([]);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves __proto__ keys when saving and reloading LexicalIndex (#1605)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-proto-key-'));
+    try {
+      const rootDir = path.join(tmp, 'kbs');
+      const faissDir = path.join(tmp, 'faiss');
+      const kbPath = await seedKb(rootDir, 'docs', { 'a.md': 'alpha' });
+      const { LexicalIndex, lexicalIndexFilePath } = await freshLexical(rootDir, faissDir);
+      const idxFile = lexicalIndexFilePath('docs');
+      await fsp.mkdir(path.dirname(idxFile), { recursive: true });
+      await fsp.writeFile(
+        idxFile,
+        `{"version":2,"kbName":"docs","writtenAt":"2026-01-01T00:00:00.000Z","files":{"__proto__":{"sha256":"p","chunks":[{"pageContent":"proto","metadata":{"source":"${path.join(kbPath, '__proto__')}","chunkIndex":0}}]},"a.md":{"sha256":"a","chunks":[{"pageContent":"alpha","metadata":{"source":"${path.join(kbPath, 'a.md')}","chunkIndex":0}}]}}}`,
+        'utf-8',
+      );
+      const loaded = await LexicalIndex.load('docs', kbPath);
+      expect(loaded.numFiles()).toBe(2);
+      // Force save() via internal dirty flag and reload to verify serialization.
+      (loaded as unknown as { needsSave: boolean }).needsSave = true;
+      await loaded.save();
+      const raw = await fsp.readFile(idxFile, 'utf-8');
+      expect(raw).toContain('"__proto__"');
+      const reloaded = await LexicalIndex.load('docs', kbPath);
+      expect(reloaded.numFiles()).toBe(2);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('indexes explicit retrievalViews without mutating KB_RETRIEVAL_VIEWS and reports coverage (#1605)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-views-1605-'));
+    try {
+      const rootDir = path.join(tmp, 'kbs');
+      const faissDir = path.join(tmp, 'faiss');
+      const kbPath = await seedKb(rootDir, 'docs', {
+        'a.md': '# Architecture\n\nDetails about section views.\n',
+      });
+      const prev = process.env.KB_RETRIEVAL_VIEWS;
+      delete process.env.KB_RETRIEVAL_VIEWS;
+      try {
+        const { LexicalIndex } = await freshLexical(rootDir, faissDir);
+        const idx = await LexicalIndex.load('docs', kbPath);
+        await idx.refresh();
+        await idx.save();
+        expect(idx.hasRetrievalViews(['section'])).toBe(false);
+
+        await idx.refresh({ retrievalViews: ['section'] });
+        await idx.save();
+        expect(process.env.KB_RETRIEVAL_VIEWS).toBeUndefined();
+
+        const reloaded = await LexicalIndex.load('docs', kbPath);
+        expect(reloaded.hasRetrievalViews(['section'])).toBe(true);
+        expect(reloaded.hasRetrievalViews(['metadata'])).toBe(false);
+        expect(reloaded.indexedRetrievalViews()).toEqual(['section']);
+        const hits = await reloaded.query('Architecture', 5, { retrievalViews: ['section'] });
+        expect(hits.length).toBeGreaterThan(0);
+      } finally {
+        if (prev === undefined) delete process.env.KB_RETRIEVAL_VIEWS;
+        else process.env.KB_RETRIEVAL_VIEWS = prev;
+      }
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -19,6 +19,7 @@ import {
   type RerankerConfig,
 } from './config/reranker.js';
 import { LruMap } from './disk-cache-utils.js';
+import { updateHashWithLengthPrefixedFields } from './query-cache.js';
 import { DiskTieredRerankScoreCache, normalizeRerankQuery } from './rerank-cache-disk.js';
 import { logger } from './logger.js';
 import { rerankMetrics } from './metrics-recording.js';
@@ -346,13 +347,12 @@ function warnOnce(reason: string, model: string): void {
 }
 
 function rerankCacheKey(modelId: string, query: string, candidateText: string): string {
-  return createHash('sha256')
-    .update(modelId)
-    .update('\0')
-    .update(normalizeRerankQuery(query))
-    .update('\0')
-    .update(createHash('sha256').update(candidateText, 'utf-8').digest('hex'))
-    .digest('hex');
+  const candidateHash = createHash('sha256').update(candidateText, 'utf-8').digest('hex');
+  return updateHashWithLengthPrefixedFields(createHash('sha256'), [
+    modelId,
+    normalizeRerankQuery(query),
+    candidateHash,
+  ]).digest('hex');
 }
 
 interface TransformersModule {

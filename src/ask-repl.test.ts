@@ -359,6 +359,41 @@ describe('runAskRepl loop', () => {
     expect(h.err.text()).toContain('Switched to knowledge base: other');
   });
 
+  it('preserves baseArgs.taskContext on turn 2+ and resets forceRescan on /kb switch (#1608)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-repl-1608-'));
+    const source = path.join(tempDir, 'note.md');
+    await fsp.writeFile(source, '# note\n', 'utf-8');
+    const manager = makeManager(source);
+    const updateIndex = jest.fn(async () => undefined);
+    (manager as unknown as { updateIndex: typeof updateIndex }).updateIndex = updateIndex;
+    const seenPrompts: string[] = [];
+    const call = jest.fn(async (options: ChatCompletionOptions) => {
+      seenPrompts.push(options.messages.map((m) => String(m.content)).join('\n'));
+      return { content: 'answer', model: 'qwen3', raw: {} };
+    }) as unknown as ChatMock;
+    const out = sink();
+    const err = sink();
+
+    try {
+      const code = await runAskRepl({
+        baseArgs: { ...baseArgs('ops'), taskContext: 'IMPORTANT_CALLER_TASK_CONTEXT' },
+        coreDeps: makeCoreDeps(manager, call),
+        input: scripted(['q1', 'q2', '/refresh', '/kb other', 'q3', '/exit']),
+        output: out.stream,
+        errOutput: err.stream,
+        env: { NO_COLOR: '1' },
+      });
+      expect(code).toBe(0);
+      expect(seenPrompts).toHaveLength(3);
+      expect(seenPrompts[0]).toContain('IMPORTANT_CALLER_TASK_CONTEXT');
+      expect(seenPrompts[1]).toContain('IMPORTANT_CALLER_TASK_CONTEXT');
+      expect(seenPrompts[1]).toContain('Earlier conversation');
+      expect(updateIndex).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('clears stale session state and baseArgs.kbs when switching KBs with /kb (#1562)', async () => {
     const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-ask-repl-kb-switch-'));
     const source = path.join(tempDir, 'note.md');

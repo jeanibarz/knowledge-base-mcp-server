@@ -519,9 +519,9 @@ export async function aggregateContextualSidecarStats(
       recordSidecar();
       continue;
     }
-    let parsed: { chunks?: unknown; model?: unknown; source?: unknown };
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(raw) as { chunks?: unknown; model?: unknown; source?: unknown };
+      parsed = JSON.parse(raw) as unknown;
     } catch {
       // Preserve the existing operator diagnostic: a corrupt sidecar is
       // still visible in the byte/count rollup even though it contributes no
@@ -529,21 +529,31 @@ export async function aggregateContextualSidecarStats(
       recordSidecar();
       continue;
     }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      recordSidecar();
+      continue;
+    }
+    const sidecar = parsed as { chunks?: unknown; model?: unknown; source?: unknown; knowledge_base?: unknown };
+    // Colliding KB names share one slugged sidecar directory (e.g. "a b" and
+    // "a_b" -> "a_b"); exclude entries belonging to a different KB (#1608).
+    if (typeof sidecar.knowledge_base === 'string' && sidecar.knowledge_base !== knowledgeBaseName) {
+      continue;
+    }
     // A source can become protected, unreadable, or malformed after its
     // sidecar was written. Keep the diagnostic rollup fail-closed and aligned
     // with reindex progress. Older/manual fixtures without a source field
     // remain readable for backwards compatibility and are handled as before.
-    if (typeof parsed.source === 'string') {
-      const sourcePolicy = await readLlmContextPolicy(parsed.source);
+    if (typeof sidecar.source === 'string') {
+      const sourcePolicy = await readLlmContextPolicy(sidecar.source);
       if (!sourcePolicy.readable || !sourcePolicy.valid || sourcePolicy.policy?.no_llm_context === true) {
         continue;
       }
     }
     recordSidecar();
-    if (typeof parsed.model === 'string') stats.model = parsed.model;
-    if (!Array.isArray(parsed.chunks)) continue;
+    if (typeof sidecar.model === 'string') stats.model = sidecar.model;
+    if (!Array.isArray(sidecar.chunks)) continue;
 
-    for (const chunk of parsed.chunks) {
+    for (const chunk of sidecar.chunks) {
       if (typeof chunk !== 'object' || chunk === null) continue;
       const c = chunk as { preface?: unknown; error_code?: unknown; next_retry_after?: unknown };
       if (typeof c.preface === 'string' && c.preface.length > 0) {
@@ -855,9 +865,11 @@ export async function readContextualSidecarStatuses(
   knowledgeBases?: readonly string[],
 ): Promise<ContextualSidecarStatus[]> {
   // When scoped, only the named KBs' sidecar directories are read.
+  const onlyKbs =
+    knowledgeBases && knowledgeBases.length > 0 ? new Set(knowledgeBases) : null;
   const onlyDirs =
-    knowledgeBases && knowledgeBases.length > 0
-      ? new Set(knowledgeBases.map((kb) => path.basename(sidecarDirFor(kb))))
+    onlyKbs !== null
+      ? new Set([...onlyKbs].map((kb) => path.basename(sidecarDirFor(kb))))
       : null;
   const root = sidecarRootDir();
   let kbDirs: Array<import('fs').Dirent>;
@@ -889,6 +901,7 @@ export async function readContextualSidecarStatuses(
       if (!file.isFile() || !file.name.endsWith('.json')) continue;
       const sidecar = await readSidecar(path.join(dir, file.name));
       if (sidecar === null) continue;
+      if (onlyKbs !== null && !onlyKbs.has(sidecar.knowledge_base)) continue;
       statuses.push(summarizeSidecar(sidecar));
     }
   }

@@ -105,29 +105,37 @@ export async function planPrefaceGc(options: PrefaceGcOptions = {}): Promise<Pre
       plan.inventory.sidecar_count += 1;
       plan.inventory.total_bytes += size;
       try {
-        const parsed = JSON.parse(await fsp.readFile(file, 'utf-8')) as { source?: unknown; knowledge_base?: unknown };
-        loaded.push({
-          file,
-          size,
-          source: typeof parsed.source === 'string' && parsed.source !== '' ? parsed.source : undefined,
-          kb: typeof parsed.knowledge_base === 'string' && parsed.knowledge_base !== '' ? parsed.knowledge_base : undefined,
-        });
+        const parsed = JSON.parse(await fsp.readFile(file, 'utf-8')) as unknown;
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const record = parsed as { source?: unknown; knowledge_base?: unknown };
+          loaded.push({
+            file,
+            size,
+            source: typeof record.source === 'string' && record.source !== '' ? record.source : undefined,
+            kb: typeof record.knowledge_base === 'string' && record.knowledge_base !== '' ? record.knowledge_base : undefined,
+          });
+        } else {
+          loaded.push({ file, size });
+        }
       } catch {
         loaded.push({ file, size });
       }
     }
 
-    const kbNames = new Set(loaded.map((l) => l.kb).filter((k): k is string => k !== undefined));
-    const fallbackKb = kbNames.size === 1 ? [...kbNames][0] : kbDirEntry.name;
     // Check KB directory presence per sidecar entry: when two distinct KB names
     // collide onto the same slugged directory (e.g. "a b" and "a_b" -> "a_b",
     // #1517), checking only the slug dir would treat an unmounted KB's sidecars
-    // as orphans.
+    // as orphans. Never infer a missing `knowledge_base` from sibling sidecars
+    // or the lossy slug directory (#1596) — keep legacy/unattributed entries.
     const kbDirExistsCache = new Map<string, boolean>();
     const skippedCounts = new Map<string, { kbDirPath: string; count: number }>();
 
     for (const entry of loaded) {
-      const entryKb = entry.kb ?? fallbackKb;
+      if (entry.kb === undefined) {
+        plan.inventory.kept_unknown_count += 1;
+        continue;
+      }
+      const entryKb = entry.kb;
       const entryKbDirPath = path.join(kbRoot, entryKb);
       let exists = kbDirExistsCache.get(entryKbDirPath);
       if (exists === undefined) {

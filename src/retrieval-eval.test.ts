@@ -1027,4 +1027,90 @@ describe('summarizeRetrievalEval', () => {
       }],
     });
   });
+
+  it('computes finite nDCG@10 without overflow when relevance >= 1024 (#1605)', () => {
+    const result = evaluateRetrievalCase(
+      fixtureCase({
+        query: 'huge relevance',
+        k: 2,
+        relevanceJudgments: [
+          { source: '/kb/high.md', relevance: 1024 },
+          { source: '/kb/low.md', relevance: 1023 },
+        ],
+      }),
+      [doc('/kb/high.md', 0.1), doc('/kb/low.md', 0.2)],
+      FRESH,
+    );
+    expect(result.rankedMetrics?.ndcgAt10).toBeCloseTo(1, 6);
+    expect(Number.isFinite(result.rankedMetrics?.ndcgAt10)).toBe(true);
+
+    const swapped = evaluateRetrievalCase(
+      fixtureCase({
+        query: 'huge relevance swapped',
+        k: 2,
+        relevanceJudgments: [
+          { source: '/kb/high.md', relevance: 1024 },
+          { source: '/kb/low.md', relevance: 1023 },
+        ],
+      }),
+      [doc('/kb/low.md', 0.1), doc('/kb/high.md', 0.2)],
+      FRESH,
+    );
+    const expectedDcg = 0.5 / Math.log2(2) + 1 / Math.log2(3);
+    const expectedIdeal = 1 / Math.log2(2) + 0.5 / Math.log2(3);
+    expect(swapped.rankedMetrics?.ndcgAt10).toBeCloseTo(expectedDcg / expectedIdeal, 6);
+  });
+
+  it('refreshes lexical index when persisted entries lack requested retrieval_views without mutating process.env (#1605)', async () => {
+    const previousEnv = process.env.KB_RETRIEVAL_VIEWS;
+    delete process.env.KB_RETRIEVAL_VIEWS;
+    const lexicalIndex = {
+      numFiles: jest.fn(() => 1),
+      hasRetrievalViews: jest.fn(() => false),
+      indexedRetrievalViews: jest.fn(() => ['metadata']),
+      refresh: jest.fn(async () => ({
+        added: 0,
+        updated: 1,
+        removed: 0,
+        failed: 0,
+        totalFiles: 1,
+        totalChunks: 2,
+      })),
+      save: jest.fn(async () => undefined),
+      query: jest.fn(async () => [
+        { pageContent: 'section view hit', metadata: { source: '/kb/v.md' }, score: 1 },
+      ]),
+    } as unknown as LexicalIndex;
+    const listLexicalKbs = jest.spyOn(hybridRetrieval, 'listLexicalKbs').mockResolvedValue([
+      { kbName: 'eval-views-1605', kbPath: '/kb/eval-views-1605' },
+    ]);
+    const load = jest.spyOn(LexicalIndex, 'load').mockResolvedValue(lexicalIndex);
+
+    try {
+      const evalCase = {
+        ...fixtureCase({ query: 'section query' }),
+        retrieval_views: ['section'],
+      };
+      const outcome = await retrieveForRetrievalEvalCase(
+        evalCase,
+        {
+          defaultK: 5,
+          defaultThreshold: 2,
+          manager: { similaritySearch: jest.fn(async () => []) },
+        },
+        'lexical',
+      );
+      expect(outcome.results).toHaveLength(1);
+      expect(lexicalIndex.refresh).toHaveBeenCalledWith({
+        retrievalViews: ['metadata', 'section'],
+      });
+      expect(lexicalIndex.save).toHaveBeenCalledTimes(1);
+      expect(process.env.KB_RETRIEVAL_VIEWS).toBeUndefined();
+    } finally {
+      if (previousEnv === undefined) delete process.env.KB_RETRIEVAL_VIEWS;
+      else process.env.KB_RETRIEVAL_VIEWS = previousEnv;
+      load.mockRestore();
+      listLexicalKbs.mockRestore();
+    }
+  });
 });

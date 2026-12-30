@@ -78,7 +78,25 @@ describe('DiskTieredRerankScoreCache (#646)', () => {
     expect(rerankScoreCacheKey('model-a', 'q', 'body')).not.toBe(
       rerankScoreCacheKey('model-b', 'q', 'body'),
     );
+    expect(rerankScoreCacheKey('a\x1fb', 'c', 'body')).not.toBe(
+      rerankScoreCacheKey('a', 'b\x1fc', 'body'),
+    );
     expect(normalizeRerankQuery('  A B\nC  ')).toBe('a b c');
+  });
+
+  it('does not collide across \\x1f field boundaries in L1 or disk (#1594)', async () => {
+    const indexPath = await tempIndexPath('kb-rerank-cache-framing-');
+    try {
+      const first = new DiskTieredRerankScoreCache({ indexPath, enabled: true });
+      first.set('a\x1fb', 'c', 'body', 0.99);
+      expect(first.get('a', 'b\x1fc', 'body')).toBeNull();
+
+      const second = new DiskTieredRerankScoreCache({ indexPath, enabled: true });
+      expect(second.get('a', 'b\x1fc', 'body')).toBeNull();
+      expect(second.get('a\x1fb', 'c', 'body')).toBe(0.99);
+    } finally {
+      await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
+    }
   });
 
   it('serves a normalized-query variant from cache without re-scoring', async () => {

@@ -572,4 +572,54 @@ describe('status classification and validation', () => {
       jest.useRealTimers();
     }
   });
+
+  it('falls back to safe defaults when batchSize or maxRetries is NaN (#1608)', async () => {
+    const { fetchImpl, calls } = makeFetch([
+      new Response(JSON.stringify({ embeddings: [[1, 0], [0, 1]] }), { status: 200 }),
+      textResponse('down', 503),
+    ]);
+    const client = new OllamaFetchEmbeddings({
+      baseUrl: 'http://127.0.0.1:11434',
+      model: 'm',
+      batchSize: Number.NaN,
+      maxRetries: Number.NaN,
+      fetchImpl,
+    });
+    const vectors = await client.embedDocuments(['a', 'b']);
+    expect(vectors).toEqual([[1, 0], [0, 1]]);
+    expect(calls[0]?.body.input).toEqual(['a', 'b']);
+
+    jest.useFakeTimers();
+    try {
+      const retryMock = makeFetch([textResponse('down', 503)]);
+      const retryClient = new OllamaFetchEmbeddings({
+        baseUrl: 'http://127.0.0.1:11434',
+        model: 'm',
+        maxRetries: Number.NaN,
+        fetchImpl: retryMock.fetchImpl,
+      });
+      const pending = retryClient.embedDocuments(['a']).catch((e: unknown) => e);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(((await pending) as KBError).code).toBe('PROVIDER_UNAVAILABLE');
+      expect(retryMock.calls).toHaveLength(6);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('omits "after exhausting retries" on non-retried Ollama 400 containing socket-error text (#1608)', async () => {
+    const { fetchImpl, calls } = makeFetch([
+      new Response(JSON.stringify({ error: 'unexpected EOF from proxy' }), { status: 400 }),
+    ]);
+    const client = new OllamaFetchEmbeddings({
+      baseUrl: 'http://127.0.0.1:11434',
+      model: 'm',
+      fetchImpl,
+    });
+    await expect(client.embedDocuments(['a'])).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: expect.not.stringContaining('after exhausting retries'),
+    });
+    expect(calls).toHaveLength(1);
+  });
 });

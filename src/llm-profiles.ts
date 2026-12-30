@@ -275,6 +275,9 @@ export async function unmanagedInstallDisappeared(profile: ManagedLlmProfile): P
 }
 
 function parseProfile(value: unknown): LlmProfile {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('invalid LLM profile: expected a JSON object');
+  }
   const p = value as Partial<LlmProfile>;
   if (p.schema_version !== LLM_PROFILE_SCHEMA_VERSION) {
     throw new Error('invalid LLM profile schema_version');

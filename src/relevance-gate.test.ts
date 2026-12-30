@@ -307,6 +307,29 @@ describe('relevance gate', () => {
     expect(vetoed.verdict.judge.reason).toContain('vetoed');
   });
 
+  it('does not collide across \\0 boundaries between query and taskContext (#1594)', async () => {
+    const rows = [candidate('/kb/framing-gate.md', 0, 0.2, 'deployment rollback')];
+    const judgeFetch = fakeFetchJson('{"overall":"relevant","verdicts":[{"id":"/kb/framing-gate.md#0","decision":"keep","reason":"ok"}]}');
+    const first = await applyRelevanceGate({
+      query: 'alpha\0beta gamma delta epsilon zeta eta theta iota kappa',
+      taskContext: 'short',
+      candidates: rows,
+      config: config({ emptyVerdictEnabled: true, minTaskContextTokens: 4 }),
+      fetchImpl: judgeFetch,
+    });
+    const second = await applyRelevanceGate({
+      query: 'alpha',
+      taskContext: 'beta gamma delta epsilon zeta eta theta iota kappa\0short',
+      candidates: rows,
+      config: config({ emptyVerdictEnabled: true, minTaskContextTokens: 4 }),
+      fetchImpl: judgeFetch,
+    });
+
+    expect(first.verdict.judge.status).toBe('skipped');
+    expect(second.verdict.judge.status).toBe('succeeded');
+    expect(judgeFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('records gate cache outcomes and answer impact across a cached judge decision', async () => {
     const rows = [candidate('/kb/metrics-cache.md', 0, 0.2, 'deployment rollback')];
     const llmMetrics = new LlmCallMetrics();
@@ -1421,6 +1444,31 @@ describe('relevance gate', () => {
         id: idOf(nan),
         stage: 'A2-distribution-knee',
         reason: 'non-finite score',
+      },
+    ]);
+  });
+
+  it('rescues the closest candidate by denseDistanceById when A1 drops every row (#1605)', async () => {
+    const far = candidate('/kb/far.md', 0, 0.1, 'far');
+    const near = candidate('/kb/near.md', 0, 0.9, 'near');
+    const denseDistanceById = new Map<string, number>([
+      [idOf(far), 1.9],
+      [idOf(near), 0.96],
+    ]);
+
+    const result = await applyRelevanceGate({
+      query: 'a1 rescue closest',
+      candidates: [far, near],
+      denseDistanceById,
+      config: config({ scoreFloor: 0.5, judgeEndpoint: undefined }),
+    });
+
+    expect(result.results).toEqual([near]);
+    expect(result.verdict.dropped).toEqual([
+      {
+        id: idOf(far),
+        stage: 'A1-score-floor',
+        reason: 'dense distance 1.9000 > floor 0.5',
       },
     ]);
   });

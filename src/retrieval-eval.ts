@@ -19,9 +19,7 @@ import {
 } from './hybrid-retrieval.js';
 import { applyRerankerIfEnabled, resolveRerankerConfig } from './reranker.js';
 import {
-  KB_RETRIEVAL_VIEWS_ENV,
   RETRIEVAL_VIEW_KINDS,
-  formatRetrievalViews,
   parseRetrievalViews,
   type RetrievalViewKind,
 } from './retrieval-views.js';
@@ -562,14 +560,39 @@ async function retrieveLexical(
   }
   const merged: LexicalSearchResult[] = [];
   for (const { kbName, kbPath } of kbs) {
-    const index = await LexicalIndex.load(kbName, kbPath);
-    if (index.numFiles() === 0) {
+    let index = await LexicalIndex.load(kbName, kbPath);
+    const missingViews = retrievalViews !== undefined
+      && retrievalViews.length > 0
+      && typeof index.hasRetrievalViews === 'function'
+      && !index.hasRetrievalViews(retrievalViews);
+    if (index.numFiles() === 0 || missingViews) {
       await withWriteLock(
         path.dirname(lexicalIndexFilePath(kbName)),
-        () => withRetrievalViewsForEvalIngest(retrievalViews, async () => {
-          await index.refresh();
-          await index.save();
-        }),
+        async () => {
+          const current = await LexicalIndex.load(kbName, kbPath);
+          const stillNeedsRefresh = current.numFiles() === 0
+            || (
+              retrievalViews !== undefined
+              && retrievalViews.length > 0
+              && typeof current.hasRetrievalViews === 'function'
+              && !current.hasRetrievalViews(retrievalViews)
+            );
+          if (!stillNeedsRefresh) {
+            index = current;
+            return;
+          }
+          const refreshViews = mergeRetrievalViews(
+            typeof current.indexedRetrievalViews === 'function' ? current.indexedRetrievalViews() : [],
+            retrievalViews,
+          );
+          if (refreshViews !== undefined) {
+            await current.refresh({ retrievalViews: refreshViews });
+          } else {
+            await current.refresh();
+          }
+          await current.save();
+          index = current;
+        },
       );
     }
     merged.push(...await index.query(query, k, { retrievalViews }));
@@ -632,22 +655,12 @@ function retrievalViewsForCase(fixtureCase: RetrievalEvalCase): RetrievalViewKin
   return undefined;
 }
 
-async function withRetrievalViewsForEvalIngest<T>(
-  views: readonly RetrievalViewKind[] | undefined,
-  fn: () => Promise<T>,
-): Promise<T> {
-  if (views === undefined || views.length === 0) return fn();
-  const previous = process.env[KB_RETRIEVAL_VIEWS_ENV];
-  process.env[KB_RETRIEVAL_VIEWS_ENV] = formatRetrievalViews(views);
-  try {
-    return await fn();
-  } finally {
-    if (previous === undefined) {
-      delete process.env[KB_RETRIEVAL_VIEWS_ENV];
-    } else {
-      process.env[KB_RETRIEVAL_VIEWS_ENV] = previous;
-    }
-  }
+function mergeRetrievalViews(
+  existing: readonly RetrievalViewKind[],
+  requested: readonly RetrievalViewKind[] | undefined,
+): RetrievalViewKind[] | undefined {
+  if (requested === undefined || requested.length === 0) return undefined;
+  return Array.from(new Set<RetrievalViewKind>([...existing, ...requested]));
 }
 
 function toScoredDocument(result: LexicalSearchResult): ScoredDocument {
@@ -1157,20 +1170,24 @@ function ndcgAt(
   judgments: readonly RelevanceJudgment[],
   cutoff: number,
 ): number {
+  const maxRelevance = judgments.reduce(
+    (max, judgment) => Math.max(max, judgment.relevance),
+    0,
+  );
   const seen = new Set<number>();
   let dcg = 0;
   for (let idx = 0; idx < Math.min(results.length, cutoff); idx += 1) {
     const match = bestMatchingJudgmentIndex(results[idx], judgments, seen);
     if (match === undefined) continue;
     seen.add(match);
-    dcg += gradedGain(judgments[match].relevance) / Math.log2(idx + 2);
+    dcg += gradedGain(judgments[match].relevance, maxRelevance) / Math.log2(idx + 2);
   }
 
   const ideal = judgments
     .map((judgment) => judgment.relevance)
     .sort((a, b) => b - a)
     .slice(0, cutoff)
-    .reduce((sum, relevance, idx) => sum + (gradedGain(relevance) / Math.log2(idx + 2)), 0);
+    .reduce((sum, relevance, idx) => sum + (gradedGain(relevance, maxRelevance) / Math.log2(idx + 2)), 0);
   return ideal === 0 ? 0 : dcg / ideal;
 }
 
@@ -1191,7 +1208,12 @@ function bestMatchingJudgmentIndex(
   return bestIndex;
 }
 
-function gradedGain(relevance: number): number {
+function gradedGain(relevance: number, maxRelevance: number = 0): number {
+  if (maxRelevance > 1000) {
+    if (relevance === 0) return 0;
+    // Scale both numerator and denominator by 2^-maxRelevance to avoid Infinity/NaN overflow.
+    return (2 ** (relevance - maxRelevance)) - (2 ** -maxRelevance);
+  }
   return (2 ** relevance) - 1;
 }
 

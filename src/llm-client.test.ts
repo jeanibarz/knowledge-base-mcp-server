@@ -720,6 +720,20 @@ describe('llm-client', () => {
     expect(result.detail).toContain('chat failed: local LLM request failed: ECONNREFUSED');
   });
 
+  it('skips the /health GET when KB_LLM_FAKE is enabled during probe (#1608)', async () => {
+    process.env.KB_LLM_FAKE = 'on';
+    const fetchMock = jest.fn(async () => {
+      throw new Error('fetch must not be called when fake LLM is enabled');
+    });
+
+    const result = await probeLlmEndpoint('mock://kb-llm-fake/v1/chat/completions', fetchMock as unknown as typeof fetch);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.provider).toBe('fake');
+    expect(result.health_ok).toBe(true);
+    expect(result.chat_ok).toBe(true);
+    expect(result.detail).toContain('fake provider (health check skipped)');
+  });
+
   it('parses Retry-After as delta-seconds and HTTP-date', () => {
     expect(parseRetryAfterMs('5')).toBe(5000);
     expect(parseRetryAfterMs('')).toBeUndefined();

@@ -245,7 +245,9 @@ export async function runAskRepl(opts: RunAskReplOptions): Promise<number> {
   if (session.kb !== undefined) errOutput.write(`Knowledge base: ${session.kb}\n`);
 
   const buildTurnArgs = (question: string, refresh: boolean, withHistory: boolean): AskExecutionArgs => {
-    const taskContext = withHistory ? buildHistoryContext(session.history, historyLimit) : '';
+    const historyContext = withHistory ? buildHistoryContext(session.history, historyLimit) : '';
+    const baseTaskContext = opts.baseArgs.taskContext?.trim() ?? '';
+    const taskContext = [baseTaskContext, historyContext].filter((part) => part !== '').join('\n\n');
     return {
       ...opts.baseArgs,
       ...(session.kb !== undefined ? { kb: session.kb, kbs: undefined } : { kb: undefined }),
@@ -344,6 +346,7 @@ export async function runAskRepl(opts: RunAskReplOptions): Promise<number> {
         } else {
           session.kb = command.name;
           session.evidence = null;
+          session.forceRescan = false;
           session.lastResult = null;
           session.lastQuestion = null;
           session.history = [];

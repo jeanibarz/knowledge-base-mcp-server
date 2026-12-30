@@ -75,6 +75,23 @@ describe('citation-core formatting', () => {
     ]);
   });
 
+  it('rejects out-of-range calendar dates when emitting CSL-JSON date-parts (#1608)', () => {
+    for (const bad of ['2025-13-45', '2025-02-29', '2025-04-31', '2025-00-10', '2025-05-00']) {
+      const entry = citationEntryFromFrontmatter({
+        title: 'Bad Date',
+        published: bad,
+      }, 'notes/bad.md');
+      const [csl] = JSON.parse(formatCitation(entry, 'csl-json')) as Array<Record<string, unknown>>;
+      expect(csl.issued).toBeUndefined();
+    }
+    const leap = citationEntryFromFrontmatter({
+      title: 'Leap Date',
+      published: '2024-02-29',
+    }, 'notes/leap.md');
+    const [leapCsl] = JSON.parse(formatCitation(leap, 'csl-json')) as Array<Record<string, unknown>>;
+    expect(leapCsl.issued).toEqual({ 'date-parts': [[2024, 2, 29]] });
+  });
+
   it('emits a RIS record with JOUR type for a typical scholarly note', () => {
     const entry = citationEntryFromFrontmatter({
       authors: ['Ada Lovelace', 'Grace Hopper'],

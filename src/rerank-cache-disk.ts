@@ -6,6 +6,7 @@ import {
   KB_RERANK_CACHE_ENABLED,
 } from './config/reranker.js';
 import { DiskTieredJsonCache, LruMap } from './disk-cache-utils.js';
+import { updateHashWithLengthPrefixedFields } from './query-cache.js';
 import type { RerankScoreCache } from './rerank-types.js';
 
 // Disk-tiered persistent rerank-score cache (#646). Mirrors the two-tier
@@ -70,15 +71,13 @@ export function normalizeRerankQuery(query: string): string {
  * reranker model change never serves stale scores.
  */
 export function rerankScoreCacheKey(modelId: string, query: string, candidateText: string): string {
-  return createHash('sha256')
-    .update(RERANK_SCORE_CACHE_SCHEMA_VERSION)
-    .update('\x1f')
-    .update(modelId)
-    .update('\x1f')
-    .update(normalizeRerankQuery(query))
-    .update('\x1f')
-    .update(createHash('sha256').update(candidateText, 'utf-8').digest('hex'))
-    .digest('hex');
+  const candidateHash = createHash('sha256').update(candidateText, 'utf-8').digest('hex');
+  return updateHashWithLengthPrefixedFields(createHash('sha256'), [
+    RERANK_SCORE_CACHE_SCHEMA_VERSION,
+    modelId,
+    normalizeRerankQuery(query),
+    candidateHash,
+  ]).digest('hex');
 }
 
 export function rerankScoreCacheRoot(indexPath: string = FAISS_INDEX_PATH): string {

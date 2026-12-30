@@ -103,7 +103,11 @@ const KNOWN_LARGE_CONTEXT_OLLAMA_MODELS: { name: string; ctx: string }[] = [
   { name: 'mxbai-embed-large', ctx: '512 tokens' },
 ];
 
-export function translateOllamaEmbeddingError(err: unknown, model: string): KBError {
+export function translateOllamaEmbeddingError(
+  err: unknown,
+  model: string,
+  options?: { retried?: boolean },
+): KBError {
   if (isOllamaContextLengthError(err)) {
     const suggestions = KNOWN_LARGE_CONTEXT_OLLAMA_MODELS
       .map((m) => `\`${m.name}\` (${m.ctx})`)
@@ -125,13 +129,14 @@ export function translateOllamaEmbeddingError(err: unknown, model: string): KBEr
   // mislabelling it "non-retryable", which sends operators hunting for a
   // config bug that isn't there.
   if (isTransientOllamaSocketError(err)) {
-    return new KBError(
-      'PROVIDER_UNAVAILABLE',
-      `Ollama embedding request for model \`${model}\` failed after exhausting retries on a ` +
+    const detail = options?.retried === false
+      ? `Ollama embedding request for model \`${model}\` failed without retrying on a ` +
+        `response matching a transient socket error (check the HTTP status and error details). ` +
+        `Original error: ${original}`
+      : `Ollama embedding request for model \`${model}\` failed after exhausting retries on a ` +
         `transient socket error (the model runner dropped the connection or was respawning). ` +
-        `This is not a deterministic failure — re-running usually succeeds. Original error: ${original}`,
-      err,
-    );
+        `This is not a deterministic failure — re-running usually succeeds. Original error: ${original}`;
+    return new KBError('PROVIDER_UNAVAILABLE', detail, err);
   }
   // Genuinely terminal Ollama 4xx schema violation — keep the original message
   // but tag it so callers know we deliberately did not retry.

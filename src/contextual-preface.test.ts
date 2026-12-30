@@ -1129,4 +1129,47 @@ describe('resolveContextualPrefaces — outbound redaction (issue #1348)', () =>
     expect(resolved).toEqual(['fresh ctx 0', 'cached ctx 1']);
     expect(FETCH_MOCK).toHaveBeenCalledTimes(1);
   });
+
+  it('handles JSON null sidecars without crashing and filters colliding slug dirs by knowledge_base (#1608)', async () => {
+    const mod = await loadModule();
+    const spaceSource = path.join(tempDir, 'a b', 's.md');
+    const underSource = path.join(tempDir, 'a_b', 'u.md');
+    await fsp.mkdir(path.dirname(spaceSource), { recursive: true });
+    await fsp.mkdir(path.dirname(underSource), { recursive: true });
+    await fsp.writeFile(spaceSource, 'space doc\n', 'utf-8');
+    await fsp.writeFile(underSource, 'under doc\n', 'utf-8');
+    const dir = mod.sidecarDirFor('a_b');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, 'null.json'), 'null', 'utf-8');
+    await fsp.writeFile(path.join(dir, 'space.json'), JSON.stringify({
+      schema_version: 'contextual-preface.sidecar.v1',
+      source: spaceSource,
+      knowledge_base: 'a b',
+      document_hash: 'h-space',
+      generator: mod.GENERATOR_VERSION,
+      model: 'space-model',
+      chunk_size: 1000,
+      chunk_overlap: 200,
+      chunks: [{ chunk_index: 0, chunk_hash: 'c1', preface: 'space ctx' }],
+    }), 'utf-8');
+    await fsp.writeFile(path.join(dir, 'under.json'), JSON.stringify({
+      schema_version: 'contextual-preface.sidecar.v1',
+      source: underSource,
+      knowledge_base: 'a_b',
+      document_hash: 'h-under',
+      generator: mod.GENERATOR_VERSION,
+      model: 'under-model',
+      chunk_size: 1000,
+      chunk_overlap: 200,
+      chunks: [{ chunk_index: 0, chunk_hash: 'c2', preface: 'under ctx' }],
+    }), 'utf-8');
+
+    const stats = await mod.aggregateContextualSidecarStats('a_b');
+    expect(stats.sidecar_count).toBe(2); // under.json + corrupt null.json (not space.json)
+    expect(stats.covered_chunks).toBe(1);
+    expect(stats.model).toBe('under-model');
+
+    const statuses = await mod.readContextualSidecarStatuses(['a_b']);
+    expect(statuses.map((s) => s.knowledgeBase)).toEqual(['a_b']);
+  });
 });

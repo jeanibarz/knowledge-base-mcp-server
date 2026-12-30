@@ -112,6 +112,27 @@ describe('contextual preface sidecar gc (#1203)', () => {
     expect(await exists(unmountedSpaceKb)).toBe(true);
   });
 
+  it('keeps legacy sidecars omitting knowledge_base in colliding slug dirs instead of attributing them to siblings (#1596)', async () => {
+    await fsp.mkdir(path.join(kbRoot, 'a b'), { recursive: true });
+    const live = path.join(kbRoot, 'a b', 'live.md');
+    await fsp.writeFile(live, 'ok');
+    await writeSidecar('a_b', 'mounted-space', { source: live, knowledge_base: 'a b' });
+    const legacyUnmounted = await writeSidecar('a_b', 'unmounted-legacy', {
+      source: path.join(kbRoot, 'a_b', 'precious.md'),
+    });
+    const nullSidecar = await writeSidecar('a_b', 'null-entry', 'null');
+
+    const plan = await planPrefaceGc({ sidecarRoot, knowledgeBasesRoot: kbRoot });
+    expect(plan.orphans).toEqual([]);
+    expect(plan.skipped_kbs).toEqual([]);
+    expect(plan.inventory.kept_unknown_count).toBe(2);
+
+    const result = await applyPrefaceGc(plan, { sidecarRoot, withLock: lock });
+    expect(result.applied_summary).toMatchObject({ deleted_count: 0, failed_count: 0 });
+    expect(await exists(legacyUnmounted)).toBe(true);
+    expect(await exists(nullSidecar)).toBe(true);
+  });
+
   describe('kb cache contextual-prefaces', () => {
     function cap(plan = planPrefaceGc, apply = applyPrefaceGc) {
       let stdout = '';
