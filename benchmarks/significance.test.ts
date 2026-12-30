@@ -81,6 +81,17 @@ describe('pairScores', () => {
       [{ queryId: 'b', ndcgAt10: 1 }],
     )).toThrow(/share no query ids/);
   });
+
+  it('throws on duplicate queryId within baseline or current (#1613)', () => {
+    expect(() => pairScores(
+      [{ queryId: 'dup', ndcgAt10: 0.2 }, { queryId: 'dup', ndcgAt10: 0.4 }],
+      [{ queryId: 'dup', ndcgAt10: 0.5 }],
+    )).toThrow(/duplicate queryId "dup" in baseline/);
+    expect(() => pairScores(
+      [{ queryId: 'dup', ndcgAt10: 0.2 }],
+      [{ queryId: 'dup', ndcgAt10: 0.5 }, { queryId: 'dup', ndcgAt10: 0.6 }],
+    )).toThrow(/duplicate queryId "dup" in current/);
+  });
 });
 
 describe('pairedTTest', () => {
@@ -410,6 +421,14 @@ describe('compareFamily', () => {
     expect(zeroDelta.verdict).toBe('no-significant-change');
 
     const family = compareFamily([zeroDelta], 'holm', 0.05);
+    expect(family.comparisons[0].correctedVerdict).toBe('no-significant-change');
+  });
+
+  it('requires the CI to exclude zero even when adjustedPValue < alpha (#1613)', () => {
+    const straddles = fakeComparison('straddles-zero', 0.4, 0.01);
+    straddles.bootstrap = { resamples: 1000, meanDelta: 0.4, ciLow: -0.498, ciHigh: 1.298, pLessEqualZero: 0.1 };
+    const family = compareFamily([straddles], 'holm', 0.05);
+    expect(family.comparisons[0].rejectedNull).toBe(true);
     expect(family.comparisons[0].correctedVerdict).toBe('no-significant-change');
   });
 });

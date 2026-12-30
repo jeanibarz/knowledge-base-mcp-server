@@ -70,23 +70,35 @@ export function fitConfidenceCalibrator(
  */
 export function fitIsotonic(samples: readonly CalibrationSample[]): ConfidenceCalibrator {
   const sorted = [...samples].sort((a, b) => a.feature - b.feature);
+  // Pre-aggregate tied feature values so PAV is invariant to input order.
+  interface AggBlock { x: number; sumY: number; weight: number; }
+  const aggregated: AggBlock[] = [];
+  for (const sample of sorted) {
+    const last = aggregated[aggregated.length - 1];
+    if (last !== undefined && last.x === sample.feature) {
+      last.sumY += sample.target;
+      last.weight += 1;
+    } else {
+      aggregated.push({ x: sample.feature, sumY: sample.target, weight: 1 });
+    }
+  }
   interface Block { x: number; y: number; weight: number; }
   const blocks: Block[] = [];
-  for (const sample of sorted) {
-    let block: Block = { x: sample.feature, y: sample.target, weight: 1 };
+  for (const group of aggregated) {
+    let block: Block = { x: group.x, y: group.sumY / group.weight, weight: group.weight };
     while (blocks.length > 0 && blocks[blocks.length - 1].y > block.y) {
       const prev = blocks.pop() as Block;
       const weight = prev.weight + block.weight;
       block = {
-        x: prev.x,
+        x: block.x,
         y: (prev.y * prev.weight + block.y * block.weight) / weight,
         weight,
       };
     }
     blocks.push(block);
   }
-  // Knot x is the max feature in each block so the step function is right-edged.
-  const knots = buildKnots(sorted, blocks);
+  // Each block's x is the max feature in that block (right-edged knots).
+  const knots: Knot[] = blocks.map((block) => ({ x: block.x, y: block.y }));
   return {
     method: 'isotonic',
     fittedOn: samples.length,
@@ -95,17 +107,6 @@ export function fitIsotonic(samples: readonly CalibrationSample[]): ConfidenceCa
 }
 
 interface Knot { x: number; y: number; }
-
-function buildKnots(sorted: readonly CalibrationSample[], blocks: ReadonlyArray<{ y: number; weight: number }>): Knot[] {
-  const knots: Knot[] = [];
-  let index = 0;
-  for (const block of blocks) {
-    index += block.weight;
-    const lastFeature = sorted[Math.min(index, sorted.length) - 1].feature;
-    knots.push({ x: lastFeature, y: block.y });
-  }
-  return knots;
-}
 
 function interpolate(knots: readonly Knot[], feature: number): number {
   if (knots.length === 0) return clamp01(feature);

@@ -30,6 +30,14 @@ describe('parseMtebTaskJson', () => {
     expect(task.mainScore).toBe(0);
     expect(task.split).toBe('unknown');
   });
+
+  it('guards null/non-object entries and non-finite numeric scores (#1613)', () => {
+    expect(parseMtebTaskJson('null', 'X')).toMatchObject({ task: 'X', split: 'unknown', mainScore: 0 });
+    expect(parseMtebTaskJson('{"task_name":"X","scores":null}', 'X')).toMatchObject({ split: 'unknown', mainScore: 0 });
+    expect(parseMtebTaskJson('{"task_name":"X","scores":{"test":[null]}}', 'X')).toMatchObject({ split: 'unknown', mainScore: 0 });
+    expect(parseMtebTaskJson('{"task_name":"X","scores":{"test":[{"main_score":1e309}]}}', 'X')).toMatchObject({ split: 'test', mainScore: 0 });
+    expect(parseMtebTaskJson('{"task_name":"X","scores":{"test":[{"main_score":"bad"}]}}', 'X')).toMatchObject({ split: 'test', mainScore: 0 });
+  });
 });
 
 describe('buildMtebRecord', () => {

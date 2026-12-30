@@ -55,6 +55,33 @@ describe('faithfulnessScore (stub NLI)', () => {
     expect(result.faithfulness).toBe(0);
     expect(result.claims[0].label).toBe('contradiction');
   });
+
+  it('does not let a higher neutral or contradiction score clobber an entailment above threshold (#1613)', async () => {
+    const stub = {
+      family: 'custom-nli',
+      async entail(premise: string) {
+        if (premise === 'supports') return { label: 'entailment' as const, score: 0.7 };
+        if (premise === 'neutral') return { label: 'neutral' as const, score: 0.9 };
+        return { label: 'contradiction' as const, score: 0.95 };
+      },
+    };
+    const result = await faithfulnessScore(
+      'Paris is in France.',
+      [
+        { id: 'c1', text: 'supports' },
+        { id: 'c2', text: 'neutral' },
+        { id: 'c3', text: 'contra' },
+      ],
+      stub,
+    );
+    expect(result.faithfulness).toBe(1);
+    expect(result.claims[0]).toEqual({
+      claim: 'Paris is in France.',
+      entailed: true,
+      bestScore: 0.7,
+      label: 'entailment',
+    });
+  });
 });
 
 describe('semanticScore (stub BERTScore)', () => {
