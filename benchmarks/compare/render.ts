@@ -93,23 +93,26 @@ export async function renderReport(input: RenderInput): Promise<string> {
 
   const meta = formatMeta(input);
 
-  return template
-    .replace(/\{\{TITLE\}\}/g, escHtml(`Embedding model comparison: ${input.modelA.id} vs ${input.modelB.id}`))
-    .replace('{{META}}', meta)
-    .replace('{{LEGEND}}', renderLegend([
+  const replacements = new Map<string, string>([
+    ['{{TITLE}}', escHtml(`Embedding model comparison: ${input.modelA.id} vs ${input.modelB.id}`)],
+    ['{{META}}', meta],
+    ['{{LEGEND}}', renderLegend([
       { name: `A — ${input.modelA.id}`, color: COLOR_A },
       { name: `B — ${input.modelB.id}`, color: COLOR_B },
-    ]))
-    .replace('{{SUMMARY_ROWS}}', summaryRows.map(rowHtml).join(''))
-    .replace('{{QUALITY_SECTION}}', qualitySection)
-    .replace('{{CHART_WARM}}', warmChart)
-    .replace('{{CHART_BATCH_LATENCY}}', batchLatencyChart)
-    .replace('{{CHART_THROUGHPUT}}', throughputChart)
-    .replace('{{CHART_STORAGE}}', storageChart)
-    .replace('{{QUERY_COUNT}}', String(input.crossModel.per_query.length))
-    .replace('{{QUERY_DETAILS}}', queryDetails)
-    .replace('{{RECOMMENDATION_TABLE}}', recommendationRows)
-    .replace('{{COST_LAST_VERIFIED}}', escHtml(input.cost.last_verified || 'unknown'));
+    ])],
+    ['{{SUMMARY_ROWS}}', summaryRows.map(rowHtml).join('')],
+    ['{{QUALITY_SECTION}}', qualitySection],
+    ['{{CHART_WARM}}', warmChart],
+    ['{{CHART_BATCH_LATENCY}}', batchLatencyChart],
+    ['{{CHART_THROUGHPUT}}', throughputChart],
+    ['{{CHART_STORAGE}}', storageChart],
+    ['{{QUERY_COUNT}}', String(input.crossModel.per_query.length)],
+    ['{{QUERY_DETAILS}}', queryDetails],
+    ['{{RECOMMENDATION_TABLE}}', recommendationRows],
+    ['{{COST_LAST_VERIFIED}}', escHtml(input.cost.last_verified || 'unknown')],
+  ]);
+
+  return template.replace(/\{\{[A-Z_]+\}\}/g, (token) => replacements.get(token) ?? token);
 }
 
 async function loadTemplate(): Promise<string> {
