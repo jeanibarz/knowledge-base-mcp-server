@@ -782,7 +782,28 @@ check "--install-swiftbar without brew -> dies with hint" "[[ \$? -ne 0 ]] && ec
 
 echo "== uninstall.sh guards =="
 check "repo-path PLUGIN_DST refused" "! env KB_PLUGIN_DST=\"$DST/plugins/swiftbar\" KB_MENUBAR_ENV=\"$ENVF\" \"$HERE/uninstall.sh\" >/dev/null 2>&1"
+check "repo-path PLUGIN_DST with trailing slash refused" "! env KB_PLUGIN_DST=\"$DST/plugins/swiftbar/\" KB_MENUBAR_ENV=\"$ENVF\" \"$HERE/uninstall.sh\" >/dev/null 2>&1"
 check "workspace-path PLUGIN_DST refused" "! env KB_PLUGIN_DST=\"$TMP/workspace/x\" KB_MENUBAR_ENV=\"$ENVF\" \"$HERE/uninstall.sh\" >/dev/null 2>&1"
+# Issue #1600: dangerous PLUGIN_DST values must abort before any rm call.
+# Stub rm on PATH so a regression logs instead of touching real paths.
+RM_STUB_DIR="$TMP/rm-stub-bin"; RM_LOG="$TMP/rm-stub.log"
+mkdir -p "$RM_STUB_DIR"; : > "$RM_LOG"
+printf '#!/bin/sh\necho "RM_CALL: $*" >> "%s"\n' "$RM_LOG" > "$RM_STUB_DIR/rm"
+chmod +x "$RM_STUB_DIR/rm"
+for bad_dst in "" "/" "///" "." ".." "relative/plugins" "$TMP/foo/." "$TMP/foo/.." "$TMP/home" "$TMP/home/"; do
+  : > "$RM_LOG"
+  env HOME="$TMP/home" PATH="$RM_STUB_DIR:$PATH" KB_PLUGIN_DST="$bad_dst" KB_MENUBAR_ENV="$TMP/env-gone" \
+    "$HERE/uninstall.sh" >/dev/null 2>&1
+  rc=$?
+  check "unsafe PLUGIN_DST='$bad_dst' refused without calling rm" "[[ $rc -ne 0 && ! -s \"$RM_LOG\" ]]"
+done
+# Also guard unsafe values sourced from menubar.env.
+BAD_ENV="$TMP/bad-menubar.env"
+printf 'KB_PLUGIN_DST="/"\n' > "$BAD_ENV"
+: > "$RM_LOG"
+env HOME="$TMP/home" PATH="$RM_STUB_DIR:$PATH" KB_MENUBAR_ENV="$BAD_ENV" "$HERE/uninstall.sh" >/dev/null 2>&1
+rc=$?
+check "root KB_PLUGIN_DST from menubar.env refused without calling rm" "[[ $rc -ne 0 && ! -s \"$RM_LOG\" ]]"
 # Legacy layout: helpers/ dir + stale helper copies next to the plugin.
 mkdir -p "$DST/helpers"; printf '#!/bin/sh\n' > "$DST/kb-mcp-rebuild.sh"; printf '#!/bin/sh\n' > "$DST/kb-mcp-uninstall.sh"
 env KB_PLUGIN_DST="$DST" KB_MENUBAR_ENV="$TMP/env-gone" "$HERE/uninstall.sh" >/dev/null 2>&1 || true
