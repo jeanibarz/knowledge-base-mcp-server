@@ -19,6 +19,13 @@ export interface ParsedFrontmatter {
   frontmatter: Record<string, unknown>;
 }
 
+function hasYamlContent(yamlRaw: string): boolean {
+  return yamlRaw.split(/\r\n?|\n/).some((line) => {
+    const trimmed = line.trim();
+    return trimmed !== '' && !trimmed.startsWith('#');
+  });
+}
+
 /**
  * Parses YAML frontmatter bounded at `---` delimiters. Returns extracted
  * `tags` (array or scalar-coerced), the `body` with frontmatter stripped,
@@ -61,14 +68,9 @@ export function parseFrontmatter(content: string): ParsedFrontmatter {
   const yamlRaw = searchSlice.slice(0, yamlEnd);
   const body = normalizedContent.slice(openEnd + fenceEnd);
 
-  const hasYamlContent = yamlRaw.split(/\r\n?|\n/).some((line) => {
-    const trimmed = line.trim();
-    return trimmed !== '' && !trimmed.startsWith('#');
-  });
   let parsed: unknown;
-  if (!hasYamlContent) {
-    // js-yaml 5 rejects empty/comment-only documents. Lenient ingestion must
-    // still strip their fences; strict mutation parsing keeps its own policy.
+  if (!hasYamlContent(yamlRaw)) {
+    // js-yaml 5 rejects empty/comment-only documents; treat both as empty mappings.
     parsed = undefined;
   } else {
     try {
@@ -142,10 +144,10 @@ export function parseFrontmatterStrict(content: string): StrictParsedFrontmatter
   const fenceEnd = closeMatch.index + closeMatch[0].length;
   const yamlRaw = searchSlice.slice(0, yamlEnd);
   let parsed: unknown;
-  if (yamlRaw.trim() === '') {
-    // js-yaml 5 throws on an empty document where js-yaml 4 returned
-    // undefined; an empty frontmatter block is a valid empty mapping, not
-    // malformed. Normalize to undefined so the guard below coerces it to {}.
+  if (!hasYamlContent(yamlRaw)) {
+    // js-yaml 5 throws on empty or comment-only documents where js-yaml 4
+    // returned undefined; treat both as valid empty mappings so policy reads
+    // and resource access do not fail closed on comment-only headers (#1606).
     parsed = undefined;
   } else {
     try {

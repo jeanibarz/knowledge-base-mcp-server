@@ -590,6 +590,15 @@ describe('daemon client', () => {
       'http://127.0.0.1:17799/kb-daemon/health',
     ]);
   });
+
+  it('rejects unix:// and non-http(s) KB_DAEMON_URL with DaemonProtocolError (#1607)', () => {
+    expect(() => daemonEndpointFromEnv({ KB_DAEMON_URL: 'unix:///tmp/x.sock' }))
+      .toThrow(DaemonProtocolError);
+    expect(() => daemonEndpointFromEnv({ KB_DAEMON_URL: 'unix:///tmp/x.sock' }))
+      .toThrow(/KB_DAEMON_SOCKET/);
+    expect(() => daemonEndpointFromEnv({ KB_DAEMON_URL: 'ftp://127.0.0.1:17799' }))
+      .toThrow(DaemonProtocolError);
+  });
 });
 
 function jsonResponse(payload: unknown, init: { status?: number } = {}): Response {

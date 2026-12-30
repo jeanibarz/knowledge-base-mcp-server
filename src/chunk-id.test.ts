@@ -56,11 +56,26 @@ describe('editor URI output', () => {
 
   it('builds vscode and cursor line-jump URIs from absolute paths', () => {
     expect(buildEditorUri(metadata, 'vscode')).toBe(
-      'vscode://file/tmp/kbs/alpha/docs/deploy note.md:42:0',
+      'vscode://file/tmp/kbs/alpha/docs/deploy%20note.md:42:0',
     );
     expect(buildEditorUri(metadata, 'cursor')).toBe(
-      'cursor://file/tmp/kbs/alpha/docs/deploy note.md:42:0',
+      'cursor://file/tmp/kbs/alpha/docs/deploy%20note.md:42:0',
     );
+  });
+
+  it('percent-encodes knowledgeBase and control characters in URIs (#1609)', () => {
+    const citation = buildChunkCitation({
+      source: '/tmp/kbs/alpha/docs/a\x1b]8;;evil.md',
+      knowledgeBase: 'kb\x1b]8;;evil',
+      relativePath: 'kb\x1b]8;;evil/docs/a\x1b]8;;evil.md',
+      loc: { lines: { from: 1, to: 2 } },
+      chunkIndex: 0,
+    }, 'vscode');
+
+    expect(citation?.resource_uri).not.toContain('\x1b');
+    expect(citation?.chunk_id).not.toContain('\x1b');
+    expect(citation?.editor_uri).not.toContain('\x1b');
+    expect(citation?.editor_uri).toContain('%1B%5D8%3B%3B');
   });
 
   it('builds file URIs with a line fragment', () => {

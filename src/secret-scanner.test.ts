@@ -392,4 +392,26 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('Cookie: session=abcdefghijk').map((f) => f.category)).toContain('cookie_header');
     expect(detectSecretsInText('Cookie: sid=abababab')).toEqual([]);
   });
+
+  it('detects password-only credential URLs with empty username (#1592)', () => {
+    expect(detectSecretsInText('redis://:s3cr3tP4ssw0rd@redis.internal:6379/0').map((f) => f.category)).toContain(
+      'credential_url',
+    );
+    expect(detectSecretsInText('redis://:password@redis.internal:6379/0').map((f) => f.category)).toContain(
+      'credential_url',
+    );
+    // Placeholder host or template password still skips illustrative examples.
+    expect(detectSecretsInText('redis://:password@localhost:6379/0')).toEqual([]);
+    expect(detectSecretsInText('redis://:<password>@redis.internal:6379/0')).toEqual([]);
+  });
+
+  it('detects quoted Authorization: Basic header tokens (#1606)', () => {
+    expect(detectSecretsInText('Authorization: Basic "dXNlcjpwYXNzMTIz"').map((f) => f.category)).toContain(
+      'authorization_header',
+    );
+    expect(detectSecretsInText("Authorization: Basic 'dXNlcjpwYXNzMTIz'").map((f) => f.category)).toContain(
+      'authorization_header',
+    );
+    expect(detectSecretsInText('Authorization: Basic "base64-encoded-credentials"')).toEqual([]);
+  });
 });

@@ -76,7 +76,7 @@ export async function resolveKbSubsetScope(
   knowledgeBaseNames: readonly string[] | undefined,
 ): Promise<{ names?: string[] } | { error: CallToolResult }> {
   const requested = (knowledgeBaseNames ?? []).filter(
-    (name): name is string => typeof name === 'string' && name.length > 0,
+    (name): name is string => typeof name === 'string' && name.trim().length > 0,
   );
   if (requested.length === 0) return { names: undefined };
   if (typeof knowledgeBaseName === 'string' && knowledgeBaseName.length > 0) {

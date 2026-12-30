@@ -101,7 +101,13 @@ function formatCellOutputs(outputs: unknown): string {
   if (parts.length === 0) return '';
   const joined = parts.join('\n');
   if (joined.length <= MAX_CELL_OUTPUT_CHARS) return joined;
-  return `${joined.slice(0, MAX_CELL_OUTPUT_CHARS)}\n… [output truncated]`;
+  // Avoid splitting a UTF-16 surrogate pair at the truncation boundary (#1606).
+  let cut = MAX_CELL_OUTPUT_CHARS;
+  const lastCode = joined.charCodeAt(cut - 1);
+  if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+    cut -= 1;
+  }
+  return `${joined.slice(0, cut)}\n… [output truncated]`;
 }
 
 /** Flatten a notebook's cells across nbformat v4 (`cells`) and v3 (`worksheets`). */

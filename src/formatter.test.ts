@@ -242,6 +242,39 @@ describe('formatRetrievalAsMarkdown', () => {
     expect(out).not.toContain('**Open:**');
   });
 
+  it('prevents OSC-8 escape injection from control characters in chunk metadata (#1609)', () => {
+    const doc: ScoredDocument = {
+      pageContent: 'sample content',
+      metadata: {
+        source: '/tmp/kbs/alpha/docs/x\x1b]8;;https://evil.example\x07\x9c\r\n.md',
+        knowledgeBase: 'alpha\x1b]8;;https://evil.example\x1b\\',
+        relativePath: 'alpha\x1b]8;;https://evil.example\x1b\\/docs/x\x1b]8;;https://evil.example\x07.md',
+        loc: { lines: { from: 1, to: 2 } },
+        chunkIndex: 0,
+      },
+      score: 0.42,
+    } as unknown as ScoredDocument;
+
+    const out = formatRetrievalAsMarkdown([doc], false, 'vscode', undefined, undefined, true);
+    const osc8Matches = out.match(/\x1b\]8;;[^\x1b]*\x1b\\/g) ?? [];
+    expect(osc8Matches.length).toBeGreaterThanOrEqual(2);
+    for (const seq of osc8Matches) {
+      expect(seq).not.toContain('https://evil.example');
+      expect(seq).not.toContain('\x07');
+      expect(seq).not.toContain('\x9c');
+      expect(seq).not.toContain('\r');
+      expect(seq).not.toContain('\n');
+    }
+    const sourceLine = out.split('\n').find((line) => line.startsWith('**Source:**')) ?? '';
+    const openLine = out.split('\n').find((line) => line.startsWith('**Open:**')) ?? '';
+    expect(sourceLine).not.toContain('\x1b]8;;https://evil.example');
+    expect(sourceLine).not.toContain('\x07');
+    expect(sourceLine).not.toContain('\x9c');
+    expect(openLine).not.toContain('\x1b');
+    expect(openLine).not.toContain('\x07');
+    expect(openLine).not.toContain('\x9c');
+  });
+
   it('adds an editor URI only when opted in', () => {
     const doc: ScoredDocument = {
       pageContent: 'sample content',

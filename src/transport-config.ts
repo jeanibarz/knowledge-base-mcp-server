@@ -160,7 +160,7 @@ function parsePositiveInteger(
  * safe direction for an allow-list. Tightening this into a hard reject is
  * tracked separately in #77's issue body.
  */
-function classifyOrigin(origin: string): { normalized: string; malformed: boolean } {
+export function classifyOrigin(origin: string): { normalized: string; malformed: boolean } {
   const trimmed = origin.endsWith('/') ? origin.slice(0, -1) : origin;
   try {
     const url = new URL(trimmed);

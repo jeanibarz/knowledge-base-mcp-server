@@ -297,4 +297,62 @@ describe('loadFile dispatch — `.ipynb` routing', () => {
     expect(text).toContain('Figure(640x480)');
     expect(text).not.toContain('iVBORw0KGgoSECRETBASE64IMAGE');
   });
+
+  it('parses full notebook under truncate policy when dropped images exceed extracted-text limit (#1606)', async () => {
+    const prevPolicy = process.env.KB_LARGE_FILE_POLICY;
+    const prevMaxText = process.env.KB_MAX_EXTRACTED_TEXT_BYTES;
+    const prevMaxFile = process.env.KB_MAX_FILE_BYTES;
+    process.env.KB_LARGE_FILE_POLICY = 'truncate';
+    process.env.KB_MAX_EXTRACTED_TEXT_BYTES = '500';
+    process.env.KB_MAX_FILE_BYTES = '100000';
+    try {
+      const filePath = path.join(tempDir, 'huge-image.ipynb');
+      await fsp.writeFile(
+        filePath,
+        JSON.stringify({
+          nbformat: 4,
+          cells: [
+            {
+              cell_type: 'code',
+              source: ['plot()'],
+              outputs: [{
+                output_type: 'display_data',
+                data: { 'image/png': 'A'.repeat(2000) },
+              }],
+            },
+            {
+              cell_type: 'markdown',
+              source: ['FINAL_MARKDOWN_CELL'],
+            },
+          ],
+        }),
+      );
+
+      const text = await loadFile(filePath);
+      expect(text).toContain('FINAL_MARKDOWN_CELL');
+      expect(text).not.toContain('AAAA');
+    } finally {
+      if (prevPolicy === undefined) delete process.env.KB_LARGE_FILE_POLICY;
+      else process.env.KB_LARGE_FILE_POLICY = prevPolicy;
+      if (prevMaxText === undefined) delete process.env.KB_MAX_EXTRACTED_TEXT_BYTES;
+      else process.env.KB_MAX_EXTRACTED_TEXT_BYTES = prevMaxText;
+      if (prevMaxFile === undefined) delete process.env.KB_MAX_FILE_BYTES;
+      else process.env.KB_MAX_FILE_BYTES = prevMaxFile;
+    }
+  });
+
+  it('does not split UTF-16 surrogate pairs when truncating cell output (#1606)', () => {
+    const output = `${'a'.repeat(1199)}\u{1F600}tail`;
+    const notebook = JSON.stringify({
+      nbformat: 4,
+      cells: [{
+        cell_type: 'code',
+        source: ['print("hi")'],
+        outputs: [{ output_type: 'stream', name: 'stdout', text: output }],
+      }],
+    });
+    const text = formatNotebook(notebook, '/kb/emoji.ipynb');
+    expect(text.isWellFormed()).toBe(true);
+    expect(text).toContain('[output truncated]');
+  });
 });

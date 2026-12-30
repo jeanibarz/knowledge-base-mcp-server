@@ -133,11 +133,11 @@ describe('redactSecrets', () => {
     expect(redactSecrets('config passwd="visible-value"').text).toBe('config passwd="[REDACTED]"');
   });
 
-  it('enforces the Bearer token 12-character floor and is case-sensitive', () => {
+  it('enforces the Bearer token 12-character floor case-insensitively', () => {
     expect(redactSecrets('use Bearer 12345678901 here').text).toBe('use Bearer 12345678901 here');
     expect(redactSecrets('use Bearer 123456789012 here').text).toBe('use Bearer [REDACTED] here');
     expect(redactSecrets('use bearer abcdefghijklmno here').text).toBe(
-      'use bearer abcdefghijklmno here',
+      'use bearer [REDACTED] here',
     );
   });
 
@@ -1153,5 +1153,60 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
         expect(Date.now() - startedAt).toBeLessThan(1_000);
       }
     }
+  });
+
+  it('redacts hyphen-suffixed and quoted-key/mixed-quote key_value_secret assignments (#1590)', () => {
+    const sample = ['xK9m', 'P2qR', '7tW4', 'vZ8n', 'L3bC'].join('');
+    const cases: Array<[string, string]> = [
+      [`api-key-prod: ${sample}`, 'api-key-prod: [REDACTED]'],
+      [`password-backup: ${sample}`, 'password-backup: [REDACTED]'],
+      [`private_key-b64: ${sample}`, 'private_key-b64: [REDACTED]'],
+      [`token-value: ${sample}`, 'token-value: [REDACTED]'],
+      [`{'api_key': '${sample}'}`, "{'api_key': '[REDACTED]'}"],
+      [`{"password": '${sample}'}`, '{"password": \'[REDACTED]\'}'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(detectSecretsInText(input).map((f) => f.category)).toContain('key_value_secret');
+      expect(redactSecrets(input).text).toBe(expected);
+    }
+    expect(redactSecrets('password-policy: require-mixed-case-16chars').text).toBe(
+      'password-policy: require-mixed-case-16chars',
+    );
+    expect(redactSecrets('secret-name: database-credentials-prod').text).toBe(
+      'secret-name: database-credentials-prod',
+    );
+  });
+
+  it('redacts lowercase and mixed-case bearer tokens without scrubbing prose (#1591)', () => {
+    expect(redactSecrets('bearer xK9mP2qR7tW4vZ8nL3bC99').text).toBe('bearer [REDACTED]');
+    expect(redactSecrets('BeArEr xK9mP2qR7tW4vZ8nL3bC99').text).toBe('BeArEr [REDACTED]');
+    expect(redactSecrets('the bearer of good news').text).toBe('the bearer of good news');
+  });
+
+  it('redacts and detects password-only credential URLs with empty username (#1592)', () => {
+    const redisUri = 'redis://:s3cr3tP4ssw0rd@redis.internal:6379/0';
+    expect(detectSecretsInText(redisUri).map((f) => f.category)).toContain('credential_url');
+    expect(redactSecrets(redisUri).text).toBe('redis://[REDACTED]@redis.internal:6379/0');
+    const gitUri = 'https://:tok_abc123def456@github.com/org/repo.git';
+    expect(detectSecretsInText(gitUri).map((f) => f.category)).toContain('credential_url');
+    expect(redactSecrets(gitUri).text).toBe('https://[REDACTED]@github.com/org/repo.git');
+  });
+
+  it('redacts quoted Authorization headers and bare-CR truncated PEM blocks (#1606)', () => {
+    expect(redactSecrets('Authorization: Bearer "xK9mP2qR7tW4vZ8nL3bC"').text).toBe(
+      'Authorization: Bearer "[REDACTED]"',
+    );
+    expect(redactSecrets('Authorization: Basic "dXNlcjpwYXNzMTIz"').text).toBe(
+      'Authorization: Basic "[REDACTED]"',
+    );
+    expect(redactSecrets("Authorization: Token 'xK9mP2qR7tW4vZ8nL3bC'").text).toBe(
+      "Authorization: Token '[REDACTED]'",
+    );
+    expect(
+      redactSecrets('-----BEGIN RSA PRIVATE KEY-----\rMIIEpAIBAAKCAQEA1234567890').text, // pragma: allowlist secret gitleaks:allow
+    ).toBe('[REDACTED]');
+    expect(
+      redactSecrets('-----BEGIN RSA PRIVATE KEY-----\rProc-Type: 4,ENCRYPTED\rMIIEpAIBAAKCAQEA1234567890').text, // pragma: allowlist secret gitleaks:allow
+    ).toBe('[REDACTED]');
   });
 });

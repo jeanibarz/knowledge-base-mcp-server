@@ -192,7 +192,7 @@ export function parseKbReadyTimeoutMs(raw: string | undefined): number {
 export const KB_READY_TIMEOUT_MS: number = parseKbReadyTimeoutMs(process.env.KB_READY_TIMEOUT_MS);
 
 // Ollama configuration
-export const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+export const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434';
 export const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'dengcao/Qwen3-Embedding-0.6B:Q8_0';
 
 // OpenAI configuration

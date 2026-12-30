@@ -935,6 +935,13 @@ describe('KnowledgeBaseServer handlers', () => {
     expect(similaritySearchMock).not.toHaveBeenCalled();
   });
 
+  it('treats whitespace-only knowledge_base_names entries as no subset (#1607)', async () => {
+    const { resolveKbSubsetScope } = await import('./mcp-retrieve-knowledge.js');
+    await expect(resolveKbSubsetScope('alpha', ['   ', '\t'])).resolves.toEqual({
+      names: undefined,
+    });
+  });
+
   it('handleRetrieveKnowledge fails closed with KB_NOT_FOUND for an unknown name in the subset (#975)', async () => {
     const tempDir = await setRetrieveEnv();
     await seedKbs(tempDir, ['alpha']);

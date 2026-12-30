@@ -504,4 +504,16 @@ describe('markdown rules — pathological inputs stay near-linear (issue #1348)'
       '[b](https://evil.example/c?x=1)',
     );
   });
+
+  it('flags angle-bracketed remote and data image destinations (#1606)', () => {
+    for (const content of [
+      '![x](<https://evil.com/leak>)',
+      '![x](<http://evil.com/leak?a=1> "title")',
+      '![x](<data:image/svg+xml;base64,PHN2Zz4=>)',
+    ]) {
+      const rules = scanForInjectionSignals(content).map((s) => s.rule);
+      expect(rules).toContain('IndirectExfil.MarkdownImage');
+    }
+    expect(scanForInjectionSignals('![x](<./local.png>)')).toEqual([]);
+  });
 });

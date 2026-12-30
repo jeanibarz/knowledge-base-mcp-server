@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 
+import { clampTimeoutMs } from '../config/provider.js';
 import { logger } from '../logger.js';
 import {
   BaseHttpHost,
@@ -53,7 +54,7 @@ export class StreamableHttpHost extends BaseHttpHost<StreamableHTTPServerTranspo
     const configuredIdle = options.sessionIdleTimeoutMs;
     this.sessionIdleTimeoutMs =
       configuredIdle !== undefined && Number.isFinite(configuredIdle) && configuredIdle > 0
-        ? configuredIdle
+        ? clampTimeoutMs(configuredIdle, DEFAULT_HTTP_SESSION_IDLE_TIMEOUT_MS)
         : DEFAULT_HTTP_SESSION_IDLE_TIMEOUT_MS;
   }
 

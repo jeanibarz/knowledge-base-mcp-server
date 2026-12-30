@@ -214,15 +214,20 @@ const PEM_TOKEN_RE = new RegExp(`(${PEM_BEGIN_SOURCE})|(${PEM_END_SOURCE})`, 'g'
 // Support encrypted PEM headers (`Proc-Type:` / `DEK-Info:`) plus optional
 // indentation and markdown blockquote prefixes on truncated PEM bodies (#1501).
 const PEM_LINE_PREFIX = String.raw`[ \t]*(?:>[ \t]?)*`;
-const PEM_HEADER_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}(?:Proc-Type|DEK-Info)[ \t]*:[^\r\n]*`;
-const PEM_BASE64_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}[A-Za-z0-9+/=]{16,}`;
+const PEM_HEADER_LINE = String.raw`(?:\r\n|\r|\n)${PEM_LINE_PREFIX}(?:Proc-Type|DEK-Info)[ \t]*:[^\r\n]*`;
+const PEM_BASE64_LINE = String.raw`(?:\r\n|\r|\n)${PEM_LINE_PREFIX}[A-Za-z0-9+/=]{16,}`;
 const PEM_TRUNCATED_BODY_RE = new RegExp(
-  `[ \t]*(?:(?:${PEM_HEADER_LINE})+(?:\\r?\\n${PEM_LINE_PREFIX}(?=\\r?\\n|$))*(?:${PEM_BASE64_LINE})*|(?:${PEM_BASE64_LINE})+)`,
+  `[ \t]*(?:(?:${PEM_HEADER_LINE})+(?:(?:\\r\\n|\\r|\\n)${PEM_LINE_PREFIX}(?=[\\r\\n]|$))*(?:${PEM_BASE64_LINE})*|(?:${PEM_BASE64_LINE})+)`,
   'y',
 );
 
 const SECRET_KEY_CORE =
   String.raw`(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie|token|pwd|authorization)`;
+// Bounded hyphen-delimited suffix whitelist matching secret-scanner.ts so
+// hyphenated secret keys (e.g. api-key-prod, password-backup) redact without
+// broadening to non-secret identifiers (#1590).
+const KV_HYPHEN_SUFFIX =
+  String.raw`(?:(?:access|signing|encryption|master|session|auth|api)[_-]?key|key[_-]?(?:base|val(?:ue)?)|val(?:ue)?|key|secret|token|raw|b64|base64|hex|pem|prod|dev|staging|stage|test|live|local|primary|secondary|old|new|current|next|backup|v?\d+)`;
 const NESTED_JSON_SECRET_PREFIX_RE = new RegExp(
   String.raw`((\\{7}|\\{3}|\\)"[A-Za-z0-9_-]{0,63}${SECRET_KEY_CORE}[A-Za-z0-9_-]{0,63}\2"\s*:\s*\2")`,
   'gi',
@@ -817,13 +822,19 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // password stay unbounded because `@` is mandatory and both classes
     // exclude `/`, so adversarial runs still terminate quickly — and a
     // long password (300+ chars) must keep redacting as on main.
-    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+    // Issue #1592 — allow empty username per RFC 3986 (`redis://:pass@host`).
+    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]*):([^/\s@]+)@/gi,
     (_match, scheme) => `${scheme}${REDACTION_PLACEHOLDER}@`,
   );
   apply(
     'authorization_header',
-    /\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`,;]+)/gi,
-    (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
+    // Preserve outer quotes when tokens are quoted (e.g. Authorization: Bearer "..."),
+    // matching secret-scanner.ts (#1606).
+    /\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?:(["'])((?:\\.|(?!\2)[^\\\r\n])+)\2|([^\s"'`,;]+))/gi,
+    (_match, prefix, quote) =>
+      quote
+        ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}`
+        : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'cookie_header',
@@ -881,7 +892,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'bearer_token',
-    /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})(?![A-Za-z0-9._~+/=-])/g,
+    /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})(?![A-Za-z0-9._~+/=-])/gi,
     (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
@@ -898,7 +909,12 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // unindented valued env-style assignment (e.g. `DEBUG=1`, `export DEBUG=1`),
     // so indented continuations, single-`=`-padded tokens (including `_`-bearing
     // ones like `PASSWORD=\nsk_live_abc123=`), and YAML `:` mappings stay redacted.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}[^\S\r\n]*(?::\s*|=(?:[^\S\r\n]*\r?\n(?!(?:export[^\S\r\n]+[A-Za-z_][A-Za-z0-9_]*=|[A-Za-z_][A-Za-z0-9_]*=[^\s=]))[^\S\r\n]*|[^\S\r\n]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
+    // Issue #1590 — allow secret-scanner's bounded hyphen suffix whitelist and
+    // an optional closing quote between key and `:`/`=`.
+    new RegExp(
+      String.raw`\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}(?:-${KV_HYPHEN_SUFFIX})?['"]?[^\S\r\n]*(?::\s*|=(?:[^\S\r\n]*\r?\n(?!(?:export[^\S\r\n]+[A-Za-z_][A-Za-z0-9_]*=|[A-Za-z_][A-Za-z0-9_]*=[^\s=]))[^\S\r\n]*|[^\S\r\n]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))`,
+      'gi',
+    ),
     (match, prefix, quote, _quotedValue, bare, offsetStr) => {
       const offset = Number(offsetStr);
       if (
@@ -916,7 +932,12 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // (`token=…`, `max_tokens=…`). These two words are common prose, so the
     // bare value uses a stricter shape than the other keywords: at least 8
     // characters with a letter and a digit. Quoted values are escape-aware.
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}[^\S\r\n]*(?::\s*|=(?:[^\S\r\n]*\r?\n(?!(?:export[^\S\r\n]+[A-Za-z_][A-Za-z0-9_]*=|[A-Za-z_][A-Za-z0-9_]*=[^\s=]))[^\S\r\n]*|[^\S\r\n]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
+    // Issue #1590 — allow secret-scanner's bounded hyphen suffix whitelist and
+    // an optional closing quote between key and `:`/`=`.
+    new RegExp(
+      String.raw`\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}(?:-${KV_HYPHEN_SUFFIX})?['"]?[^\S\r\n]*(?::\s*|=(?:[^\S\r\n]*\r?\n(?!(?:export[^\S\r\n]+[A-Za-z_][A-Za-z0-9_]*=|[A-Za-z_][A-Za-z0-9_]*=[^\s=]))[^\S\r\n]*|[^\S\r\n]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))`,
+      'gi',
+    ),
     (match, prefix, quote, _quotedValue, bare) => {
       if (bare !== undefined && !hasCredentialShape(bare)) {
         return match;

@@ -898,4 +898,72 @@ describe('issue #1520 config drifts and edge cases', () => {
       else process.env.FAISS_INDEX_PATH = prevFaiss;
     }
   });
+
+  it('handles multiline quoted dotenv values and rejects unterminated, trailing, and prototype keys (#1609)', () => {
+    const multiline = parseDotEnvText('FOO="line1\nBAR=injected\nline3"\nNEXT=ok\n');
+    expect(multiline.errors).toEqual([]);
+    expect(multiline.env.FOO).toBe('line1\nBAR=injected\nline3');
+    expect(multiline.env.BAR).toBeUndefined();
+    expect(multiline.env.NEXT).toBe('ok');
+    expect(Object.getPrototypeOf(multiline.env)).toBeNull();
+
+    const unterminated = parseDotEnvText('SECRET="no-end\n');
+    expect(unterminated.errors).toHaveLength(1);
+    expect(unterminated.errors[0].message).toContain('unterminated');
+    expect(unterminated.env.SECRET).toBeUndefined();
+
+    const trailing = parseDotEnvText('KEY="ok"garbage\n');
+    expect(trailing.errors).toHaveLength(1);
+    expect(trailing.errors[0].message).toContain('trailing');
+    expect(trailing.env.KEY).toBeUndefined();
+
+    const proto = parseDotEnvText('__proto__=evil\nconstructor=evil\nprototype=evil\n');
+    expect(proto.errors).toHaveLength(3);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Trailing whitespace on the line must not shift rawEqOffset past `=` or into the value.
+    const trailingWs = parseDotEnvText([
+      'A="hello   ',
+      'world"',
+      'F="a"       ',
+      '   IND="1  ',
+      '2"',
+      'KEY="a=b"    ',
+      '  export  EXP="x=y"   ',
+    ].join('\n'));
+    expect(trailingWs.errors).toEqual([]);
+    expect(trailingWs.env.A).toBe('hello   \nworld');
+    expect(trailingWs.env.F).toBe('a');
+    expect(trailingWs.env.IND).toBe('1  \n2');
+    expect(trailingWs.env.KEY).toBe('a=b');
+    expect(trailingWs.env.EXP).toBe('x=y');
+  });
+
+  it('rejects overflowing cache disk MB values in schema and runtime parsers (#1609)', async () => {
+    const {
+      resolveAskCacheDiskMaxBytes,
+      resolveQueryCacheDiskMaxBytes,
+    } = await import('./cache.js');
+    for (const name of ['KB_QUERY_CACHE_DISK_MAX_MB', 'KB_ASK_CACHE_DISK_MAX_MB'] as const) {
+      const finding = validateConfigEnv({ [name]: '1e308' }).findings.find((f) => f.name === name);
+      expect(finding?.status).toBe('error');
+    }
+    expect(resolveQueryCacheDiskMaxBytes('1e308')).toBe(64 * 1024 * 1024);
+    expect(resolveAskCacheDiskMaxBytes('1e308')).toBe(64 * 1024 * 1024);
+    expect(Number.isSafeInteger(resolveQueryCacheDiskMaxBytes('1e308'))).toBe(true);
+    expect(Number.isSafeInteger(resolveAskCacheDiskMaxBytes('1e308'))).toBe(true);
+  });
+
+  it('normalizes mixed-case enum values for KB_LLM_PROVIDER, KB_LARGE_FILE_POLICY, KB_EDITOR_URI, and KB_LOG_FORMAT (#1609)', () => {
+    const report = validateConfigEnv({
+      KB_LLM_PROVIDER: 'OpenRouter',
+      KB_LARGE_FILE_POLICY: 'TRUNCATE',
+      KB_EDITOR_URI: 'VSCode',
+      KB_LOG_FORMAT: 'Canonical',
+    });
+    for (const name of ['KB_LLM_PROVIDER', 'KB_LARGE_FILE_POLICY', 'KB_EDITOR_URI', 'KB_LOG_FORMAT']) {
+      const finding = report.findings.find((f) => f.name === name);
+      expect(finding?.status).toBe('ok');
+    }
+  });
 });

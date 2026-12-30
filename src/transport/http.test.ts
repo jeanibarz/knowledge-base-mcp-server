@@ -989,6 +989,62 @@ describe('StreamableHttpHost — endpoints', () => {
     expect(ok.statusCode).toBe(204);
     expect(ok.headers['access-control-allow-origin']).toBe('https://allowed.example');
   });
+
+  it('rejects malformed allowed origin "null" on both OPTIONS and POST (#1607)', async () => {
+    const started = await startHost({ allowedOrigins: ['null'] });
+    stop = started.stop;
+    const preflight = await request(started.port, {
+      method: 'OPTIONS',
+      path: '/mcp',
+      headers: {
+        Origin: 'null',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    expect(preflight.statusCode).toBe(403);
+    expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+
+    const post = await request(started.port, {
+      method: 'POST',
+      path: '/mcp',
+      headers: {
+        Origin: 'null',
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    expect(post.statusCode).toBe(403);
+    expect(post.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('clamps sessionIdleTimeoutMs and readinessTimeoutMs above MAX_SETTIMEOUT_MS (#1607)', async () => {
+    const started = await startHost({
+      sessionIdleTimeoutMs: 2_147_483_648,
+      readinessTimeoutMs: 2_147_483_648,
+      readinessProbe: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { status: 'ok', checks: [], failing_checks: [] };
+      },
+    });
+    stop = started.stop;
+    const readyRes = await request(started.port, {
+      method: 'GET',
+      path: '/ready',
+      headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+    });
+    expect(readyRes.statusCode).toBe(200);
+
+    const { client } = await connectClient(started.port);
+    try {
+      await waitFor(() => started.host.sessionCount === 1);
+      await client.close();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(started.host.sessionCount).toBe(1);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  });
 });
 
 const UUID_REGEX =

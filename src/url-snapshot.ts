@@ -184,12 +184,33 @@ export async function assertHostAllowed(
  * Parses `raw` and rejects anything that is not a concrete http(s) URL with
  * a host. Used both on the user-supplied URL and on every redirect target.
  */
+/** Strips userinfo credentials before interpolating a URL into error text (#1606). */
+function redactUrlCredentials(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username !== '' || parsed.password !== '') {
+      parsed.username = '';
+      parsed.password = '';
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    // Strip userinfo from unparseable URL strings so malformed inputs never leak credentials.
+    return rawUrl.replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s?#]+@/gi, '$1');
+  }
+}
+
+function redactUrlInMessage(message: string, rawUrl: string): string {
+  const safeUrl = redactUrlCredentials(rawUrl);
+  return safeUrl === rawUrl ? message : message.split(rawUrl).join(safeUrl);
+}
+
 export function assertHttpUrl(raw: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new UrlSnapshotError(`not a valid URL: ${JSON.stringify(raw)}`);
+    throw new UrlSnapshotError(`not a valid URL: ${JSON.stringify(redactUrlCredentials(raw))}`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new UrlSnapshotError(
@@ -198,7 +219,7 @@ export function assertHttpUrl(raw: string): URL {
     );
   }
   if (url.hostname === '') {
-    throw new UrlSnapshotError(`URL has no host: ${JSON.stringify(raw)}`);
+    throw new UrlSnapshotError(`URL has no host: ${JSON.stringify(redactUrlCredentials(raw))}`);
   }
   return url;
 }
@@ -236,7 +257,7 @@ export async function followRedirectChain(
       const location = res.headers['location'];
       if (location === undefined || location.trim() === '') {
         throw new UrlSnapshotError(
-          `redirect (HTTP ${res.status}) from ${current} has no Location header`,
+          `redirect (HTTP ${res.status}) from ${redactUrlCredentials(current)} has no Location header`,
         );
       }
       let next: string;
@@ -244,19 +265,19 @@ export async function followRedirectChain(
         next = new URL(location, current).toString();
       } catch {
         throw new UrlSnapshotError(
-          `redirect from ${current} points at an invalid Location: ${JSON.stringify(location)}`,
+          `redirect from ${redactUrlCredentials(current)} points at an invalid Location: ${JSON.stringify(redactUrlCredentials(location))}`,
         );
       }
       current = assertHttpUrl(next).toString();
       continue;
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new UrlSnapshotError(`fetch failed: HTTP ${res.status} from ${current}`);
+      throw new UrlSnapshotError(`fetch failed: HTTP ${res.status} from ${redactUrlCredentials(current)}`);
     }
     return res;
   }
   throw new UrlSnapshotError(
-    `too many redirects (limit ${maxRedirects}) starting from ${startUrl}`,
+    `too many redirects (limit ${maxRedirects}) starting from ${redactUrlCredentials(startUrl)}`,
   );
 }
 
@@ -565,22 +586,23 @@ export async function fetchUrlSnapshot(
       if (cause instanceof UrlSnapshotError) throw cause;
       const code = (err as NodeJS.ErrnoException).code;
       const message = (err as Error).message ?? String(err);
+      const safeUrl = redactUrlCredentials(url);
       if (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || /timeout/i.test(message)) {
-        throw new UrlSnapshotError(`request to ${url} timed out after ${opts.timeoutMs}ms`);
+        throw new UrlSnapshotError(`request to ${safeUrl} timed out after ${opts.timeoutMs}ms`);
       }
       if (/maxContentLength|maxBodyLength/i.test(message)) {
         throw new UrlSnapshotError(
-          `response from ${url} exceeds the --max-bytes limit (${opts.maxBytes} bytes)`,
+          `response from ${safeUrl} exceeds the --max-bytes limit (${opts.maxBytes} bytes)`,
         );
       }
-      throw new UrlSnapshotError(`failed to fetch ${url}: ${message}`);
+      throw new UrlSnapshotError(`failed to fetch ${safeUrl}: ${redactUrlInMessage(message, url)}`);
     }
   };
 
   const result = await followRedirectChain(startUrl, fetchOnce, opts.maxRedirects);
   if (result.body.length > opts.maxBytes) {
     throw new UrlSnapshotError(
-      `response from ${result.url} exceeds the --max-bytes limit (${opts.maxBytes} bytes)`,
+      `response from ${redactUrlCredentials(result.url)} exceeds the --max-bytes limit (${opts.maxBytes} bytes)`,
     );
   }
   return {

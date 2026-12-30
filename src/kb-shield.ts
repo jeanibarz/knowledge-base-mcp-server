@@ -111,7 +111,7 @@ const MARKDOWN_RULES_V3: ReadonlyArray<RuleSpec> = [
     // handled here, not in MarkdownLink, because the `![` prefix gates the
     // label engine — an escape-aware label reachable from bare `[` opens
     // would rescan `\[`-runs quadratically.
-    pattern: /!\[(?:\\[\s\S]|[^\[\]\\])*\]\(\s*(?:https?:|data:)(?:[^)\]]|\](?!\())*\)/gi,
+    pattern: /!\[(?:\\[\s\S]|[^\[\]\\])*\]\(\s*(?:<(?:https?:|data:)[^><\r\n]*>|(?:https?:|data:))(?:[^)\]]|\](?!\())*\)/gi,
   },
   {
     id: 'IndirectExfil.MarkdownLink',
