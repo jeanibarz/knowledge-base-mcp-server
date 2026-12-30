@@ -195,7 +195,8 @@ function redactUrlCredentials(rawUrl: string): string {
     }
     return rawUrl;
   } catch {
-    return rawUrl;
+    // Strip userinfo from unparseable URL strings so malformed inputs never leak credentials.
+    return rawUrl.replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s:@]*:[^/\s@]+@/gi, '$1');
   }
 }
 
@@ -209,7 +210,7 @@ export function assertHttpUrl(raw: string): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new UrlSnapshotError(`not a valid URL: ${JSON.stringify(raw)}`);
+    throw new UrlSnapshotError(`not a valid URL: ${JSON.stringify(redactUrlCredentials(raw))}`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new UrlSnapshotError(

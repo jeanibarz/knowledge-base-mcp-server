@@ -435,5 +435,15 @@ describe('buildSnapshotNote', () => {
         0,
       ),
     ).rejects.toThrow('too many redirects (limit 0) starting from http://127.0.0.1:1/missing');
+    expect(() => assertHttpUrl('http://admin:s3cr3tPass@host:notaport/secret')).toThrow(
+      'not a valid URL: "http://host:notaport/secret"',
+    );
+    await expect(
+      followRedirectChain(
+        'http://127.0.0.1:1/start',
+        async (url) => res({ url, status: 302, headers: { location: 'http://admin:s3cr3tPass@[bad' } }),
+        3,
+      ),
+    ).rejects.toThrow('invalid Location: "http://[bad"');
   });
 });

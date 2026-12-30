@@ -85,7 +85,13 @@ export function parseDotEnvText(text: string, source = '.env'): DotEnvParseResul
 
     // Locate the exact start of the value in `text` so quoted values can span
     // multiple lines without prematurely splitting on embedded newlines (#1609).
-    const rawEqOffset = rawLine.indexOf('=', rawLine.length - withoutExport.length);
+    // Measure from leading whitespace only so trailing whitespace on the line
+    // cannot shift the `=` search past the key or into the value.
+    const leadingWs = rawLine.length - rawLine.trimStart().length;
+    const rawEqOffset = rawLine.indexOf(
+      '=',
+      leadingWs + (exportMatch ? exportMatch[0].length : 0),
+    );
     let valPos = pos + rawEqOffset + 1;
     while (valPos < lineEnd && (text[valPos] === ' ' || text[valPos] === '\t')) {
       valPos += 1;

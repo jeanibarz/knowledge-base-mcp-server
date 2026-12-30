@@ -346,7 +346,9 @@ async function replaceExistingFileWithSnapshot(
   documentPath: string,
   content: string,
   lockedCanonicalPath: string,
+  options: { captureSnapshot?: boolean } = {},
 ): Promise<ReplaceExistingResult> {
+  const captureSnapshot = options.captureSnapshot ?? true;
   const kbReal = await fsp.realpath(kbDir);
   const kbPrefix = kbReal.endsWith(path.sep) ? kbReal : `${kbReal}${path.sep}`;
   let target: string;
@@ -363,7 +365,7 @@ async function replaceExistingFileWithSnapshot(
   const replaceUnderTargetLock = async (): Promise<ReplaceExistingResult> => {
     let currentTarget: string;
     let stat: Awaited<ReturnType<typeof fsp.stat>>;
-    let previousContent: Buffer;
+    let previousContent: Buffer | undefined;
     try {
       currentTarget = await fsp.realpath(documentPath);
       if (currentTarget !== target || !currentTarget.startsWith(kbPrefix)) {
@@ -377,7 +379,9 @@ async function replaceExistingFileWithSnapshot(
       if (!stat.isFile()) {
         return { kind: 'outside_or_non_file' };
       }
-      previousContent = await fsp.readFile(target);
+      if (captureSnapshot) {
+        previousContent = await fsp.readFile(target);
+      }
     } catch (statError: unknown) {
       if (isMissingPathError(statError)) return { kind: 'missing' };
       throw statError;
@@ -390,7 +394,7 @@ async function replaceExistingFileWithSnapshot(
       targetPath: target,
       snapshot: {
         existed: true,
-        content: previousContent,
+        ...(previousContent === undefined ? {} : { content: previousContent }),
         mode: stat.mode,
       },
       fingerprint: await fingerprintWrittenFile(target),
@@ -404,6 +408,46 @@ async function replaceExistingFileWithSnapshot(
     return replaceUnderTargetLock();
   }
   return withDocumentWriteLock(target, replaceUnderTargetLock);
+}
+
+async function resolveExistingParentAnchor(
+  parentDir: string,
+): Promise<{ real: string; missingSegments: string[] }> {
+  const missingSegments: string[] = [];
+  let candidate = parentDir;
+  while (true) {
+    try {
+      return { real: await fsp.realpath(candidate), missingSegments };
+    } catch (error: unknown) {
+      if (!isMissingPathError(error)) throw error;
+      const parent = path.dirname(candidate);
+      if (parent === candidate) throw error;
+      missingSegments.unshift(path.basename(candidate));
+      candidate = parent;
+    }
+  }
+}
+
+async function resolveSafeCreateDocumentPath(
+  kbDir: string,
+  documentPath: string,
+  initialAnchor: { real: string; missingSegments: string[] },
+  displayPath: string,
+): Promise<string> {
+  const kbReal = await fsp.realpath(kbDir);
+  const kbPrefix = kbReal.endsWith(path.sep) ? kbReal : `${kbReal}${path.sep}`;
+  const currentAnchor = await resolveExistingParentAnchor(path.dirname(documentPath));
+  const insideKb = currentAnchor.real === kbReal || currentAnchor.real.startsWith(kbPrefix);
+  const movedSameDepth =
+    currentAnchor.missingSegments.length === initialAnchor.missingSegments.length &&
+    currentAnchor.real !== initialAnchor.real;
+  if (!insideKb || movedSameDepth) {
+    throw new KBError(
+      'PERMISSION_DENIED',
+      `Document path resolves outside the knowledge base or moved while waiting for lock: ${JSON.stringify(displayPath)}`,
+    );
+  }
+  return path.join(currentAnchor.real, ...currentAnchor.missingSegments, path.basename(documentPath));
 }
 
 async function writeDocumentCreateNoOverwrite(
@@ -673,6 +717,7 @@ export async function handleAddDocument(
 
       const writeAndIndexUnderLock = async (): Promise<void> => {
         const { kbDir } = await prepareWrite();
+        const initialParentAnchor = await resolveExistingParentAnchor(path.dirname(documentPath));
         const writtenHash = crypto.createHash('sha256').update(args.content, 'utf-8').digest('hex');
         const written = await withDocumentWriteLock(documentPath, async (lockedCanonicalPath) => {
           // Re-check existence and write policy under the document lock so a
@@ -714,9 +759,16 @@ export async function handleAddDocument(
             }
           }
           if (operation === 'create') {
-            const fallback = await writeDocumentCreateNoOverwrite(
+            const safeCreatePath = await resolveSafeCreateDocumentPath(
               kbDir,
               documentPath,
+              initialParentAnchor,
+              args.path,
+            );
+            rollbackPath = safeCreatePath;
+            const fallback = await writeDocumentCreateNoOverwrite(
+              kbDir,
+              safeCreatePath,
               args.content,
               lockedCanonicalPath,
             );
@@ -773,18 +825,21 @@ export async function handleAddDocument(
       // this file re-embeds it. No rollback: the accepted write is never undone.
       const writeWithoutLock = async (): Promise<void> => {
         const { kbDir } = await prepareWrite();
+        const initialParentAnchor = await resolveExistingParentAnchor(path.dirname(documentPath));
         await withDocumentWriteLock(documentPath, async (lockedCanonicalPath) => {
           // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
           // replacing the link: resolveKbPath already proved its target is inside
           // the KB (and refuses dangling links). Re-verify containment, file type,
           // and write policy under the document lock (reusing
-          // replaceExistingFileWithSnapshot) so a symlink swap while waiting cannot
-          // overwrite outside the KB or non-regular files (#1588).
+          // replaceExistingFileWithSnapshot without reading an unused rollback
+          // snapshot) so a symlink swap while waiting cannot overwrite outside
+          // the KB or non-regular files (#1588).
           const replaced = await replaceExistingFileWithSnapshot(
             kbDir,
             documentPath,
             args.content,
             lockedCanonicalPath,
+            { captureSnapshot: false },
           );
           if (replaced.kind === 'outside_or_non_file') {
             throw new KBError(
@@ -793,11 +848,17 @@ export async function handleAddDocument(
             );
           }
           if (replaced.kind === 'missing') {
-            await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+            const safeCreatePath = await resolveSafeCreateDocumentPath(
+              kbDir,
+              documentPath,
+              initialParentAnchor,
+              args.path,
+            );
+            await assertKbWritePolicyAllowsMutation(kbDir, safeCreatePath, {
               surface: 'mcp',
               operation: 'create',
             });
-            await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content, lockedCanonicalPath);
+            await writeDocumentCreateNoOverwrite(kbDir, safeCreatePath, args.content, lockedCanonicalPath);
           }
           deadSourceGuard.invalidate(documentPath);
         });

@@ -920,6 +920,23 @@ describe('issue #1520 config drifts and edge cases', () => {
     const proto = parseDotEnvText('__proto__=evil\nconstructor=evil\nprototype=evil\n');
     expect(proto.errors).toHaveLength(3);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Trailing whitespace on the line must not shift rawEqOffset past `=` or into the value.
+    const trailingWs = parseDotEnvText([
+      'A="hello   ',
+      'world"',
+      'F="a"       ',
+      '   IND="1  ',
+      '2"',
+      'KEY="a=b"    ',
+      '  export  EXP="x=y"   ',
+    ].join('\n'));
+    expect(trailingWs.errors).toEqual([]);
+    expect(trailingWs.env.A).toBe('hello   \nworld');
+    expect(trailingWs.env.F).toBe('a');
+    expect(trailingWs.env.IND).toBe('1  \n2');
+    expect(trailingWs.env.KEY).toBe('a=b');
+    expect(trailingWs.env.EXP).toBe('x=y');
   });
 
   it('rejects overflowing cache disk MB values in schema and runtime parsers (#1609)', async () => {
