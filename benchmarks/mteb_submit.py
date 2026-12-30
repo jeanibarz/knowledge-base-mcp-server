@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import re
@@ -48,7 +49,7 @@ KB_PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def _allowed_roots() -> list[str]:
-    repo = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    repo = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
     return [
         repo,
         os.path.realpath(os.getcwd()),
@@ -139,7 +140,7 @@ def main() -> int:
     record = build_record(output_dir, mteb_model_id, kb_model, mteb_version=getattr(mteb, "__version__", None))
     out_path = Path(_resolve_path(args.output))
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     print(f"JSON: {out_path}")
     print(f"tasks: {len(record['tasks'])}  mean_main_score: {record['mean_main_score']}")
     return 0
@@ -206,9 +207,11 @@ def build_record(results_dir: Path, mteb_model_id: str, kb_model: str, mteb_vers
             blob = json.loads(json_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             continue
+        if not isinstance(blob, dict):
+            continue
         if "scores" not in blob and "task_name" not in blob:
             continue
-        split, main_score = extract_main_score(blob.get("scores", {}))
+        split, main_score = extract_main_score(blob.get("scores"))
         tasks.append(
             {
                 "task": blob.get("task_name", json_path.stem),
@@ -229,14 +232,18 @@ def build_record(results_dir: Path, mteb_model_id: str, kb_model: str, mteb_vers
     }
 
 
-def extract_main_score(scores: dict[str, Any]) -> tuple[str, float]:
+def extract_main_score(scores: Any) -> tuple[str, float]:
+    if not isinstance(scores, dict):
+        return "unknown", 0.0
     for split in ("test", "validation", "dev", *scores.keys()):
         entries = scores.get(split)
         if isinstance(entries, list) and entries:
             first = entries[0]
             value = first.get("main_score") if isinstance(first, dict) else None
             if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return split, float(value)
+                fval = float(value)
+                if math.isfinite(fval):
+                    return split, fval
     return "unknown", 0.0
 
 

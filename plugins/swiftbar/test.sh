@@ -250,6 +250,15 @@ rm -rf "$TMP/updrepo" "$TMP/fetch.log"
 run_update && check "unsafe file name -> update.sh exits nonzero" false || check "unsafe file name -> update.sh exits nonzero" true
 check "unsafe file name -> nothing installed" "[[ ! -e \"$TMP/updrepo\" ]] && ! grep -q 'evil' \"$TMP/fetch.log\""
 
+# Issue #1614: glob chars in remote FILES must not expand against cwd before validation.
+GLOB_CWD="$TMP/glob-cwd"; mkdir -p "$GLOB_CWD"; : > "$GLOB_CWD/safe.txt"
+printf '%s\n' 'FILES="*"' > "$TMP/tag-update.sh"
+rm -rf "$TMP/updrepo" "$TMP/fetch.log"
+glob_out=$(cd "$GLOB_CWD" && env HOME="$TMP/home" KB_MENUBAR_ENV="$UPD_ENV" PATH="$TMP/bin:/usr/bin:/bin" "$HERE/update.sh" swiftbar/v1.0.0 2>&1)
+glob_rc=$?
+check "glob FILES='*' -> update.sh exits nonzero without expanding cwd" \
+  "[[ $glob_rc -ne 0 ]] && echo \"\$glob_out\" | grep -q 'refusing unsafe file name' && ! grep -q 'safe.txt' \"$TMP/fetch.log\""
+
 # No parseable FILES line at the tag -> fall back to this script's own list
 # (which includes the helper the stub refuses to serve -> fetch fails).
 printf '%s\n' '#!/usr/bin/env bash' 'echo no list here' > "$TMP/tag-update.sh"

@@ -74,7 +74,11 @@ if [[ -n "$QUERIES_FILE" ]]; then
     echo "dogfood-hybrid: QUERIES_FILE not readable: $QUERIES_FILE" >&2
     exit 2
   fi
-  BUNDLE="$(grep -vE '^[[:space:]]*(#|$)' "$QUERIES_FILE")"
+  BUNDLE="$(grep -vE '^[[:space:]]*(#|$)' "$QUERIES_FILE" || true)"
+  if [[ -z "$BUNDLE" ]]; then
+    echo "dogfood-hybrid: no queries found in QUERIES_FILE: $QUERIES_FILE" >&2
+    exit 0
+  fi
 else
   BUNDLE="$DEFAULT_BUNDLE"
 fi
@@ -117,7 +121,31 @@ ties=0
 neither=0
 gated=0
 
-while IFS=$'\t|' read -r kb kind query expected; do
+split_field() {
+  local rest=$1 sep=$2
+  if [[ "$rest" == *"$sep"* ]]; then
+    _FIELD="${rest%%"$sep"*}"
+    _REST="${rest#*"$sep"}"
+  else
+    _FIELD="$rest"
+    _REST=""
+  fi
+}
+
+while IFS= read -r line; do
+  line="${line%$'\r'}"
+  [[ -z "$line" ]] && continue
+  # Split on tab vs pipe explicitly so empty TSV columns are never collapsed by
+  # bash's IFS whitespace rules.
+  if [[ "$line" == *$'\t'* ]]; then
+    sep=$'\t'
+  else
+    sep='|'
+  fi
+  split_field "$line" "$sep"; kb="$_FIELD"
+  split_field "$_REST" "$sep"; kind="$_FIELD"
+  split_field "$_REST" "$sep"; query="$_FIELD"
+  expected="$_REST"
   [[ -z "$kb" ]] && continue
   dense_top=$(run_mode "$kb" "$query" dense)
   hybrid_top=$(run_mode "$kb" "$query" hybrid)

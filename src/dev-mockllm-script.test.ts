@@ -72,6 +72,18 @@ describe('npm run dev:mockllm script', () => {
       expect(chat.status).toBe(200);
       const payload = await chat.json() as { choices: Array<{ message: { content: string } }> };
       expect(payload.choices[0].message.content).toBe('ok');
+
+      for (const badBody of ['null', '[]', '"str"', '42']) {
+        const bad = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: badBody,
+        });
+        expect(bad.status).toBe(400);
+      }
+
+      const stillAlive = await fetch(`http://127.0.0.1:${port}/health`);
+      expect(stillAlive.status).toBe(200);
     } finally {
       child.kill('SIGTERM');
     }

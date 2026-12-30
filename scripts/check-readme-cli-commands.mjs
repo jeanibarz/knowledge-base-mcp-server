@@ -45,7 +45,7 @@ function readmeCodeChunks(markdown) {
       const closeMatch = line.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
       if (
         closeMatch &&
-        closeMatch[1] === fence.indent &&
+        closeMatch[1].length <= Math.max(3, fence.indent.length) &&
         closeMatch[2][0] === fence.char &&
         closeMatch[2].length >= fence.length
       ) {

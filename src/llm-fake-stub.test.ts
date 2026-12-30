@@ -108,6 +108,13 @@ describe('llm fake stub', () => {
     });
   });
 
+  it('handles null/non-object requests without crashing (#1614)', () => {
+    for (const bad of [null, undefined, [] as unknown as null, 'str' as unknown as null]) {
+      const response = fakeOpenAiChatCompletionResponse(bad);
+      expect(response).toMatchObject({ object: 'chat.completion', model: 'kb-fake-llm' });
+    }
+  });
+
   it('loads KB_LLM_FAKE_RULES overrides for fake chat completions', async () => {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-fake-llm-rules-'));
     try {

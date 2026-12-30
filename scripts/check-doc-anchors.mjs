@@ -18,7 +18,8 @@ const DEFAULT_DOC_ROOTS = [
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
 const ANCHOR_RE = /(?<![\w/.-])((?:(?:src|scripts|docs|benchmarks)\/[A-Za-z0-9._/-]+\.(?:ts|tsx|js|mjs|cjs|json|md|markdown|yml|yaml|sh)|(?:package\.json|tsconfig(?:\.[A-Za-z0-9_-]+)?\.json|jest\.config\.js|README\.md|CONTRIBUTING\.md|CLAUDE\.md))(?:(::[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)|:(\d+)(?:-(\d+))?))/g;
 const CONTINUATION_RE = /(?<![\w/.:])(?::(\d+)(?:-(\d+))?)(?![\w/.-])/g;
-const FENCE_RE = /^\s*(```|~~~)/;
+const FENCE_OPEN_RE = /^([ \t]*)(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
 const IGNORE_LINE_RE = /anchor-check:\s*ignore/i;
 const IGNORE_OFF_RE = /anchor-check:\s*off/i;
 const IGNORE_ON_RE = /anchor-check:\s*on/i;
@@ -181,18 +182,35 @@ async function walkMarkdown(dir, out) {
 export function extractAnchors(content, docRelPath = '<memory>') {
   const anchors = [];
   const lines = content.split(/\r?\n/);
-  let inFence = false;
+  let fence = null;
   let disabled = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const docLine = i + 1;
 
-    if (FENCE_RE.test(line)) {
-      inFence = !inFence;
+    if (fence) {
+      const closeMatch = line.match(FENCE_CLOSE_RE);
+      if (
+        closeMatch &&
+        closeMatch[1].length <= Math.max(3, fence.indent.length) &&
+        closeMatch[2][0] === fence.char &&
+        closeMatch[2].length >= fence.length
+      ) {
+        fence = null;
+      }
       continue;
     }
-    if (inFence) continue;
+    const openMatch = line.match(FENCE_OPEN_RE);
+    if (openMatch) {
+      const [, indent, marker, info] = openMatch;
+      const char = marker[0];
+      // CommonMark §4.5: backtick fence info strings cannot contain backticks.
+      if (!(char === '`' && info.includes('`'))) {
+        fence = { indent, char, length: marker.length };
+        continue;
+      }
+    }
     if (IGNORE_ON_RE.test(line)) disabled = false;
     if (IGNORE_OFF_RE.test(line)) {
       disabled = true;
@@ -344,13 +362,66 @@ function findMemberDeclarations(lines, symbol) {
   });
   if (classMatches.length !== 1) return [];
 
+  const bodyRange = findClassBodyLineRange(lines, classMatches[0]);
+  if (bodyRange === null) return [];
+
   const name = escapeRegExp(memberName);
   const memberPatterns = [
     new RegExp(`^\\s*(?:public\\s+|private\\s+|protected\\s+|static\\s+|async\\s+|readonly\\s+|override\\s+|abstract\\s+)*${name}\\s*[(:=]`),
     new RegExp(`^\\s*(?:public\\s+|private\\s+|protected\\s+|static\\s+)*get\\s+${name}\\s*\\(`),
     new RegExp(`^\\s*(?:public\\s+|private\\s+|protected\\s+|static\\s+)*set\\s+${name}\\s*\\(`),
   ];
-  return matchingLineNumbers(lines.slice(classMatches[0]), memberPatterns).map((lineNo) => lineNo + classMatches[0]);
+  return matchingLineNumbers(lines.slice(bodyRange.startIdx, bodyRange.endIdx), memberPatterns)
+    .map((lineNo) => lineNo + bodyRange.startIdx);
+}
+
+function findClassBodyLineRange(lines, startLineNo) {
+  let depth = 0;
+  let opened = false;
+  let inBlockComment = false;
+  let quote = null;
+
+  for (let i = startLineNo - 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    for (let j = 0; j < line.length; j += 1) {
+      const ch = line[j];
+      const next = line[j + 1];
+
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          j += 1;
+        }
+        continue;
+      }
+      if (quote !== null) {
+        if (ch === '\\') {
+          j += 1;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && next === '/') break;
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        j += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+        opened = true;
+      } else if (ch === '}' && opened) {
+        depth -= 1;
+        if (depth === 0) return { startIdx: startLineNo, endIdx: i };
+      }
+    }
+  }
+  return opened ? { startIdx: startLineNo, endIdx: lines.length - 1 } : null;
 }
 
 function matchingLineNumbers(lines, patterns) {
@@ -442,6 +513,47 @@ async function runSelfTest() {
     const cli = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--root', tmp, '--strict'], { encoding: 'utf8' });
     assert.equal(cli.status, 1);
     assert.match(cli.stdout, /src\/sample\.ts:99/);
+
+    // Nested fence markers and class-body boundary checks (#1614).
+    const tmp2 = await fs.mkdtemp(path.join(os.tmpdir(), 'doc-anchor-fence-member-'));
+    try {
+      await fs.mkdir(path.join(tmp2, 'src'), { recursive: true });
+      await fs.mkdir(path.join(tmp2, 'docs'), { recursive: true });
+      await fs.writeFile(
+        path.join(tmp2, 'src', 'a.ts'),
+        [
+          'export class First {',
+          '  onFirst(): string { return "}"; }',
+          '}',
+          'export class Second {',
+          '  onlyOnSecond(): void {}',
+          '}',
+        ].join('\n'),
+      );
+      await fs.writeFile(
+        path.join(tmp2, 'docs', 'note.md'),
+        [
+          '````markdown',
+          '```',
+          '~~~',
+          '<!-- anchor-check: off -->',
+          '```',
+          '````',
+          'Valid: `src/a.ts::First.onFirst`.',
+          'Invalid: `src/a.ts::First.onlyOnSecond`.',
+          'Invalid line: `src/a.ts:99`.',
+        ].join('\n'),
+      );
+      const report2 = await checkDocAnchors({ root: tmp2 });
+      assert.equal(report2.totals.anchorsChecked, 3);
+      assert.equal(report2.totals.failures, 2);
+      assert.deepEqual(
+        report2.failures.map((f) => f.status).sort((a, b) => a.localeCompare(b)),
+        ['MISSING_SYMBOL', 'RANGE_EXCEEDS_FILE'],
+      );
+    } finally {
+      await fs.rm(tmp2, { recursive: true, force: true });
+    }
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

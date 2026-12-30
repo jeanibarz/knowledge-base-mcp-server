@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -101,7 +102,7 @@ def main() -> int:
     print(f"study: {study.study_name}")
     print(f"best_trial: {study.best_trial.number}")
     print(f"best_value: {study.best_value}")
-    print(f"best_params: {json.dumps(study.best_params, sort_keys=True)}")
+    print(f"best_params: {json.dumps(study.best_params, sort_keys=True, allow_nan=False)}")
     print(f"best_config: {best_config_path}")
     return 0
 
@@ -166,7 +167,7 @@ def _resolve_path(path_str: str) -> str:
 def write_replay_config(study: Any, args: argparse.Namespace) -> Path:
     output_path = Path(_resolve_path(args.best_config_out)) if args.best_config_out else default_best_config_path(args.study_name)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(build_replay_config(study, args), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    output_path.write_text(json.dumps(build_replay_config(study, args), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     return output_path
 
 
@@ -255,7 +256,10 @@ def read_metric(report: Any, metric_path: str) -> float:
             raise KeyError(metric_path)
     if isinstance(cursor, bool) or not isinstance(cursor, (int, float)):
         raise TypeError(f"metric {metric_path!r} resolved to non-numeric value {cursor!r}")
-    return float(cursor)
+    value = float(cursor)
+    if not math.isfinite(value):
+        raise ValueError(f"metric {metric_path!r} resolved to non-finite value {cursor!r}")
+    return value
 
 
 if __name__ == "__main__":
