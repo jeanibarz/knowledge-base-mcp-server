@@ -124,6 +124,13 @@ describe('parseExplainArgs', () => {
   it('rejects a second positional argument', () => {
     expect(() => parseExplainArgs(['q1', 'q2'])).toThrow(/unexpected argument/);
   });
+
+  it('accepts queries starting with -- after the end-of-flags separator (#1612)', () => {
+    const a = parseExplainArgs(['--format=json', '--', '--strict-flag']);
+    expect(a.format).toBe('json');
+    expect(a.query).toBe('--strict-flag');
+    expect(() => parseExplainArgs(['--format=json', '--', '--a', '--b'])).toThrow(/unexpected argument/);
+  });
 });
 
 describe('previewFromContent', () => {

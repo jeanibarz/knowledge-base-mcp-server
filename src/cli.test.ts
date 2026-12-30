@@ -2694,7 +2694,7 @@ describe('kb search — active-model resolution (RFC 013 §4.7)', () => {
       expect(whitespacePayload.active_env_model_id).toBe('   ');
       expect(whitespaceById.get(legacyActive)).toMatchObject({
         active_by_env: false,
-        proposed_action: 'would-remove',
+        proposed_action: 'review-active-malformed',
       });
     } finally {
       await fsp.rm(tempDir, { recursive: true, force: true });

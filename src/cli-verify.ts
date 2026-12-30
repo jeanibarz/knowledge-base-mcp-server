@@ -730,7 +730,18 @@ async function verifyHashSidecar(
     });
     return;
   }
-  const actual = await calculateSHA256(sourcePath);
+  let actual: string;
+  try {
+    actual = await calculateSHA256(sourcePath);
+  } catch (err) {
+    findings.push({
+      severity: 'corruption',
+      code: 'SOURCE_FILE_UNREADABLE',
+      path: sourcePath,
+      detail: `unable to read source file for hash check: ${(err as Error).message}`,
+    });
+    return;
+  }
   if (actual !== expected) {
     findings.push({
       severity: 'drift',
@@ -759,7 +770,18 @@ async function verifyChunkManifest(
     });
     return;
   }
-  const actual = await calculateSHA256(sourcePath);
+  let actual: string;
+  try {
+    actual = await calculateSHA256(sourcePath);
+  } catch (err) {
+    findings.push({
+      severity: 'corruption',
+      code: 'SOURCE_FILE_UNREADABLE',
+      path: sourcePath,
+      detail: `unable to read source file for hash check: ${(err as Error).message}`,
+    });
+    return;
+  }
   if (manifest.source_sha256 !== actual) {
     findings.push({
       severity: 'drift',

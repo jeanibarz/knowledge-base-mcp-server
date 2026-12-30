@@ -538,6 +538,61 @@ describe('doctor bug-report bundle', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts matrix params, extra JSON keys, OPENAI_ADMIN_KEY, and --oauth2-bearer (#1612)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-bug-report-1612-'));
+    try {
+      const report = minimalDoctorReport();
+      report.llm_endpoint.endpoint = 'https://example.com/app;jsessionid=jsess-test-1612?token=qtok-test-1612#sig=sig-test-1612';
+      const result = await createDoctorBugReportBundle({
+        outputParentDir: tempDir,
+        buildDoctorReport: async () => report,
+        env: {
+          OPENAI_ADMIN_KEY: 'admin-key-test-1612',
+          OPENAI_BASE_URL: 'https://example.com/x;foo=bar?api_key=qkey-test-1612',
+        },
+        runStats: async () => {
+          process.stdout.write(JSON.stringify({
+            accessKey: 'ak-test-1612',
+            tokenValue: 'tv-test-1612',
+            jwt: 'jwt-test-1612',
+            authHeader: 'ah-test-1612',
+            safeField: 'keep-me',
+          }));
+          return 0;
+        },
+        runLogs: async () => 0,
+        command: [
+          process.execPath,
+          '-e',
+          'process.exit(0)',
+          '--',
+          '--oauth2-bearer',
+          'oauth-bearer-test-1612',
+        ],
+        now: new Date('2026-06-20T12:00:00.000Z'),
+      });
+      const bundleText = await readBundleText(result.bundle_dir, result.files);
+      for (const secret of [
+        'admin-key-test-1612',
+        'jsess-test-1612',
+        'qtok-test-1612',
+        'sig-test-1612',
+        'qkey-test-1612',
+        'oauth-bearer-test-1612',
+        'ak-test-1612',
+        'tv-test-1612',
+        'jwt-test-1612',
+        'ah-test-1612',
+      ]) {
+        expect(bundleText).not.toContain(secret);
+      }
+      expect(bundleText).toContain('keep-me');
+      expect(bundleText).toContain('foo=bar');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function readBundleText(bundleDir: string, files: string[]): Promise<string> {

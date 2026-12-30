@@ -167,7 +167,6 @@ describe('runDiagnose', () => {
       expect(code).toBe(0);
       expect(explainCalls).toHaveLength(1);
       expect(explainCalls[0]).toEqual([
-        query,
         `--repro-bundle=${path.join(bundleDir, 'explain')}`,
         '--format=json',
         '--kb=runbooks',
@@ -176,6 +175,8 @@ describe('runDiagnose', () => {
         '--threshold=0.7',
         '--include-content',
         '--force',
+        '--',
+        query,
       ]);
       const manifest = JSON.parse(stdout.join('')) as {
         raw_query: {
@@ -194,8 +195,32 @@ describe('runDiagnose', () => {
       });
       expect(manifest.explain.attempted).toBe(true);
       expect(manifest.explain.bundle_dir).toBe('explain');
-      expect(manifest.explain.inferred_args[0]).toBe('<raw-query>');
+      expect(manifest.explain.inferred_args.slice(-2)).toEqual(['--', '<raw-query>']);
       expect(manifest.explain.inferred_args).not.toContain(query);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('passes -- before queries starting with -- when replaying kb explain (#1612)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diagnose-dash-query-'));
+    try {
+      const bundleDir = path.join(tempRoot, 'bundle');
+      const logFile = path.join(tempRoot, 'kb.log');
+      const query = '--strict-flag';
+      const { deps, stdout, explainCalls } = depsFor({
+        [logFile]: canonical({ request_id: 'req-dash', query_sha256: hashQuery(query) }),
+      });
+
+      const code = await runDiagnose(
+        ['--request-id=req-dash', `--repro-bundle=${bundleDir}`, `--file=${logFile}`, `--query=${query}`, '--format=json'],
+        deps,
+      );
+      expect(code).toBe(0);
+      expect(explainCalls[0].slice(-2)).toEqual(['--', '--strict-flag']);
+      const manifest = JSON.parse(stdout.join('')) as { explain: { inferred_args: string[] } };
+      expect(manifest.explain.inferred_args.slice(-2)).toEqual(['--', '<raw-query>']);
+      expect(manifest.explain.inferred_args).not.toContain('--strict-flag');
     } finally {
       await fsp.rm(tempRoot, { recursive: true, force: true });
     }

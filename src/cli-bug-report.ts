@@ -157,7 +157,7 @@ function isPosixPermissionsSupported(): boolean {
 }
 
 const SENSITIVE_JSON_KEY_RE =
-  /(?:api[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|credentials?|(?:access|auth|refresh|session)[_-]?token|(?:^|[_-])(?:token|auth|pass|pwd)$)/i;
+  /(?:api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|secret|cookie|authorization|auth[_-]?header|credentials?|(?:access|auth|refresh|session)[_-]?token|token[_-]?value|(?:^|[_-])jwt(?:$|[_-])|(?:^|[_-])(?:token|auth|pass|pwd)$)/i;
 
 function isSensitiveJsonKey(key: string): boolean {
   const normalized = key
@@ -173,7 +173,7 @@ function isSensitiveUrlParam(name: string): boolean {
 
 function redactUrlParams(raw: string): { text: string; count: number } {
   let count = 0;
-  const text = raw.replace(/([?&;#]|^)([^=&;#]+)=([^&#;\s]*)/g, (match, sep: string, key: string, value: string) => {
+  const text = raw.replace(/([?&;#]|^)([^=&;#?]+)=([^&;#?\s]*)/g, (match, sep: string, key: string, value: string) => {
     if (value === '' || value === REDACTION_PLACEHOLDER) return match;
     if (!isSensitiveUrlParam(key)) return match;
     count++;
@@ -193,7 +193,7 @@ function redactBugReportUrls(input: string): { text: string; count: number } {
       let body = trailing ? rest.slice(0, -trailing.length) : rest;
 
       // Redact username-only userinfo (`https://token@host/v1`) as well as user:pass@.
-      const slashIdx = body.search(/[/?#]/);
+      const slashIdx = body.search(/[/?#;]/);
       const authority = slashIdx === -1 ? body : body.slice(0, slashIdx);
       const tail = slashIdx === -1 ? '' : body.slice(slashIdx);
       const atIdx = authority.lastIndexOf('@');
@@ -206,8 +206,8 @@ function redactBugReportUrls(input: string): { text: string; count: number } {
         }
       }
 
-      // Redact sensitive query/fragment parameters (`?key=...#sig=...`).
-      const qOrH = body.search(/[?#]/);
+      // Redact sensitive matrix/query/fragment parameters (`;jsessionid=...?key=...#sig=...`).
+      const qOrH = body.search(/[?;#]/);
       if (qOrH !== -1) {
         const prefix = body.slice(0, qOrH);
         const sep = body[qOrH];
@@ -391,7 +391,7 @@ function redactEnvValue(name: string, value: string): string {
 }
 
 function isSensitiveEnvName(name: string): boolean {
-  return /(?:API_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|REFRESH_?TOKEN|SESSION_?TOKEN|PRIVATE_?KEY|CLIENT_?SECRET|SECRET|PASSWORD|PASSWD|CREDENTIALS?|COOKIE|AUTHORIZATION|(?:^|_)(?:TOKEN|AUTH|PASS)(?:$|_))/i
+  return /(?:API_?KEY|ADMIN_?KEY|ACCESS_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|REFRESH_?TOKEN|SESSION_?TOKEN|PRIVATE_?KEY|CLIENT_?SECRET|SECRET|PASSWORD|PASSWD|CREDENTIALS?|COOKIE|AUTHORIZATION|AUTH_?HEADER|(?:^|_)(?:TOKEN|AUTH|PASS|JWT)(?:$|_))/i
     .test(name);
 }
 
@@ -469,7 +469,7 @@ function redactCommandArguments(command: string[]): string[] {
 
 function isSensitiveCommandValueFlag(arg: string): boolean {
   const flag = arg.replace(/^-+/, '').toLowerCase();
-  return /(?:^|[-_])(?:token|api[-_]?key|access[-_]?token|auth[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|client[-_]?secret|secret|password|passwd|pass|credentials?|auth|cookie|authorization)$/
+  return /(?:^|[-_])(?:token|api[-_]?key|access[-_]?key|access[-_]?token|auth[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|client[-_]?secret|secret|password|passwd|pass|credentials?|auth|auth[-_]?header|cookie|authorization|oauth2?[-_]?bearer|bearer|jwt)$/
     .test(flag);
 }
 

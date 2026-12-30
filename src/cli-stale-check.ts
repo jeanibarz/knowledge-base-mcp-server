@@ -516,7 +516,8 @@ export async function defaultUrlChecker(url: string): Promise<UrlCheckOutcome> {
 }
 
 function cacheValid(entry: UrlCacheEntry | undefined, ttlMs: number): boolean {
-  if (entry === undefined) return false;
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  if (typeof entry.checkedAt !== 'number' || !Number.isFinite(entry.checkedAt)) return false;
   return Date.now() - entry.checkedAt < ttlMs;
 }
 
@@ -524,10 +525,18 @@ async function loadUrlCache(cachePath: string): Promise<UrlCache> {
   try {
     const raw = await fsp.readFile(cachePath, 'utf-8');
     const parsed = JSON.parse(raw) as unknown;
-    if (parsed === null || typeof parsed !== 'object') return {};
-    return parsed as UrlCache;
+    const cache: UrlCache = Object.create(null) as UrlCache;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return cache;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
+      const entry = value as Partial<UrlCacheEntry>;
+      if (typeof entry.checkedAt !== 'number' || !Number.isFinite(entry.checkedAt)) continue;
+      if (entry.status !== 'OK' && entry.status !== 'HTTP_ERROR' && entry.status !== 'TIMEOUT') continue;
+      cache[key] = entry as UrlCacheEntry;
+    }
+    return cache;
   } catch {
-    return {};
+    return Object.create(null) as UrlCache;
   }
 }
 
@@ -635,10 +644,10 @@ export function formatReport(report: StaleCheckReport, options: FormatReportOpti
 
   const lines: string[] = [];
   for (const file of report.files) {
-    const stale = file.results.filter(isStale);
-    if (stale.length === 0) continue; // omit clean files from default output
+    const rows = options.verbose ? file.results : file.results.filter(isStale);
+    if (rows.length === 0) continue; // omit clean files from default output
     lines.push(`${file.kb}/${file.relPath}`);
-    for (const r of stale) {
+    for (const r of rows) {
       lines.push(`  L${r.line}  ${padCol(r.value, 50)}${formatStatus(r)}`);
     }
   }

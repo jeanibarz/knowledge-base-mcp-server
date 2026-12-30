@@ -151,43 +151,47 @@ export function parseExplainArgs(rest: string[]): ExplainArgs {
     reproBundleForce: false,
   };
   let candidatesExplicit = false;
+  let endOfFlags = false;
   for (const raw of rest) {
-    if (raw === '--include-content') { out.includeContent = true; continue; }
-    if (raw === '--force') { out.reproBundleForce = true; continue; }
-    if (raw.startsWith('--kb=')) { out.kb = raw.slice('--kb='.length); continue; }
-    if (raw.startsWith('--model=')) { out.model = raw.slice('--model='.length); continue; }
-    if (raw.startsWith('--k=')) {
-      const n = Number(raw.slice('--k='.length));
-      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
-      out.k = n; continue;
+    if (!endOfFlags && raw === '--') { endOfFlags = true; continue; }
+    if (!endOfFlags) {
+      if (raw === '--include-content') { out.includeContent = true; continue; }
+      if (raw === '--force') { out.reproBundleForce = true; continue; }
+      if (raw.startsWith('--kb=')) { out.kb = raw.slice('--kb='.length); continue; }
+      if (raw.startsWith('--model=')) { out.model = raw.slice('--model='.length); continue; }
+      if (raw.startsWith('--k=')) {
+        const n = Number(raw.slice('--k='.length));
+        if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+        out.k = n; continue;
+      }
+      if (raw.startsWith('--candidates=')) {
+        const n = Number(raw.slice('--candidates='.length));
+        if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
+        out.candidates = n;
+        candidatesExplicit = true;
+        continue;
+      }
+      if (raw.startsWith('--threshold=')) {
+        const v = raw.slice('--threshold='.length);
+        const n = parseFiniteNumberFlag(v);
+        if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
+        out.threshold = n;
+        out.thresholdIsDefault = false;
+        continue;
+      }
+      if (raw.startsWith('--format=')) {
+        const v = raw.slice('--format='.length);
+        if (v !== 'md' && v !== 'json') throw new Error(`invalid --format: ${raw}`);
+        out.format = v; continue;
+      }
+      if (raw.startsWith('--repro-bundle=')) {
+        const v = raw.slice('--repro-bundle='.length);
+        if (v.trim() === '') throw new Error(`invalid --repro-bundle: empty path`);
+        out.reproBundle = v;
+        continue;
+      }
+      if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
     }
-    if (raw.startsWith('--candidates=')) {
-      const n = Number(raw.slice('--candidates='.length));
-      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
-      out.candidates = n;
-      candidatesExplicit = true;
-      continue;
-    }
-    if (raw.startsWith('--threshold=')) {
-      const v = raw.slice('--threshold='.length);
-      const n = parseFiniteNumberFlag(v);
-      if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
-      out.threshold = n;
-      out.thresholdIsDefault = false;
-      continue;
-    }
-    if (raw.startsWith('--format=')) {
-      const v = raw.slice('--format='.length);
-      if (v !== 'md' && v !== 'json') throw new Error(`invalid --format: ${raw}`);
-      out.format = v; continue;
-    }
-    if (raw.startsWith('--repro-bundle=')) {
-      const v = raw.slice('--repro-bundle='.length);
-      if (v.trim() === '') throw new Error(`invalid --repro-bundle: empty path`);
-      out.reproBundle = v;
-      continue;
-    }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
     if (out.query === null) { out.query = raw; continue; }
     throw new Error(`unexpected argument: ${raw}`);
   }

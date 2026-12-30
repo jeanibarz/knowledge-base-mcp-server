@@ -1094,7 +1094,6 @@ function buildExplainArgs(
   args: DiagnoseArgs,
 ): string[] {
   const explainArgs = [
-    query,
     `--repro-bundle=${explainBundleDir}`,
     '--format=json',
   ];
@@ -1108,6 +1107,7 @@ function buildExplainArgs(
   if (threshold !== undefined) explainArgs.push(`--threshold=${threshold}`);
   if (args.includeContent) explainArgs.push('--include-content');
   if (args.force) explainArgs.push('--force');
+  explainArgs.push('--', query);
   return explainArgs;
 }
 
@@ -1181,6 +1181,10 @@ function queryLengthMatches(query: string | undefined, event: CanonicalLogRecord
 }
 
 function redactExplainArgs(args: string[]): string[] {
+  const sepIndex = args.indexOf('--');
+  if (sepIndex !== -1 && sepIndex + 1 < args.length) {
+    return [...args.slice(0, sepIndex + 1), '<raw-query>', ...args.slice(sepIndex + 2)];
+  }
   if (args.length === 0) return [];
   return ['<raw-query>', ...args.slice(1)];
 }
