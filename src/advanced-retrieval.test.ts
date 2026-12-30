@@ -162,4 +162,28 @@ describe('advanced retrieval operators', () => {
     expect(dupSignal?.component_ranks['primary:candidate']).toBe(2);
     expect(dupSignal?.positive_support).toBeCloseTo(0.5, 6);
   });
+
+  it('sorts finite bestScore ascending before NaN without corrupting comparator order (#1605)', () => {
+    const a = doc('1', 'kb/a.md', 'alpha unique words', 0.9);
+    const b = doc('2', 'kb/b.md', 'beta different tokens', Number.NaN);
+    const c = doc('3', 'kb/c.md', 'gamma third content', 0.1);
+    const out = applyAdvancedRetrieval([
+      { role: 'primary', query: 'q1', results: [a] },
+      { role: 'primary', query: 'q2', results: [b] },
+      { role: 'primary', query: 'q3', results: [c] },
+    ], {
+      k: 3,
+      candidateK: 20,
+      diverse: false,
+      plusQueries: [],
+      antiQueries: [],
+      minusQueries: [],
+    });
+
+    expect(out.results.map((entry) => entry.metadata.relativePath)).toEqual([
+      'kb/c.md',
+      'kb/a.md',
+      'kb/b.md',
+    ]);
+  });
 });

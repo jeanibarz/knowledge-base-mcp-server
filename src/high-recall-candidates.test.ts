@@ -153,4 +153,22 @@ describe('applyHighRecallCandidateFilters', () => {
     expect(out.diagnostics.neighborExpansionMatches).toBe(0);
     expect(out.results.map((hit) => hit.metadata.chunkIndex)).toEqual(['']);
   });
+
+  it('reports neighborExpansionMatches as 0 when the anchor filter pass is relaxed (#1605)', () => {
+    const input: HybridChunk[] = [
+      { pageContent: 'anchorword exact chunk.', metadata: { source: 'doc.md', chunkIndex: 0 }, score: 1 },
+      { pageContent: 'neighbor chunk.', metadata: { source: 'doc.md', chunkIndex: 1 }, score: 0.9 },
+      { pageContent: 'unrelated beta.', metadata: { source: 'other1.md', chunkIndex: 0 }, score: 0.8 },
+      { pageContent: 'unrelated gamma.', metadata: { source: 'other2.md', chunkIndex: 0 }, score: 0.7 },
+    ];
+    const out = applyHighRecallCandidateFilters({
+      query: 'anchorword',
+      candidates: input,
+      k: 4,
+      candidatePoolK: 4,
+    });
+    expect(out.diagnostics.anchorFilterRelaxed).toBe(true);
+    expect(out.diagnostics.neighborExpansionMatches).toBe(0);
+    expect(out.results).toHaveLength(4);
+  });
 });

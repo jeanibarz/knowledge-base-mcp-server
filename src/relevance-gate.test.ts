@@ -1424,4 +1424,29 @@ describe('relevance gate', () => {
       },
     ]);
   });
+
+  it('rescues the closest candidate by denseDistanceById when A1 drops every row (#1605)', async () => {
+    const far = candidate('/kb/far.md', 0, 0.1, 'far');
+    const near = candidate('/kb/near.md', 0, 0.9, 'near');
+    const denseDistanceById = new Map<string, number>([
+      [idOf(far), 1.9],
+      [idOf(near), 0.96],
+    ]);
+
+    const result = await applyRelevanceGate({
+      query: 'a1 rescue closest',
+      candidates: [far, near],
+      denseDistanceById,
+      config: config({ scoreFloor: 0.5, judgeEndpoint: undefined }),
+    });
+
+    expect(result.results).toEqual([near]);
+    expect(result.verdict.dropped).toEqual([
+      {
+        id: idOf(far),
+        stage: 'A1-score-floor',
+        reason: 'dense distance 1.9000 > floor 0.5',
+      },
+    ]);
+  });
 });

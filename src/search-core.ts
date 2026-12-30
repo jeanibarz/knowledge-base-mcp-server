@@ -539,6 +539,7 @@ export function buildExplainEmptyDiagnostics(
   input: BuildExplainEmptyDiagnosticsInput,
 ): ExplainEmptyDiagnostics {
   const nearestCount = input.nearestCount ?? 3;
+  const scopedKb = input.scopedKb || undefined;
   const filterMatcher = createSimilaritySearchFilterMatcher({
     filters: input.filters,
     recencyNowMs: input.recencyNowMs,
@@ -550,7 +551,7 @@ export function buildExplainEmptyDiagnostics(
       kb,
       score: c.score,
       threshold: input.threshold,
-      scopedKb: input.scopedKb,
+      scopedKb,
       metadata: (c.metadata && typeof c.metadata === 'object')
         ? (c.metadata as Record<string, unknown>)
         : undefined,
@@ -565,11 +566,11 @@ export function buildExplainEmptyDiagnostics(
   const recencyDrops = classified.filter((c) => c.droppedBy === 'recency').length;
   const kept = classified.filter((c) => c.droppedBy === 'none').length;
 
-  const kbsSearched = input.scopedKb ? [input.scopedKb] : [...input.allKbs];
-  const kbsSkipped = input.scopedKb
+  const kbsSearched = scopedKb ? [scopedKb] : [...input.allKbs];
+  const kbsSkipped = scopedKb
     ? input.allKbs
-        .filter((k) => k !== input.scopedKb)
-        .map((k) => ({ kb: k, reason: `outside --kb=${input.scopedKb}` }))
+        .filter((k) => k !== scopedKb)
+        .map((k) => ({ kb: k, reason: `outside --kb=${scopedKb}` }))
     : [];
 
   const freshness: ExplainEmptyDiagnosticsFreshness = input.staleness === null
@@ -608,7 +609,7 @@ export function buildExplainEmptyDiagnostics(
     candidatesPostFilter: kept,
     filterDrops,
     scope: {
-      requestedKb: input.scopedKb ?? null,
+      requestedKb: scopedKb ?? null,
       kbsSearched,
       kbsSkipped,
     },

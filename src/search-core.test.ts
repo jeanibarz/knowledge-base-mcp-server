@@ -574,4 +574,25 @@ describe('buildExplainEmptyDiagnostics non-finite scores (#1569)', () => {
     expect(d.nearestCandidates[0]?.droppedBy).toBe('threshold');
     expect(d.nearestCandidates[1]?.droppedBy).toBe('threshold');
   });
+
+  it('treats empty-string scopedKb as global scope without marking candidates droppedBy kb_scope (#1605)', () => {
+    const d = buildExplainEmptyDiagnostics({
+      rawCandidates: [
+        { score: 0.2, metadata: { source: '/kb-root/alpha/a.md' } },
+      ],
+      threshold: 0.5,
+      scopedKb: '',
+      allKbs: ['alpha', 'beta'],
+      staleness: null,
+      kbRoot: '/kb-root',
+    });
+    expect(d.scope).toEqual({
+      requestedKb: null,
+      kbsSearched: ['alpha', 'beta'],
+      kbsSkipped: [],
+    });
+    expect(d.filterDrops.kbScope).toBe(0);
+    expect(d.candidatesPostFilter).toBe(1);
+    expect(d.nearestCandidates[0]?.droppedBy).toBe('none');
+  });
 });

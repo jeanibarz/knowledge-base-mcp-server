@@ -285,7 +285,12 @@ function compareScoredCandidates(a: ScoredCandidate, b: ScoredCandidate): number
   const aPrimary = a.candidate.primaryRank ?? Number.POSITIVE_INFINITY;
   const bPrimary = b.candidate.primaryRank ?? Number.POSITIVE_INFINITY;
   if (aPrimary !== bPrimary) return aPrimary - bPrimary;
-  if (a.candidate.bestScore !== b.candidate.bestScore) return a.candidate.bestScore - b.candidate.bestScore;
+  const aBestFinite = Number.isFinite(a.candidate.bestScore);
+  const bBestFinite = Number.isFinite(b.candidate.bestScore);
+  if (aBestFinite !== bBestFinite) return aBestFinite ? -1 : 1;
+  if (aBestFinite && a.candidate.bestScore !== b.candidate.bestScore) {
+    return a.candidate.bestScore < b.candidate.bestScore ? -1 : 1;
+  }
   return a.candidate.firstSeen - b.candidate.firstSeen;
 }
 

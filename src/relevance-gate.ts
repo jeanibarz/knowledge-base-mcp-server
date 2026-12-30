@@ -475,12 +475,36 @@ function applyA1<T extends RelevanceGateCandidate>(
     }
   }
   if (rows.length > 0 && survivors.length === 0) {
-    const rescue = rows[0];
+    const rescue = selectA1RescueRow(rows, denseDistanceById);
     dropped.push(...stageDrops.filter((drop) => drop.id !== rescue.id));
     return [rescue];
   }
   dropped.push(...stageDrops);
   return survivors;
+}
+
+function selectA1RescueRow<T extends RelevanceGateCandidate>(
+  rows: readonly CandidateRow<T>[],
+  denseDistanceById: ReadonlyMap<string, number> | undefined,
+): CandidateRow<T> {
+  if (denseDistanceById === undefined) return rows[0];
+  let best = rows[0];
+  const initialDistance = denseDistanceById.get(best.id);
+  let bestDistance = initialDistance !== undefined && Number.isFinite(initialDistance)
+    ? initialDistance
+    : Number.POSITIVE_INFINITY;
+  for (let idx = 1; idx < rows.length; idx += 1) {
+    const row = rows[idx];
+    const d = denseDistanceById.get(row.id);
+    const candidateDistance = d !== undefined && Number.isFinite(d)
+      ? d
+      : Number.POSITIVE_INFINITY;
+    if (candidateDistance < bestDistance) {
+      best = row;
+      bestDistance = candidateDistance;
+    }
+  }
+  return best;
 }
 
 function applyA2<T extends RelevanceGateCandidate>(
