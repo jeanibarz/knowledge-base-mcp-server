@@ -113,8 +113,20 @@ export interface RetrievalSnippetOptions {
  * the caller has already decided (via the shared `resolveColorEnabled` gate)
  * that escape sequences are appropriate for this stream.
  */
+function stripTerminalControls(value: string): string {
+  // Drop C0 (\x00-\x1f), DEL (\x7f), and C1 (\x80-\x9f) controls so untrusted
+  // URIs or display text cannot inject OSC-8/ANSI escape sequences (#1609).
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value[i];
+  }
+  return out;
+}
+
 function wrapOsc8Link(text: string, uri: string): string {
-  return `\x1b]8;;${uri}\x1b\\${text}\x1b]8;;\x1b\\`;
+  return `\x1b]8;;${stripTerminalControls(uri)}\x1b\\${stripTerminalControls(text)}\x1b]8;;\x1b\\`;
 }
 
 /**

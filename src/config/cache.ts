@@ -27,13 +27,18 @@ export function resolveQueryCacheLruMax(raw: string | undefined = process.env.KB
   return Math.floor(parsed);
 }
 
+const BYTES_PER_MIB = 1024 * 1024;
+const DEFAULT_CACHE_DISK_MAX_BYTES = 64 * BYTES_PER_MIB;
+// Cap MiB settings so multiplying by 1024*1024 stays within Number.MAX_SAFE_INTEGER (#1609).
+export const MAX_CACHE_DISK_MAX_MB = Math.floor(Number.MAX_SAFE_INTEGER / BYTES_PER_MIB);
+
 export function resolveQueryCacheDiskMaxBytes(
   raw: string | undefined = process.env.KB_QUERY_CACHE_DISK_MAX_MB,
 ): number {
   const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 64 * 1024 * 1024;
-  const bytes = Math.floor(parsed * 1024 * 1024);
-  return bytes < 1 ? 64 * 1024 * 1024 : bytes;
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_CACHE_DISK_MAX_BYTES;
+  const bytes = Math.floor(parsed * BYTES_PER_MIB);
+  return !Number.isSafeInteger(bytes) || bytes < 1 ? DEFAULT_CACHE_DISK_MAX_BYTES : bytes;
 }
 
 // Opt-in (default OFF): single-flight coalescing merges concurrent identical
@@ -72,9 +77,9 @@ export function resolveAskCacheDiskMaxBytes(
   raw: string | undefined = process.env.KB_ASK_CACHE_DISK_MAX_MB,
 ): number {
   const parsed = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 64 * 1024 * 1024;
-  const bytes = Math.floor(parsed * 1024 * 1024);
-  return bytes < 1 ? 64 * 1024 * 1024 : bytes;
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_CACHE_DISK_MAX_BYTES;
+  const bytes = Math.floor(parsed * BYTES_PER_MIB);
+  return !Number.isSafeInteger(bytes) || bytes < 1 ? DEFAULT_CACHE_DISK_MAX_BYTES : bytes;
 }
 
 export const KB_ASK_CACHE_ENABLED = isAskCacheEnabled();

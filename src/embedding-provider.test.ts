@@ -425,6 +425,18 @@ describe('OpenAI arm — OPENAI_BASE_URL for OpenAI-compatible endpoints', () =>
       .toBe('embedding:openai:https://ark.cn-beijing.volces.com/api/v3/embeddings:text-embedding-3-small');
   });
 
+  it('trims OLLAMA_BASE_URL whitespace and trailing slashes in breaker keys (#1609)', async () => {
+    const whitespace = await loadFresh({ OLLAMA_BASE_URL: '   ' });
+    expect(whitespace.embeddingProviderBreakerKey('ollama', 'nomic'))
+      .toBe('embedding:ollama:http://localhost:11434:nomic');
+
+    const trailingSlash = await loadFresh({
+      OLLAMA_BASE_URL: '  http://127.0.0.1:11434///  ',
+    });
+    expect(trailingSlash.embeddingProviderBreakerKey('ollama', 'nomic'))
+      .toBe('embedding:ollama:http://127.0.0.1:11434:nomic');
+  });
+
   it('passes a custom OPENAI_BASE_URL through to the OpenAI client configuration', async () => {
     const { createEmbeddingsClient } = await loadFresh({
       OPENAI_API_KEY: 'test-openai-key',

@@ -11,6 +11,7 @@ import {
   YES_NO_BOOL_TRUTHY,
   YES_NO_BOOL_VALUES,
 } from './boolean.js';
+import { MAX_CACHE_DISK_MAX_MB } from './cache.js';
 import {
   DEFAULT_ASK_KNOWLEDGE_DESCRIPTION,
   DEFAULT_KB_STATS_DESCRIPTION,
@@ -216,7 +217,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_COLOR', kind: 'enum', values: ['auto', 'always', 'never'], normalize: lowercase, description: 'Default ANSI colour mode for kb output; an explicit --color flag overrides it and NO_COLOR is honoured. Unset behaves like auto.' },
   { name: 'KB_PAGER', kind: 'string', description: 'Pager command that opts human-readable kb search output into paging on a TTY (for example "less -R"); falls back to PAGER only once enabled.' },
   { name: 'KB_MAX_EXTRACTED_TEXT_BYTES', kind: 'integer', default: String(16 * 1024 * 1024), min: 1, description: 'Maximum extracted text size per file before KB_LARGE_FILE_POLICY applies.' },
-  { name: 'KB_LARGE_FILE_POLICY', kind: 'enum', values: ['skip', 'truncate', 'error'], default: 'skip', description: 'Action taken when a file exceeds the size or extracted-text limits: skip, truncate, or error.' },
+  { name: 'KB_LARGE_FILE_POLICY', kind: 'enum', values: ['skip', 'truncate', 'error'], default: 'skip', normalize: lowercase, description: 'Action taken when a file exceeds the size or extracted-text limits: skip, truncate, or error.' },
   { name: 'KB_REFRESH_QUIESCE_MS', kind: 'duration', default: '0', min: 0, description: 'Minimum file-modification age before a changed file is re-indexed on refresh, to avoid indexing mid-write.' },
   { name: 'KB_INGEST_ENABLED', kind: 'boolean', default: 'on', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Master switch for ingest and mutation tooling; when off, ingest-gated MCP tools are not registered.' },
   { name: 'KB_INGEST_SECRET_SCAN', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scans content during ingest and quarantines credential-shaped chunks before they are embedded.' },
@@ -224,7 +225,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
 
   { name: 'KB_QUERY_CACHE', kind: 'boolean', default: 'on', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: ['on', 'true', '1', 'yes', 'enabled'], description: 'Enables the query embedding cache.' },
   { name: 'KB_QUERY_CACHE_LRU_MAX', kind: 'integer', default: '256', min: 0, description: 'Maximum query-embedding entries retained in the process LRU; 0 disables the memory tier.' },
-  { name: 'KB_QUERY_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, description: 'Disk-size cap (MiB) for the persistent query-embedding cache.' },
+  { name: 'KB_QUERY_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, max: MAX_CACHE_DISK_MAX_MB, description: 'Disk-size cap (MiB) for the persistent query-embedding cache.' },
   { name: 'KB_QUERY_CACHE_SINGLE_FLIGHT', kind: 'boolean', default: 'off', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: ['on', 'true', '1', 'yes', 'enabled'], description: 'Coalesces concurrent identical query-embedding cache misses onto a single in-flight embedding call (single-flight), preventing duplicate embeds under a thundering herd. Opt-in; default-off preserves independent per-miss embedding.' },
   { name: 'EXTRACTION_TEXT_CACHE_DIR', kind: 'path', docDefault: '$FAISS_INDEX_PATH/extracted-text', emptyUsesDefault: true, defaultValue: (env) => { const root = effectiveValue(env, 'FAISS_INDEX_PATH'); return root === null ? null : path.join(root, 'extracted-text'); }, description: 'Directory for the extracted-text cache that kb cache inspects and prunes; overrides the default under $FAISS_INDEX_PATH. Empty or unset uses the default.' },
   { name: 'KB_EXTRACTION_CACHE_DISK_MAX_BYTES', kind: 'integer', default: '0', min: 0, description: 'Disk-size cap in bytes for the extracted-text cache under $FAISS_INDEX_PATH/extracted-text; on each write past the cap oldest entries are evicted. 0 (default) disables enforcement, leaving the cache unbounded.' },
@@ -235,7 +236,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_CONTEXTUAL_CONCURRENCY', kind: 'integer', default: '3', min: 1, max: 64, description: "Number of contextual-preface LLM calls issued in parallel during ingest; keep at or below the provider's concurrent-request quota (Ollama Cloud Pay-as-you-go/Pro allow 3; Max/Team allow 10)." },
   { name: 'KB_LLM_ENDPOINT', kind: 'url', protocols: ['http:', 'https:', 'mock:'], description: 'OpenAI-compatible LLM endpoint used by kb ask and contextual retrieval.' },
   { name: 'KB_LLM_MODEL', kind: 'string', description: 'Model name sent to the configured LLM endpoint for kb ask and contextual retrieval.' },
-  { name: 'KB_LLM_PROVIDER', kind: 'enum', values: ['local', 'openrouter'], default: 'local', description: 'LLM provider profile: a local OpenAI-compatible server or remote OpenRouter.' },
+  { name: 'KB_LLM_PROVIDER', kind: 'enum', values: ['local', 'openrouter'], default: 'local', normalize: lowercase, description: 'LLM provider profile: a local OpenAI-compatible server or remote OpenRouter.' },
   { name: 'KB_OPENROUTER_API_KEY', kind: 'secret', secret: true, description: 'API key authenticating LLM requests when KB_LLM_PROVIDER=openrouter.' },
   { name: 'OPENROUTER_API_KEY', kind: 'secret', secret: true, description: 'Fallback OpenRouter API key used when KB_OPENROUTER_API_KEY is unset.' },
   { name: 'KB_LLM_APP_TITLE', kind: 'string', default: 'knowledge-base-mcp', emptyUsesDefault: true, description: 'Value sent as the OpenRouter X-Title attribution header on LLM requests.' },
@@ -283,10 +284,10 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_INJECTION_GUARD_WRAP_OPEN', kind: 'string', description: 'Opening marker inserted before untrusted document content when wrapping is enabled.' },
   { name: 'KB_INJECTION_GUARD_WRAP_CLOSE', kind: 'string', description: 'Closing marker inserted after untrusted document content when wrapping is enabled.' },
   { name: 'KB_SHIELD', kind: 'enum', values: ['on', 'off'], default: 'on', description: 'Enables retrieval-time injection signal scanning; set exactly to off to omit injection_signals.' },
-  { name: 'KB_EDITOR_URI', kind: 'enum', values: ['vscode', 'cursor', 'file', 'none'], default: 'none', description: 'Editor deep-link scheme used for source links in results: vscode, cursor, file, or none.' },
+  { name: 'KB_EDITOR_URI', kind: 'enum', values: ['vscode', 'cursor', 'file', 'none'], default: 'none', normalize: lowercase, description: 'Editor deep-link scheme used for source links in results: vscode, cursor, file, or none.' },
   { name: 'FRONTMATTER_EXTRAS_WIRE_VISIBLE', kind: 'boolean', default: 'false', booleanValues: ['true', 'false'], truthyValues: ['true'], description: 'Exposes extra frontmatter fields in the retrieval and ask output payloads.' },
 
-  { name: 'KB_LOG_FORMAT', kind: 'enum', values: ['text', 'canonical', 'both'], default: 'both', description: 'Log output format: human text, structured canonical lines, or both.' },
+  { name: 'KB_LOG_FORMAT', kind: 'enum', values: ['text', 'canonical', 'both'], default: 'both', normalize: lowercase, description: 'Log output format: human text, structured canonical lines, or both.' },
   { name: 'LOG_LEVEL', kind: 'enum', values: ['debug', 'info', 'warn', 'error'], default: 'info', description: 'Minimum severity of emitted log records.' },
   { name: 'LOG_FILE', kind: 'path', description: 'Path to the runtime log file, also the default source read by kb logs and kb diagnose.' },
   { name: 'KB_LOG_MAX_BYTES', kind: 'integer', min: 1, description: 'Enables size-based LOG_FILE rotation when set to a positive byte cap.' },
@@ -344,7 +345,7 @@ export const CONFIG_SCHEMA: readonly ConfigSpec[] = [
   { name: 'KB_MCP_PROMPTS', kind: 'boolean', default: 'off', booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Advertises the MCP prompts capability with read-only KB prompt templates.' },
   { name: 'KB_ASK_REDACT_OUTBOUND', kind: 'boolean', docDefault: 'on when the LLM endpoint is remote (KB_LLM_PROVIDER=openrouter or a non-loopback KB_*_LLM_ENDPOINT/--endpoint URL); off for local', defaultValue: (env) => (resolveLlmOutboundRedactionDefaultFromEnv(env) ? 'on' : 'off'), booleanValues: YES_NO_BOOL_VALUES, truthyValues: YES_NO_TRUTHY_VALUES, description: 'Scrub secrets (via redactSecrets) from outbound LLM prompts (kb ask, relevance judge, contextual prefaces, query decomposition) before they are sent to a remote LLM. Defaults on for remote endpoints; set explicitly to scrub (or skip) on the local path.' },
   { name: 'KB_ASK_CACHE', kind: 'boolean', default: 'off', booleanValues: QUERY_CACHE_BOOL_VALUES, truthyValues: ['on', 'true', '1', 'yes', 'enabled'], description: 'Enables the opt-in kb ask / ask_knowledge answer cache keyed by query + retrieved-context fingerprint + embedding model + LLM profile. Invalidates implicitly when the retrieved context changes.' },
-  { name: 'KB_ASK_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, description: 'Disk-size cap (MiB) for the answer cache; oldest entries are evicted first on write.' },
+  { name: 'KB_ASK_CACHE_DISK_MAX_MB', kind: 'number', default: '64', min: 0.000001, max: MAX_CACHE_DISK_MAX_MB, description: 'Disk-size cap (MiB) for the answer cache; oldest entries are evicted first on write.' },
   // max 2^31-1: above Node's 32-bit setTimeout ceiling the delay overflows to 1ms (#889); resolveAskLlmTimeoutMs clamps to the same bound.
   { name: 'KB_ASK_LLM_TIMEOUT_MS', kind: 'duration', default: '120000', min: 1, max: 2_147_483_647, description: 'Per-call deadline for the primary kb ask / ask_knowledge answer-generation LLM call. On the streaming path the deadline re-arms per emitted token (idle-reset), so a long-but-progressing streamed answer is not cut off.' },
 
