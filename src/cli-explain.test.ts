@@ -517,6 +517,24 @@ describe('kb explain repro bundle', () => {
 
   const itOnPosix = process.platform === 'win32' ? it.skip : it;
 
+  itOnPosix('refuses a symlinked bundle directory without chmodding the target (#1598)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-explain-symlink-'));
+    try {
+      const victimDir = path.join(tempRoot, 'victim');
+      await fsp.mkdir(victimDir, { mode: 0o755 });
+      await fsp.chmod(victimDir, 0o755);
+      const bundleLink = path.join(tempRoot, 'bundle-link');
+      await fsp.symlink(victimDir, bundleLink, 'dir');
+
+      await expect(writeReproBundle(bundleLink, makeTrace(), sampleBundleResults(), false, true))
+        .rejects.toThrow(/symlink/i);
+      expect(modeOf(await fsp.stat(victimDir))).toBe('0755');
+      expect(await fsp.readdir(victimDir)).toEqual([]);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   itOnPosix('refuses an existing bundle directory with group/other permissions', async () => {
     const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-explain-bundle-'));
     try {

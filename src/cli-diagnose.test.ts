@@ -626,6 +626,49 @@ describe('runDiagnose --to-fixture mode (issue #977)', () => {
     }
   });
 
+  it('refuses symlinked --repro-bundle and --out directories without chmodding the target (#1598)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diagnose-symlink-dir-'));
+    try {
+      const targetDir = path.join(tempRoot, 'victim');
+      await fsp.mkdir(targetDir, { mode: 0o755 });
+      if (process.platform !== 'win32') await fsp.chmod(targetDir, 0o755);
+
+      const bundleLink = path.join(tempRoot, 'bundle-link');
+      const fixtureLink = path.join(tempRoot, 'fixture-link');
+      await fsp.symlink(targetDir, bundleLink, 'dir');
+      await fsp.symlink(targetDir, fixtureLink, 'dir');
+
+      const logFile = path.join(tempRoot, 'kb.log');
+      const { deps: diagDeps, stderr: diagStderr } = depsFor({
+        [logFile]: canonical({ request_id: 'req-sym' }),
+      });
+      const diagCode = await runDiagnose(
+        ['--request-id=req-sym', `--repro-bundle=${bundleLink}`, `--file=${logFile}`, '--force'],
+        diagDeps,
+      );
+      expect(diagCode).toBe(1);
+      expect(diagStderr.join('')).toMatch(/symlink/i);
+
+      const srcBundle = path.join(tempRoot, 'src-bundle');
+      const { deps: fixDeps, stderr: fixStderr } = depsFor(bundleFiles(srcBundle, [
+        { rank: 1, score: 0.1, source: 's', relative_path: 'ops/a.md', knowledge_base: 'ops', in_topk: true, frontmatter: {} },
+      ]));
+      const fixCode = await runDiagnose(
+        [`--to-fixture=${srcBundle}`, `--out=${fixtureLink}`, '--force'],
+        fixDeps,
+      );
+      expect(fixCode).toBe(1);
+      expect(fixStderr.join('')).toMatch(/symlink/i);
+
+      if (process.platform !== 'win32') {
+        expect(((await fsp.stat(targetDir)).mode & 0o777).toString(8).padStart(4, '0')).toBe('0755');
+      }
+      expect(await fsp.readdir(targetDir)).toEqual([]);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('errors when there are no usable candidate hits', async () => {
     const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-tofixture-'));
     try {

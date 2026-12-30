@@ -954,13 +954,21 @@ function formatFixtureMarkdownResult(manifest: FixtureManifest): string {
   ].join('\n');
 }
 
+async function assertNotSymlinkDirectory(dirPath: string): Promise<import('fs').Stats> {
+  const st = await fsp.lstat(dirPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`${dirPath} is a symlink; refusing to use a symlink as an output directory`);
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`${dirPath} exists and is not a directory`);
+  }
+  return st;
+}
+
 async function ensurePrivateFixtureDirectory(fixtureDir: string, force: boolean): Promise<void> {
   const posixPermissions = process.platform !== 'win32';
   try {
-    const existing = await fsp.stat(fixtureDir);
-    if (!existing.isDirectory()) {
-      throw new Error(`${fixtureDir} exists and is not a directory`);
-    }
+    const existing = await assertNotSymlinkDirectory(fixtureDir);
     if (posixPermissions && (existing.mode & UNSAFE_DIR_MODE_MASK) !== 0 && !force) {
       throw new Error(
         `${fixtureDir} exists with unsafe permissions ${formatMode(existing.mode)}; ` +
@@ -971,6 +979,7 @@ async function ensurePrivateFixtureDirectory(fixtureDir: string, force: boolean)
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     await fsp.mkdir(fixtureDir, { recursive: true, mode: PRIVATE_DIR_MODE });
   }
+  await assertNotSymlinkDirectory(fixtureDir);
   if (posixPermissions) await fsp.chmod(fixtureDir, PRIVATE_DIR_MODE);
   await assertFixtureDirectoryHasOnlyFixtureFiles(fixtureDir);
   await clearExistingFixtureFiles(fixtureDir);
@@ -1000,12 +1009,23 @@ async function clearExistingFixtureFiles(fixtureDir: string): Promise<void> {
   await fsp.rm(path.join(fixtureDir, FIXTURE_CORPUS_DIR), { recursive: true, force: true });
 }
 
+async function writePrivateFileNoFollow(filePath: string, body: string): Promise<void> {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fsp.open(filePath, flags, PRIVATE_FILE_MODE);
+  try {
+    await handle.writeFile(body, 'utf-8');
+    if (process.platform !== 'win32') await handle.chmod(PRIVATE_FILE_MODE);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writePrivateNestedFile(baseDir: string, relativePath: string, body: string): Promise<void> {
   const filePath = path.join(baseDir, relativePath);
   const parent = path.dirname(filePath);
   await fsp.mkdir(parent, { recursive: true, mode: PRIVATE_DIR_MODE });
-  await fsp.writeFile(filePath, body, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
-  if (process.platform !== 'win32') await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+  await assertNotSymlinkDirectory(parent);
+  await writePrivateFileNoFollow(filePath, body);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1171,10 +1191,7 @@ async function ensurePrivateDiagnoseDirectory(
 ): Promise<void> {
   const posixPermissions = process.platform !== 'win32';
   try {
-    const existing = await fsp.stat(bundleDir);
-    if (!existing.isDirectory()) {
-      throw new Error(`${bundleDir} exists and is not a directory`);
-    }
+    const existing = await assertNotSymlinkDirectory(bundleDir);
     if (posixPermissions && (existing.mode & UNSAFE_DIR_MODE_MASK) !== 0 && !forceUnsafeExistingDirectory) {
       throw new Error(
         `${bundleDir} exists with unsafe permissions ${formatMode(existing.mode)}; ` +
@@ -1185,6 +1202,7 @@ async function ensurePrivateDiagnoseDirectory(
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     await fsp.mkdir(bundleDir, { recursive: true, mode: PRIVATE_DIR_MODE });
   }
+  await assertNotSymlinkDirectory(bundleDir);
   if (posixPermissions) await fsp.chmod(bundleDir, PRIVATE_DIR_MODE);
   await assertDiagnoseDirectoryHasOnlyBundleFiles(bundleDir);
   await clearExistingDiagnoseBundleFiles(bundleDir);
@@ -1215,9 +1233,7 @@ async function clearExistingDiagnoseBundleFiles(bundleDir: string): Promise<void
 }
 
 async function writePrivateUtf8File(bundleDir: string, relativePath: string, body: string): Promise<void> {
-  const filePath = path.join(bundleDir, relativePath);
-  await fsp.writeFile(filePath, body, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
-  if (process.platform !== 'win32') await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+  await writePrivateFileNoFollow(path.join(bundleDir, relativePath), body);
 }
 
 function formatMarkdownResult(manifest: DiagnoseManifest): string {
