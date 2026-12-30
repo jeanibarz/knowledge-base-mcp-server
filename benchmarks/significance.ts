@@ -366,9 +366,12 @@ export function wildClusterBootstrap(
   }
   const clusterGroups = [...clusterIndexes.values()];
   const residuals = deltas.map((d) => d - meanDelta);
+  const deltaScale = deltas.reduce((max, d) => Math.max(max, Math.abs(d)), 0);
+  // Guard near-zero relative SE from IEEE-754 cancellation (e.g. 0.3 vs 0.4 - 5*0.02).
+  const zeroTol = deltaScale * Math.max(1, n) * Number.EPSILON * 16;
   const seObserved = clusterRobustStdError(deltas, meanDelta, clusterGroups, n);
-  const tObserved = seObserved === 0
-    ? meanDelta === 0 ? 0 : Math.sign(meanDelta) * Infinity
+  const tObserved = seObserved <= zeroTol
+    ? Math.abs(meanDelta) <= zeroTol ? 0 : Math.sign(meanDelta) * Infinity
     : meanDelta / seObserved;
 
   const random = mulberry32(seed >>> 0);
@@ -382,7 +385,10 @@ export function wildClusterBootstrap(
     }
     const starMean = mean(starDeltas);
     const starSe = clusterRobustStdError(starDeltas, starMean, clusterGroups, n);
-    const tStar = starSe === 0 ? 0 : (starMean - meanDelta) / starSe;
+    const starDiff = starMean - meanDelta;
+    const tStar = starSe <= zeroTol
+      ? Math.abs(starDiff) <= zeroTol ? 0 : Math.sign(starDiff) * Infinity
+      : starDiff / starSe;
     if (Math.abs(tStar) >= absObserved) extreme += 1;
   }
 

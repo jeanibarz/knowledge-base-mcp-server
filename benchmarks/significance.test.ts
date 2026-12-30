@@ -282,6 +282,31 @@ describe('wildClusterBootstrap', () => {
     expect(zeroWild.tStatistic).toBe(0);
     expect(zeroWild.pValue).toBe(1);
   });
+
+  it('treats starSe === 0 with non-zero numerator as ±Infinity consistently across IEEE-754 rounding (#1604)', () => {
+    const exact: PairedSample[] = [
+      { queryId: 'a0', baseline: 0, current: 0.3, delta: 0.3, cluster: 'c1' },
+      { queryId: 'a1', baseline: 0, current: 0.3, delta: 0.3, cluster: 'c1' },
+      { queryId: 'b0', baseline: 0, current: 0.5, delta: 0.5, cluster: 'c2' },
+      { queryId: 'b1', baseline: 0, current: 0.5, delta: 0.5, cluster: 'c2' },
+    ];
+    const rounded = 0.4 + (-5) * 0.02;
+    const loop: PairedSample[] = [
+      { queryId: 'a0', baseline: 0, current: rounded, delta: rounded, cluster: 'c1' },
+      { queryId: 'a1', baseline: 0, current: rounded, delta: rounded, cluster: 'c1' },
+      { queryId: 'b0', baseline: 0, current: 0.5, delta: 0.5, cluster: 'c2' },
+      { queryId: 'b1', baseline: 0, current: 0.5, delta: 0.5, cluster: 'c2' },
+    ];
+    const exactRes = compareSamples(exact, { clusterByDataset: true });
+    const loopRes = compareSamples(loop, { clusterByDataset: true });
+    // With 2 balanced clusters, 2 of 4 Rademacher draws yield constant starDeltas
+    // (starSe = 0, |starMean - meanDelta| = 0.1 > 0 -> |t*| = Infinity), so p ≈ 0.5.
+    expect(exactRes.wildCluster!.pValue).toBeGreaterThan(0.45);
+    expect(exactRes.wildCluster!.pValue).toBeLessThan(0.55);
+    expect(loopRes.wildCluster!.pValue).toBe(exactRes.wildCluster!.pValue);
+    expect(exactRes.verdict).toBe('no-significant-change');
+    expect(loopRes.verdict).toBe('no-significant-change');
+  });
 });
 
 describe('adjustPValues — multiple-comparison correction', () => {
