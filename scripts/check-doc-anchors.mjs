@@ -193,7 +193,7 @@ export function extractAnchors(content, docRelPath = '<memory>') {
       const closeMatch = line.match(FENCE_CLOSE_RE);
       if (
         closeMatch &&
-        closeMatch[1].length <= Math.max(3, fence.indent.length) &&
+        indentColumns(closeMatch[1]) <= Math.max(3, indentColumns(fence.indent)) &&
         closeMatch[2][0] === fence.char &&
         closeMatch[2].length >= fence.length
       ) {
@@ -265,6 +265,14 @@ export function extractAnchors(content, docRelPath = '<memory>') {
   }
 
   return anchors;
+}
+
+function indentColumns(ws) {
+  let col = 0;
+  for (const ch of ws) {
+    col += ch === '\t' ? 4 - (col % 4) : 1;
+  }
+  return col;
 }
 
 function stripAnchorSuffix(raw) {
@@ -417,11 +425,11 @@ function findClassBodyLineRange(lines, startLineNo) {
         opened = true;
       } else if (ch === '}' && opened) {
         depth -= 1;
-        if (depth === 0) return { startIdx: startLineNo, endIdx: i };
+        if (depth === 0) return { startIdx: startLineNo, endIdx: i + 1 };
       }
     }
   }
-  return opened ? { startIdx: startLineNo, endIdx: lines.length - 1 } : null;
+  return opened ? { startIdx: startLineNo, endIdx: lines.length } : null;
 }
 
 function matchingLineNumbers(lines, patterns) {
@@ -525,6 +533,11 @@ async function runSelfTest() {
           'export class First {',
           '  onFirst(): string { return "}"; }',
           '}',
+          'export class SameLine {',
+          '  tail(): void {} }',
+          'export class Unclosed {',
+          '  head(): void {}',
+          '  last(): void {}',
           'export class Second {',
           '  onlyOnSecond(): void {}',
           '}',
@@ -539,18 +552,37 @@ async function runSelfTest() {
           '<!-- anchor-check: off -->',
           '```',
           '````',
+          '```md',
+          '\t```',
+          'src/a.ts:999',
+          '```',
           'Valid: `src/a.ts::First.onFirst`.',
+          'Valid same-line: `src/a.ts::SameLine.tail`.',
+          'Valid unclosed: `src/a.ts::Unclosed.last`.',
           'Invalid: `src/a.ts::First.onlyOnSecond`.',
           'Invalid line: `src/a.ts:99`.',
         ].join('\n'),
       );
       const report2 = await checkDocAnchors({ root: tmp2 });
-      assert.equal(report2.totals.anchorsChecked, 3);
+      assert.equal(report2.totals.anchorsChecked, 5);
       assert.equal(report2.totals.failures, 2);
       assert.deepEqual(
         report2.failures.map((f) => f.status).sort((a, b) => a.localeCompare(b)),
         ['MISSING_SYMBOL', 'RANGE_EXCEEDS_FILE'],
       );
+      // Verify EOF unclosed class includes its final line.
+      const tmp3 = await fs.mkdtemp(path.join(os.tmpdir(), 'doc-anchor-unclosed-'));
+      try {
+        await fs.mkdir(path.join(tmp3, 'src'), { recursive: true });
+        await fs.mkdir(path.join(tmp3, 'docs'), { recursive: true });
+        await fs.writeFile(path.join(tmp3, 'src', 'u.ts'), 'export class U {\n  a(): void {}\n  b(): void {}');
+        await fs.writeFile(path.join(tmp3, 'docs', 'u.md'), 'Valid: `src/u.ts::U.b`.\n');
+        const report3 = await checkDocAnchors({ root: tmp3 });
+        assert.equal(report3.totals.anchorsChecked, 1);
+        assert.equal(report3.totals.failures, 0);
+      } finally {
+        await fs.rm(tmp3, { recursive: true, force: true });
+      }
     } finally {
       await fs.rm(tmp2, { recursive: true, force: true });
     }
