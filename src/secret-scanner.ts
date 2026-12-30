@@ -69,7 +69,7 @@ const SECRET_PATTERNS: ReadonlyArray<{
   },
   { category: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
   { category: 'ssh_private_key', pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
-  { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/([^/\s:@]+):([^/\s@]+)@([^/\s:?#]*)/gi },
+  { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/([^/\s:@]*):([^/\s@]+)@([^/\s:?#]*)/gi },
   {
     category: 'authorization_header',
     pattern: /\bAuthorization\s*:\s*Basic\s+([^\s"'`,;]+)/gi,
@@ -244,7 +244,7 @@ function shouldSkipSecretMatch(category: SecretFindingCategory, match: RegExpMat
     if (isPlaceholderTemplateOrLiteral(password)) return true;
     return (
       isPlaceholderCredentialWord(password) &&
-      (isPlaceholderUser(user) || isPlaceholderHost(host))
+      ((user.length > 0 && isPlaceholderUser(user)) || isPlaceholderHost(host))
     );
   }
   if (category === 'authorization_header') {

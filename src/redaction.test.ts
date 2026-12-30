@@ -1182,4 +1182,13 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(redactSecrets('BeArEr xK9mP2qR7tW4vZ8nL3bC99').text).toBe('BeArEr [REDACTED]');
     expect(redactSecrets('the bearer of good news').text).toBe('the bearer of good news');
   });
+
+  it('redacts and detects password-only credential URLs with empty username (#1592)', () => {
+    const redisUri = 'redis://:s3cr3tP4ssw0rd@redis.internal:6379/0';
+    expect(detectSecretsInText(redisUri).map((f) => f.category)).toContain('credential_url');
+    expect(redactSecrets(redisUri).text).toBe('redis://[REDACTED]@redis.internal:6379/0');
+    const gitUri = 'https://:tok_abc123def456@github.com/org/repo.git';
+    expect(detectSecretsInText(gitUri).map((f) => f.category)).toContain('credential_url');
+    expect(redactSecrets(gitUri).text).toBe('https://[REDACTED]@github.com/org/repo.git');
+  });
 });

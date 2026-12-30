@@ -822,7 +822,8 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // password stay unbounded because `@` is mandatory and both classes
     // exclude `/`, so adversarial runs still terminate quickly — and a
     // long password (300+ chars) must keep redacting as on main.
-    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+    // Issue #1592 — allow empty username per RFC 3986 (`redis://:pass@host`).
+    /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@]*):([^/\s@]+)@/gi,
     (_match, scheme) => `${scheme}${REDACTION_PLACEHOLDER}@`,
   );
   apply(
