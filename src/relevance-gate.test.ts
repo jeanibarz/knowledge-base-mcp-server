@@ -284,6 +284,29 @@ describe('relevance gate', () => {
     expect(vetoed.verdict.judge.reason).toContain('vetoed');
   });
 
+  it('does not replay a cached empty verdict across lexical evidence changes', async () => {
+    const rows = [candidate('/kb/cache.md', 0, 0.2, 'deployment rollback')];
+    const input = {
+      query: 'same query lexical cache',
+      taskContext: 'please answer a deployment rollback question with precise operational context',
+      candidates: rows,
+      config: config({ emptyVerdictEnabled: true }),
+      fetchImpl: fakeFetchJson('{"overall":"no-relevant-context","verdicts":[]}'),
+    };
+
+    const empty = await applyRelevanceGate(input);
+    expect(empty.results).toEqual([]);
+    expect(empty.verdict.state).toBe('no-relevant-context');
+
+    const vetoed = await applyRelevanceGate({
+      ...input,
+      lexicalHitIds: new Set([idOf(rows[0])]),
+    });
+    expect(vetoed.results).toEqual(rows);
+    expect(vetoed.verdict.state).toBe('injected');
+    expect(vetoed.verdict.judge.reason).toContain('vetoed');
+  });
+
   it('does not collide across \\0 boundaries between query and taskContext (#1594)', async () => {
     const rows = [candidate('/kb/framing-gate.md', 0, 0.2, 'deployment rollback')];
     const judgeFetch = fakeFetchJson('{"overall":"relevant","verdicts":[{"id":"/kb/framing-gate.md#0","decision":"keep","reason":"ok"}]}');
