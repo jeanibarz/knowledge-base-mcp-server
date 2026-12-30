@@ -1191,4 +1191,22 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(detectSecretsInText(gitUri).map((f) => f.category)).toContain('credential_url');
     expect(redactSecrets(gitUri).text).toBe('https://[REDACTED]@github.com/org/repo.git');
   });
+
+  it('redacts quoted Authorization headers and bare-CR truncated PEM blocks (#1606)', () => {
+    expect(redactSecrets('Authorization: Bearer "xK9mP2qR7tW4vZ8nL3bC"').text).toBe(
+      'Authorization: Bearer "[REDACTED]"',
+    );
+    expect(redactSecrets('Authorization: Basic "dXNlcjpwYXNzMTIz"').text).toBe(
+      'Authorization: Basic "[REDACTED]"',
+    );
+    expect(redactSecrets("Authorization: Token 'xK9mP2qR7tW4vZ8nL3bC'").text).toBe(
+      "Authorization: Token '[REDACTED]'",
+    );
+    expect(
+      redactSecrets('-----BEGIN RSA PRIVATE KEY-----\rMIIEpAIBAAKCAQEA1234567890').text, // pragma: allowlist secret gitleaks:allow
+    ).toBe('[REDACTED]');
+    expect(
+      redactSecrets('-----BEGIN RSA PRIVATE KEY-----\rProc-Type: 4,ENCRYPTED\rMIIEpAIBAAKCAQEA1234567890').text, // pragma: allowlist secret gitleaks:allow
+    ).toBe('[REDACTED]');
+  });
 });

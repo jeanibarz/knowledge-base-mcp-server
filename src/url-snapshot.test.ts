@@ -420,4 +420,20 @@ describe('buildSnapshotNote', () => {
     });
     expect(parsed(note).fm.source_url).toBe(url);
   });
+
+  it('redacts URL credentials from UrlSnapshotError messages (#1606)', async () => {
+    const secretUrl = 'http://admin:s3cr3tP4ss@127.0.0.1:1/missing';
+    const fetchOnce = async (url: string): Promise<RawHttpResponse> =>
+      res({ url, status: 404 });
+    await expect(followRedirectChain(secretUrl, fetchOnce, 3)).rejects.toThrow(
+      'fetch failed: HTTP 404 from http://127.0.0.1:1/missing',
+    );
+    await expect(
+      followRedirectChain(
+        secretUrl,
+        async (url) => res({ url, status: 302, headers: { location: '/next' } }),
+        0,
+      ),
+    ).rejects.toThrow('too many redirects (limit 0) starting from http://127.0.0.1:1/missing');
+  });
 });

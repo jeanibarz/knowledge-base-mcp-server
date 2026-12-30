@@ -432,11 +432,12 @@ async function loadIpynb(filePath: string, options: LoadFileOptions = {}): Promi
 
   if (limits.policy === 'truncate') {
     // A truncated notebook is no longer valid JSON, so parsing the prefix
-    // would throw. Read the whole file (still bounded by the byte limits) and
-    // bound the formatted text afterwards, matching the delimited-table path.
+    // would throw. Read up to maxFileBytes (matching loadHtml) so dropped
+    // binary payloads do not truncate JSON mid-file, then bound the formatted
+    // text afterwards (#1606).
     const raw = await readUtf8Prefix(
       filePath,
-      Math.min(size, limits.maxFileBytes, limits.maxExtractedTextBytes),
+      Math.min(size, limits.maxFileBytes),
     );
     return applyExtractedTextLimit(filePath, safeFormatNotebook(raw, filePath));
   }

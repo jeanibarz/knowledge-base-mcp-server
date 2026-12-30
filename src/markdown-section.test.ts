@@ -34,4 +34,10 @@ describe('markdown-section (#1518)', () => {
     expect(spliced).toBe('## Notes\n\nFirst line.\n\nLine A\nLine B\n');
     expect(spliced).not.toContain('\r');
   });
+
+  it('preserves bare-CR line endings and inserts before the next heading (#1606)', () => {
+    const doc = '## One\rline\r## Two\rbody\r';
+    const result = appendSectionInDocument(doc, { level: 2, text: 'One' }, 'INSERTED');
+    expect(result.content).toBe('## One\rline\r\rINSERTED\r\r## Two\rbody\r');
+  });
 });

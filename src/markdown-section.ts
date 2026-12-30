@@ -174,8 +174,8 @@ export function locateSection(body: string, spec: HeadingSpec, opts: LocateOptio
   }
 
   // Find the next heading at the same OR shallower level after `chosen`.
-  // That's where this section ends.
-  const lineCount = body.split(/\r?\n/).length;
+  // That's where this section ends. Split on CR/LF/CRLF to match mdast line numbering (#1606).
+  const lineCount = body.split(/\r\n|\r|\n/).length;
   let splitLineIndex = lineCount;
   for (const h of headings) {
     if (h.line <= chosen.line) continue;
@@ -198,8 +198,8 @@ export function locateSection(body: string, spec: HeadingSpec, opts: LocateOptio
  * The returned body always ends with a newline — even if the input did not.
  */
 export function spliceAppend(body: string, splitLineIndex: number, newContent: string): string {
-  const eol = body.includes('\r\n') ? '\r\n' : '\n';
-  const lines = body.split(/\r?\n/);
+  const eol = body.includes('\r\n') ? '\r\n' : body.includes('\r') ? '\r' : '\n';
+  const lines = body.split(/\r\n|\r|\n/);
 
   let lastContent = splitLineIndex - 1;
   while (lastContent >= 0 && lines[lastContent].trim() === '') {
@@ -211,7 +211,7 @@ export function spliceAppend(body: string, splitLineIndex: number, newContent: s
     firstAfter++;
   }
 
-  const newLines = newContent.split(/\r?\n/);
+  const newLines = newContent.split(/\r\n|\r|\n/);
   let nlStart = 0;
   let nlEnd = newLines.length - 1;
   while (nlStart <= nlEnd && newLines[nlStart].trim() === '') nlStart++;

@@ -214,10 +214,10 @@ const PEM_TOKEN_RE = new RegExp(`(${PEM_BEGIN_SOURCE})|(${PEM_END_SOURCE})`, 'g'
 // Support encrypted PEM headers (`Proc-Type:` / `DEK-Info:`) plus optional
 // indentation and markdown blockquote prefixes on truncated PEM bodies (#1501).
 const PEM_LINE_PREFIX = String.raw`[ \t]*(?:>[ \t]?)*`;
-const PEM_HEADER_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}(?:Proc-Type|DEK-Info)[ \t]*:[^\r\n]*`;
-const PEM_BASE64_LINE = String.raw`\r?\n${PEM_LINE_PREFIX}[A-Za-z0-9+/=]{16,}`;
+const PEM_HEADER_LINE = String.raw`(?:\r\n|\r|\n)${PEM_LINE_PREFIX}(?:Proc-Type|DEK-Info)[ \t]*:[^\r\n]*`;
+const PEM_BASE64_LINE = String.raw`(?:\r\n|\r|\n)${PEM_LINE_PREFIX}[A-Za-z0-9+/=]{16,}`;
 const PEM_TRUNCATED_BODY_RE = new RegExp(
-  `[ \t]*(?:(?:${PEM_HEADER_LINE})+(?:\\r?\\n${PEM_LINE_PREFIX}(?=\\r?\\n|$))*(?:${PEM_BASE64_LINE})*|(?:${PEM_BASE64_LINE})+)`,
+  `[ \t]*(?:(?:${PEM_HEADER_LINE})+(?:(?:\\r\\n|\\r|\\n)${PEM_LINE_PREFIX}(?=[\\r\\n]|$))*(?:${PEM_BASE64_LINE})*|(?:${PEM_BASE64_LINE})+)`,
   'y',
 );
 
@@ -828,8 +828,13 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
   );
   apply(
     'authorization_header',
-    /\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"'`,;]+)/gi,
-    (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
+    // Preserve outer quotes when tokens are quoted (e.g. Authorization: Bearer "..."),
+    // matching secret-scanner.ts (#1606).
+    /\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?:(["'])((?:\\.|(?!\2)[^\\\r\n])+)\2|([^\s"'`,;]+))/gi,
+    (_match, prefix, quote) =>
+      quote
+        ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}`
+        : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'cookie_header',

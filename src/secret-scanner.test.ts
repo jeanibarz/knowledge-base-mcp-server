@@ -404,4 +404,14 @@ describe('ingest secret scanner', () => {
     expect(detectSecretsInText('redis://:password@localhost:6379/0')).toEqual([]);
     expect(detectSecretsInText('redis://:<password>@redis.internal:6379/0')).toEqual([]);
   });
+
+  it('detects quoted Authorization: Basic header tokens (#1606)', () => {
+    expect(detectSecretsInText('Authorization: Basic "dXNlcjpwYXNzMTIz"').map((f) => f.category)).toContain(
+      'authorization_header',
+    );
+    expect(detectSecretsInText("Authorization: Basic 'dXNlcjpwYXNzMTIz'").map((f) => f.category)).toContain(
+      'authorization_header',
+    );
+    expect(detectSecretsInText('Authorization: Basic "base64-encoded-credentials"')).toEqual([]);
+  });
 });

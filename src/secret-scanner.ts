@@ -72,7 +72,7 @@ const SECRET_PATTERNS: ReadonlyArray<{
   { category: 'credential_url', pattern: /\b[a-z][a-z0-9+.-]{0,30}:\/\/([^/\s:@]*):([^/\s@]+)@([^/\s:?#]*)/gi },
   {
     category: 'authorization_header',
-    pattern: /\bAuthorization\s*:\s*Basic\s+([^\s"'`,;]+)/gi,
+    pattern: /\bAuthorization\s*:\s*Basic\s+(?:(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1|([^\s"'`,;]+))/gi,
   },
   { category: 'cookie_header', pattern: /^[ \t]*(?:Cookie|Set-Cookie)\s*:\s*(\S[^\r\n]*)/gim },
   { category: 'bearer_token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi, entropyCheck: true },
@@ -248,7 +248,7 @@ function shouldSkipSecretMatch(category: SecretFindingCategory, match: RegExpMat
     );
   }
   if (category === 'authorization_header') {
-    const token = match[1] ?? '';
+    const token = match[2] ?? match[3] ?? '';
     if (!/^[A-Za-z0-9+/=_-]{8,}$/.test(token)) return true;
     if (isPlaceholderTemplateOrLiteral(token)) return true;
     if (/placeholder|example|redacted|base64|credentials|encoded|your[-_]/i.test(token)) return true;

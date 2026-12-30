@@ -83,8 +83,16 @@ describe('parseFrontmatterStrict compatibility', () => {
     });
   });
 
-  it('continues rejecting comment-only frontmatter on mutation paths', () => {
-    expect(() => parseFrontmatterStrict('---\n# comment\n---\nbody\n'))
+  it('accepts comment-only frontmatter as an empty mapping (#1606)', () => {
+    expect(parseFrontmatterStrict('---\n# comment\n---\nbody\n')).toEqual({
+      frontmatter: {},
+      body: 'body\n',
+      hasFence: true,
+    });
+  });
+
+  it('still rejects malformed YAML in strict mode', () => {
+    expect(() => parseFrontmatterStrict('---\ntags: [unterminated\n---\nbody\n'))
       .toThrow('malformed frontmatter');
   });
 });
