@@ -7397,3 +7397,130 @@ describe('FaissIndexManager empty rebuild failure preservation (#1560)', () => {
     }
   });
 });
+
+describe('FaissIndexManager requiresFullRebuild empty handling (#1587)', () => {
+  it('purges the stale persisted index when requiresFullRebuild empties or makes the sole file frontmatter-only', async () => {
+    for (const [label, emptyContent] of [
+      ['emptied', ''],
+      ['frontmatter-only', '---\ntitle: Empty\n---\n'],
+    ] as const) {
+      const tempDir = await makeTempDir(`kb-faiss-full-rebuild-empty-${label}-`);
+      const kbDir = path.join(tempDir, 'kb');
+      const defaultKb = path.join(kbDir, 'default');
+      await fsp.mkdir(defaultKb, { recursive: true });
+      const docPath = path.join(defaultKb, 'note.md');
+      await fsp.writeFile(docPath, '# Secret Banana Fact\n\nSecret banana fact content goes here.\n', 'utf-8');
+      const faissDir = path.join(tempDir, '.faiss');
+
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+      process.env.FAISS_INDEX_PATH = faissDir;
+      process.env.EMBEDDING_PROVIDER = 'huggingface';
+      process.env.HUGGINGFACE_API_KEY = 'test-key';
+      delete process.env.KB_REFRESH_QUIESCE_MS;
+
+      jest.resetModules();
+      const { FaissIndexManager } = await import('./FaissIndexManager.js');
+      const manager = new FaissIndexManager();
+      await manager.initialize();
+      await manager.updateIndex();
+      expect(manager.hasLoadedIndex).toBe(true);
+      await expect(fsp.lstat(path.join(modelDirIn(faissDir), 'index'))).resolves.toBeDefined();
+
+      // Trigger non-append requiresFullRebuild that yields zero replacement chunks.
+      await fsp.writeFile(docPath, emptyContent, 'utf-8');
+      await manager.updateIndex();
+      expect(manager.getLastIndexUpdateSummary()).toMatchObject({
+        status: 'success',
+        failure_count: 0,
+      });
+      expect(manager.hasLoadedIndex).toBe(false);
+      await expect(fsp.lstat(path.join(modelDirIn(faissDir), 'index'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Restarting must not serve stale vectors from disk.
+      const restarted = new FaissIndexManager();
+      await restarted.initialize();
+      expect(restarted.hasLoadedIndex).toBe(false);
+
+      // Subsequent updateIndex stays clean instead of repeating a broken rebuild cycle.
+      await restarted.updateIndex();
+      expect(restarted.getLastIndexUpdateSummary()).toMatchObject({
+        status: 'success',
+        failure_count: 0,
+      });
+      expect(restarted.hasLoadedIndex).toBe(false);
+      await expect(fsp.lstat(path.join(modelDirIn(faissDir), 'index'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  });
+
+  it('rolls back to the persisted index when requiresFullRebuild yields no replacement documents due to Loop 2 failure', async () => {
+    for (const [label, unlinkOnSecondLoad] of [
+      ['io-error', false],
+      ['unlinked-between-loops', true],
+    ] as const) {
+      const tempDir = await makeTempDir(`kb-faiss-full-rebuild-fail-${label}-`);
+      const kbDir = path.join(tempDir, 'kb');
+      const defaultKb = path.join(kbDir, 'default');
+      await fsp.mkdir(defaultKb, { recursive: true });
+      const docPath = path.join(defaultKb, 'note.md');
+      await fsp.writeFile(docPath, '# Secret Banana Fact\n\nOriginal banana content.\n', 'utf-8');
+      const faissDir = path.join(tempDir, '.faiss');
+
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbDir;
+      process.env.FAISS_INDEX_PATH = faissDir;
+      process.env.EMBEDDING_PROVIDER = 'huggingface';
+      process.env.HUGGINGFACE_API_KEY = 'test-key';
+      delete process.env.KB_REFRESH_QUIESCE_MS;
+
+      let failSecondLoad = false;
+      let loadCallsSinceEdit = 0;
+      jest.resetModules();
+      const actualLoaders = jest.requireActual<typeof import('./loaders.js')>('./loaders.js');
+      jest.doMock('./loaders.js', () => ({
+        ...actualLoaders,
+        loadFile: jest.fn(async (filePath: string) => {
+          if (failSecondLoad && filePath === docPath) {
+            loadCallsSinceEdit += 1;
+            if (loadCallsSinceEdit === 2) {
+              if (unlinkOnSecondLoad) {
+                await fsp.unlink(docPath);
+                throw Object.assign(new Error(`ENOENT: no such file or directory, open '${filePath}'`), { code: 'ENOENT' });
+              }
+              throw Object.assign(new Error(`EIO: i/o error, read '${filePath}'`), { code: 'EIO' });
+            }
+          }
+          return actualLoaders.loadFile(filePath);
+        }),
+      }));
+
+      try {
+        const { FaissIndexManager } = await import('./FaissIndexManager.js');
+        const manager = new FaissIndexManager();
+        await manager.initialize();
+        await manager.updateIndex();
+        expect(manager.hasLoadedIndex).toBe(true);
+
+        // Non-append edit forces requiresFullRebuild in Loop 1, then fails in Loop 2.
+        await fsp.writeFile(docPath, '# Replaced Title\n\nCompletely rewritten content.\n', 'utf-8');
+        failSecondLoad = true;
+        await manager.updateIndex();
+
+        expect(manager.getLastIndexUpdateSummary()).toMatchObject({
+          status: 'partial',
+          failure_count: 1,
+          index_mutated: false,
+        });
+        expect(manager.hasLoadedIndex).toBe(true);
+        await expect(fsp.lstat(path.join(modelDirIn(faissDir), 'index'))).resolves.toBeDefined();
+        expect(loadMock).toHaveBeenCalled();
+        // Does not throw INDEX_NOT_INITIALIZED (MockFaissStore.load returns an empty mock store).
+        await expect(manager.similaritySearch('banana', 1, Number.POSITIVE_INFINITY)).resolves.toEqual([]);
+        if (!unlinkOnSecondLoad) {
+          await expect(fsp.stat(path.join(defaultKb, '.index', 'note.md'))).resolves.toBeDefined();
+        }
+      } finally {
+        jest.dontMock('./loaders.js');
+        jest.resetModules();
+      }
+    }
+  });
+});

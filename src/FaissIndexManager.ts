@@ -1251,6 +1251,7 @@ export class FaissIndexManager {
         semanticRecord.extrasWireVisible === FRONTMATTER_EXTRAS_WIRE_VISIBLE;
       let semanticBackfillIncomplete = false;
       let requiresFullRebuild = false;
+      let hadIndexBeforeFullRebuild = false;
       const successfulIndexedFiles: Array<{ knowledgeBasePath: string; relativePath: string }> = [];
       const fsConcurrency = resolveFsConcurrency();
 
@@ -1470,7 +1471,7 @@ export class FaissIndexManager {
         await this.purgeStaleSidecars(rebuildReason);
       }
       if (requiresFullRebuild) {
-        const hadIndexBeforeFullRebuild = this.faissIndex !== null;
+        hadIndexBeforeFullRebuild = this.faissIndex !== null;
         const deferredCountBeforeFullRebuild = deferredNonQuiescentPaths.size;
         markIndexMutated();
         this.faissIndex = null;
@@ -1767,6 +1768,21 @@ export class FaissIndexManager {
             });
             await progress.reportIndexed(entry.filePath);
           }
+        }
+      }
+
+      if (hadIndexBeforeFullRebuild && this.faissIndex === null) {
+        if (runSummary.failure_count > 0 || deferredNonQuiescentPaths.size > 0) {
+          await this.reloadPersistedIndex();
+          runSummary.index_mutated = false;
+          shouldPurgePersistedIndexIfEmpty = false;
+          skipFreshnessManifestWrite = true;
+          logger.warn(
+            `Keeping existing persisted FAISS index for ${this.modelId}: empty full rebuild had ` +
+              `${runSummary.failure_count} failure(s), ${deferredNonQuiescentPaths.size} deferred file(s).`,
+          );
+        } else {
+          shouldPurgePersistedIndexIfEmpty = true;
         }
       }
 
