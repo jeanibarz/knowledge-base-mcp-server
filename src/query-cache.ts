@@ -455,6 +455,18 @@ export function normalizeQueryForCache(query: string): string {
   return query.normalize('NFKC').trim().replace(/\s+/g, ' ');
 }
 
+export function updateHashWithLengthPrefixedFields(
+  hash: crypto.Hash,
+  fields: readonly string[],
+): crypto.Hash {
+  for (const field of fields) {
+    hash.update(`${Buffer.byteLength(field, 'utf-8')}:`, 'utf-8');
+    hash.update(field, 'utf-8');
+    hash.update('\n', 'utf-8');
+  }
+  return hash;
+}
+
 export function queryCachePaths(args: {
   indexPath?: string;
   modelId: string;
@@ -471,12 +483,12 @@ export function queryCachePaths(args: {
   }
   const indexPath = args.indexPath ?? FAISS_INDEX_PATH;
   const normalizedQuery = normalizeQueryForCache(args.query);
-  const hash = crypto.createHash('sha256');
-  for (const field of [QUERY_CACHE_SCHEMA_VERSION, args.modelId, normalizedQuery, args.queryPrefix ?? '']) {
-    hash.update(`${Buffer.byteLength(field, 'utf-8')}:`, 'utf-8');
-    hash.update(field, 'utf-8');
-    hash.update('\n', 'utf-8');
-  }
+  const hash = updateHashWithLengthPrefixedFields(crypto.createHash('sha256'), [
+    QUERY_CACHE_SCHEMA_VERSION,
+    args.modelId,
+    normalizedQuery,
+    args.queryPrefix ?? '',
+  ]);
   const cacheKey = hash.digest('hex');
   const modelCacheDir = path.join(queryCacheRoot(indexPath), args.modelId);
   return {

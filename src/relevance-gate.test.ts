@@ -284,27 +284,27 @@ describe('relevance gate', () => {
     expect(vetoed.verdict.judge.reason).toContain('vetoed');
   });
 
-  it('does not replay a cached empty verdict across lexical evidence changes', async () => {
-    const rows = [candidate('/kb/cache.md', 0, 0.2, 'deployment rollback')];
-    const input = {
-      query: 'same query lexical cache',
-      taskContext: 'please answer a deployment rollback question with precise operational context',
+  it('does not collide across \\0 boundaries between query and taskContext (#1594)', async () => {
+    const rows = [candidate('/kb/framing-gate.md', 0, 0.2, 'deployment rollback')];
+    const judgeFetch = fakeFetchJson('{"overall":"relevant","verdicts":[{"id":"/kb/framing-gate.md#0","decision":"keep","reason":"ok"}]}');
+    const first = await applyRelevanceGate({
+      query: 'alpha\0beta gamma delta epsilon zeta eta theta iota kappa',
+      taskContext: 'short',
       candidates: rows,
-      config: config({ emptyVerdictEnabled: true }),
-      fetchImpl: fakeFetchJson('{"overall":"no-relevant-context","verdicts":[]}'),
-    };
-
-    const empty = await applyRelevanceGate(input);
-    expect(empty.results).toEqual([]);
-    expect(empty.verdict.state).toBe('no-relevant-context');
-
-    const vetoed = await applyRelevanceGate({
-      ...input,
-      lexicalHitIds: new Set([idOf(rows[0])]),
+      config: config({ emptyVerdictEnabled: true, minTaskContextTokens: 4 }),
+      fetchImpl: judgeFetch,
     });
-    expect(vetoed.results).toEqual(rows);
-    expect(vetoed.verdict.state).toBe('injected');
-    expect(vetoed.verdict.judge.reason).toContain('vetoed');
+    const second = await applyRelevanceGate({
+      query: 'alpha',
+      taskContext: 'beta gamma delta epsilon zeta eta theta iota kappa\0short',
+      candidates: rows,
+      config: config({ emptyVerdictEnabled: true, minTaskContextTokens: 4 }),
+      fetchImpl: judgeFetch,
+    });
+
+    expect(first.verdict.judge.status).toBe('skipped');
+    expect(second.verdict.judge.status).toBe('succeeded');
+    expect(judgeFetch).toHaveBeenCalledTimes(1);
   });
 
   it('records gate cache outcomes and answer impact across a cached judge decision', async () => {

@@ -3,6 +3,7 @@ import type { Document } from '@langchain/core/documents';
 import { emitCanonicalLog, type CanonicalProcess, type CanonicalSearchMode } from './canonical-log.js';
 import { resolveRelevanceGateConfig, type RelevanceGateConfig } from './config/relevance-gate.js';
 import { applyInjectionGuard } from './injection-guard.js';
+import { updateHashWithLengthPrefixedFields } from './query-cache.js';
 import { chunkIdFromMetadata } from './rrf.js';
 import { computeAutoThreshold } from './search-core.js';
 import {
@@ -766,34 +767,31 @@ function buildCacheKey<T extends RelevanceGateCandidate>(
   lexicalHitIds: ReadonlySet<string>,
 ): string {
   const hash = createHash('sha256');
-  hash.update(input.query);
-  hash.update('\0');
-  hash.update(input.taskContext ?? '');
-  hash.update('\0');
-  hash.update(JSON.stringify({
-    floor: config.scoreFloor,
-    limit: config.judgeInputLimit,
-    endpoint: config.judgeEndpoint ?? '',
-    model: config.judgeModel ?? '',
-    empty: config.emptyVerdictEnabled,
-    minTaskContextTokens: config.minTaskContextTokens,
-  }));
+  updateHashWithLengthPrefixedFields(hash, [
+    input.query,
+    input.taskContext ?? '',
+    JSON.stringify({
+      floor: config.scoreFloor,
+      limit: config.judgeInputLimit,
+      endpoint: config.judgeEndpoint ?? '',
+      model: config.judgeModel ?? '',
+      empty: config.emptyVerdictEnabled,
+      minTaskContextTokens: config.minTaskContextTokens,
+    }),
+  ]);
   for (const lexicalId of Array.from(lexicalHitIds).sort((a, b) => a.localeCompare(b))) {
-    hash.update('\0lexical:');
-    hash.update(lexicalId);
+    updateHashWithLengthPrefixedFields(hash, ['lexical', lexicalId]);
   }
   for (const candidate of input.candidates) {
     const id = chunkIdFromMetadata(candidate.metadata as Record<string, unknown>);
-    hash.update('\0');
-    hash.update(id);
-    hash.update('\0');
-    hash.update(String(input.denseDistanceById?.get(id) ?? ''));
-    hash.update('\0score:');
-    hash.update(String(candidate.score ?? ''));
-    hash.update('\0');
-    hash.update(candidate.pageContent);
-    hash.update('\0policy_no_llm_context:');
-    hash.update(String(excludesLlmContext(candidate.metadata as Record<string, unknown>)));
+    updateHashWithLengthPrefixedFields(hash, [
+      'candidate',
+      id,
+      String(input.denseDistanceById?.get(id) ?? ''),
+      String(candidate.score ?? ''),
+      candidate.pageContent,
+      String(excludesLlmContext(candidate.metadata as Record<string, unknown>)),
+    ]);
   }
   return hash.digest('hex');
 }

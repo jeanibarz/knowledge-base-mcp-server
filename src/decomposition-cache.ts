@@ -7,6 +7,7 @@ import {
 } from './config/boolean.js';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import { DiskTieredJsonCache, LruMap } from './disk-cache-utils.js';
+import { updateHashWithLengthPrefixedFields } from './query-cache.js';
 
 export const DECOMPOSITION_CACHE_SCHEMA_VERSION = 'kb.search.query-decomposition.v1';
 export const DEFAULT_DECOMPOSITION_CACHE_LRU_MAX = 256;
@@ -77,13 +78,11 @@ export function normalizeDecompositionQuery(query: string): string {
 }
 
 export function decompositionCacheKey(modelId: string, query: string): string {
-  return createHash('sha256')
-    .update(DECOMPOSITION_CACHE_SCHEMA_VERSION)
-    .update('\x1f')
-    .update(modelId)
-    .update('\x1f')
-    .update(normalizeDecompositionQuery(query))
-    .digest('hex');
+  return updateHashWithLengthPrefixedFields(createHash('sha256'), [
+    DECOMPOSITION_CACHE_SCHEMA_VERSION,
+    modelId,
+    normalizeDecompositionQuery(query),
+  ]).digest('hex');
 }
 
 export function decompositionCacheRoot(indexPath: string = FAISS_INDEX_PATH): string {

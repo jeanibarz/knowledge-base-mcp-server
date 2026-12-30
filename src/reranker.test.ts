@@ -92,6 +92,13 @@ describe('rerankFusedResults (RFC 019)', () => {
     expect(cache.get('m', 'bad-inf', 'body')).toBeNull();
   });
 
+  it('does not collide across \\0 field boundaries in InMemoryRerankScoreCache (#1594)', () => {
+    const cache = new InMemoryRerankScoreCache({ maxEntries: 10 });
+    cache.set('a\0b', 'c', 'body', 0.88);
+    expect(cache.get('a', 'b\0c', 'body')).toBeNull();
+    expect(cache.get('a\0b', 'c', 'body')).toBe(0.88);
+  });
+
   it('degrades to the original fused order when the provider fails', async () => {
     const reranker: Reranker = {
       id: 'throwing',

@@ -74,6 +74,25 @@ describe('DiskTieredDecompositionCache (#736)', () => {
     }
   });
 
+  it('does not collide across \\x1f field boundaries in L1 or disk (#1594)', async () => {
+    const indexPath = await tempIndexPath('kb-decomposition-cache-framing-');
+    try {
+      expect(decompositionCacheKey('a\x1fb', 'c')).not.toBe(
+        decompositionCacheKey('a', 'b\x1fc'),
+      );
+      const first = new DiskTieredDecompositionCache({ indexPath, enabled: true });
+      first.set('a\x1fb', 'c', ['from-model-a-b']);
+      expect(first.get('a', 'b\x1fc')).toBeNull();
+
+      const second = new DiskTieredDecompositionCache({ indexPath, enabled: true });
+      expect(second.get('a', 'b\x1fc')).toBeNull();
+      expect(second.stats().corruptions).toBe(0);
+      expect(second.get('a\x1fb', 'c')).toEqual(['from-model-a-b']);
+    } finally {
+      await fsp.rm(path.dirname(indexPath), { recursive: true, force: true });
+    }
+  });
+
   it('enforces the disk byte budget by evicting oldest entries', async () => {
     const indexPath = await tempIndexPath('kb-decomposition-cache-budget-');
     try {
