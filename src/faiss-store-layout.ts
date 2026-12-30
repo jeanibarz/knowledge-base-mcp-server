@@ -14,6 +14,7 @@ import {
   HNSW_CAPACITY_POLICY,
   HNSW_METRIC,
   resolveFaissIndexType,
+  resolveIndexType,
   type FaissIndexType,
   type HnswIndexConfig,
   type IndexBackend,
@@ -971,6 +972,30 @@ export async function readIndexIntegrityManifest(
   }
   const parsed = JSON.parse(raw) as IndexIntegrityManifest;
   return parsed;
+}
+
+export function indexFilenameForBackend(backend: IndexBackend): string {
+  return backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
+}
+
+export async function resolveVersionBackend(versionPath: string): Promise<IndexBackend> {
+  try {
+    const manifest = await readIndexIntegrityManifest(versionPath);
+    if (manifest?.backend === 'hnsw' || manifest?.backend === 'faiss') {
+      return manifest.backend;
+    }
+    if (manifest?.index_type === 'hnsw' || manifest?.index_type === 'flat' || manifest?.index_type === 'sq8') {
+      return backendForIndexType(manifest.index_type);
+    }
+  } catch {
+    // Malformed integrity.json falls through to index-type.txt / faiss default.
+  }
+  try {
+    const raw = await fsp.readFile(path.join(path.dirname(versionPath), 'index-type.txt'), 'utf-8');
+    return backendForIndexType(resolveIndexType(raw));
+  } catch {
+    return 'faiss';
+  }
 }
 
 export async function resolveActiveIndexFilePath(

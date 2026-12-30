@@ -15,9 +15,7 @@ import * as path from 'path';
 import * as fsp from 'fs/promises';
 
 import { FaissIndexManager } from './FaissIndexManager.js';
-import { backendForIndexType, resolveIndexType } from './config/indexing.js';
-import { FAISS_INDEX_FILENAME, readIndexIntegrityManifest } from './faiss-store-layout.js';
-import { HNSW_INDEX_FILENAME } from './hnsw-index-adapter.js';
+import { indexFilenameForBackend, resolveVersionBackend } from './faiss-store-layout.js';
 import {
   retrieveForRetrievalEvalCase,
   type RetrievalEvalFixture,
@@ -110,7 +108,7 @@ export async function assertIndexVersionDir(versionPath: string): Promise<void> 
   // integrity.json when present, then sibling index-type.txt, defaulting to
   // FAISS so HNSW version directories pass validation cleanly.
   const backend = await resolveVersionBackend(versionPath);
-  const indexFilename = backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
+  const indexFilename = indexFilenameForBackend(backend);
   for (const name of [indexFilename, 'docstore.json']) {
     try {
       await fsp.access(path.join(versionPath, name));
@@ -119,26 +117,6 @@ export async function assertIndexVersionDir(versionPath: string): Promise<void> 
         `kb eval --compare-index: ${versionPath} is not a complete ${backend.toUpperCase()} version dir (missing ${name})`,
       );
     }
-  }
-}
-
-async function resolveVersionBackend(versionPath: string): Promise<'faiss' | 'hnsw'> {
-  try {
-    const manifest = await readIndexIntegrityManifest(versionPath);
-    if (manifest?.backend === 'hnsw' || manifest?.backend === 'faiss') {
-      return manifest.backend;
-    }
-    if (manifest?.index_type === 'hnsw' || manifest?.index_type === 'flat' || manifest?.index_type === 'sq8') {
-      return backendForIndexType(manifest.index_type);
-    }
-  } catch {
-    // Malformed integrity.json falls through to index-type.txt / faiss default.
-  }
-  try {
-    const raw = await fsp.readFile(path.join(path.dirname(versionPath), 'index-type.txt'), 'utf-8');
-    return backendForIndexType(resolveIndexType(raw));
-  } catch {
-    return 'faiss';
   }
 }
 

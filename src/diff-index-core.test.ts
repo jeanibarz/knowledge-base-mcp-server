@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
+  assertIndexVersionDir,
   formatDiffIndexMarkdown,
   resolveIndexVersionPath,
   runDiffIndex,
@@ -143,6 +144,45 @@ describe('runDiffIndex', () => {
           expect.objectContaining({ source: 'notes/old.md', before_rank: 3, after_rank: null, status: 'dropped' }),
           expect.objectContaining({ source: 'notes/rollback.md', before_rank: 2, after_rank: 1, rank_delta: -1, status: 'moved' }),
         ]),
+      );
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts valid HNSW version directories via integrity.json or sibling index-type.txt (#1595)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diff-index-hnsw-'));
+    try {
+      const modelDir = path.join(tmp, 'hnsw-model');
+      const v1 = path.join(modelDir, 'index.v1');
+      await fsp.mkdir(v1, { recursive: true });
+      await fsp.writeFile(path.join(v1, 'hnsw.index'), 'fake');
+      await fsp.writeFile(path.join(v1, 'docstore.json'), '{}');
+      await fsp.writeFile(
+        path.join(v1, 'integrity.json'),
+        JSON.stringify({
+          schema_version: 'kb.index-integrity.v1',
+          written_at: '2026-01-01T00:00:00.000Z',
+          model_id: 'hnsw-model',
+          backend: 'hnsw',
+          index_type: 'hnsw',
+          files: {},
+        }),
+      );
+      await expect(assertIndexVersionDir(v1)).resolves.toBeUndefined();
+
+      const v2 = path.join(modelDir, 'index.v2');
+      await fsp.mkdir(v2, { recursive: true });
+      await fsp.writeFile(path.join(v2, 'hnsw.index'), 'fake');
+      await fsp.writeFile(path.join(v2, 'docstore.json'), '{}');
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n');
+      await expect(assertIndexVersionDir(v2)).resolves.toBeUndefined();
+
+      const incomplete = path.join(modelDir, 'index.v3');
+      await fsp.mkdir(incomplete, { recursive: true });
+      await fsp.writeFile(path.join(incomplete, 'docstore.json'), '{}');
+      await expect(assertIndexVersionDir(incomplete)).rejects.toThrow(
+        /is not a complete HNSW version dir \(missing hnsw\.index\)/,
       );
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
