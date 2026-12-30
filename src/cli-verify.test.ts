@@ -447,4 +447,28 @@ describe('kb verify --integrity', () => {
       await fsp.rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('treats an absolute index symlink inside the model dir as active in retention drift (#1610)', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-verify-abs-symlink-'));
+    try {
+      const fixture = await seedCleanFixture(tempDir);
+      const linkPath = path.join(fixture.modelDir, 'index');
+      await fsp.rm(linkPath);
+      await fsp.symlink(fixture.versionDir, linkPath, 'dir');
+
+      const { verify } = await freshModules({
+        KNOWLEDGE_BASES_ROOT_DIR: fixture.rootDir,
+        FAISS_INDEX_PATH: fixture.faissDir,
+        EMBEDDING_PROVIDER: 'huggingface',
+        HUGGINGFACE_MODEL_NAME: MODEL_NAME,
+        HUGGINGFACE_API_KEY: 'test-key',
+        KB_INDEX_VERSION_RETENTION: '0',
+      });
+
+      const report = await verify.verifyIntegrity();
+      expect(report.findings.map((f) => f.code)).not.toContain('ORPHAN_INDEX_VERSION');
+    } finally {
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

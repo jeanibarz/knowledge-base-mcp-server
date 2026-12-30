@@ -22,6 +22,7 @@ import {
   INDEX_INTEGRITY_MANIFEST_SCHEMA_VERSION,
   parseIndexVersionDirName,
   repairIndexPointer,
+  resolveIndexVersionDirNameFromLinkTarget,
   resolveIndexVersionRetention,
   type IndexIntegrityManifest,
 } from './faiss-store-layout.js';
@@ -797,10 +798,12 @@ async function verifyRetentionDrift(
   const modelPath = modelDir(modelId);
   let active: string | null = null;
   try {
-    active = await fsp.readlink(path.join(modelPath, 'index'));
+    const rawTarget = await fsp.readlink(path.join(modelPath, 'index'));
+    active = resolveIndexVersionDirNameFromLinkTarget(modelPath, rawTarget);
   } catch {
     return;
   }
+  if (active === null) return;
   const entries = await fsp.readdir(modelPath).catch(() => []);
   const versions = entries
     .filter((entry) => parseIndexVersionDirName(entry) !== null)

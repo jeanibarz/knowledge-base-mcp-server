@@ -89,6 +89,17 @@ export function parseIndexVersionDirName(name: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+export function resolveIndexVersionDirNameFromLinkTarget(
+  modelDirPath: string,
+  rawTarget: string,
+): string | null {
+  const resolvedModelDir = path.resolve(modelDirPath);
+  const resolvedTarget = path.resolve(resolvedModelDir, rawTarget);
+  if (path.dirname(resolvedTarget) !== resolvedModelDir) return null;
+  const name = path.basename(resolvedTarget);
+  return parseIndexVersionDirName(name) === null ? null : name;
+}
+
 export function resolveIndexVersionRetention(
   raw: string | undefined = process.env[INDEX_VERSION_RETENTION_ENV],
 ): number {
@@ -237,7 +248,16 @@ export async function verifyIndexVersionIntegrity(versionDir: string): Promise<b
   } catch {
     return false;
   }
-  if (manifest === null || manifest.files === undefined) return false;
+  if (
+    manifest === null ||
+    typeof manifest !== 'object' ||
+    Array.isArray(manifest) ||
+    typeof manifest.files !== 'object' ||
+    manifest.files === null ||
+    Array.isArray(manifest.files)
+  ) {
+    return false;
+  }
   const names = Object.keys(manifest.files);
   if (names.length === 0) return false;
   for (const file of names) {

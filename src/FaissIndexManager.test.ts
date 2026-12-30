@@ -5656,6 +5656,16 @@ describe('progressiveFetchSizes (#229)', () => {
   it('returns [] when ntotal is zero so the caller can short-circuit', () => {
     expect(progressiveFetchSizes(10, 0)).toEqual([]);
   });
+
+  it('returns [] for non-positive, NaN, infinite, or non-integer k or ntotal (#1610)', () => {
+    expect(progressiveFetchSizes(Number.NaN, 10)).toEqual([]);
+    expect(progressiveFetchSizes(0, 10)).toEqual([]);
+    expect(progressiveFetchSizes(-5, 10)).toEqual([]);
+    expect(progressiveFetchSizes(1.5, 10)).toEqual([]);
+    expect(progressiveFetchSizes(Number.POSITIVE_INFINITY, 10)).toEqual([]);
+    expect(progressiveFetchSizes(10, Number.NaN)).toEqual([]);
+    expect(progressiveFetchSizes(10, 1e308)).toEqual([]);
+  });
 });
 
 describe('FaissIndexManager progressive overfetch (#229)', () => {

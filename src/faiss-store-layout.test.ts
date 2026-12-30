@@ -11,6 +11,7 @@ import {
   repairIndexPointer,
   saveFaissStoreAtomic,
   saveHnswIndexAtomic,
+  verifyIndexVersionIntegrity,
 } from './faiss-store-layout.js';
 import { FaissStore } from '@langchain/community/vectorstores/faiss';
 import { HnswIndexAdapter } from './hnsw-index-adapter.js';
@@ -438,5 +439,29 @@ describe('loaders keep the active index pointer (#1179)', () => {
     expect(await pointer(modelDir)).toBe('index.v6');
     expect(await fsp.readFile(path.join(modelDir, 'index.v0', 'marker'), 'utf-8')).toBe('v0');
     expect(await fsp.readFile(path.join(modelDir, 'index.v5', 'marker'), 'utf-8')).toBe('v5');
+  });
+
+  it('returns false instead of throwing when integrity.json has null or non-object files (#1610)', async () => {
+    const modelDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-1610-manifest-'));
+    try {
+      for (const [idx, raw] of [
+        JSON.stringify({ schema_version: 'kb.index-integrity.v1', files: null }),
+        JSON.stringify({ schema_version: 'kb.index-integrity.v1', files: [] }),
+        JSON.stringify({ schema_version: 'kb.index-integrity.v1', files: 'bad' }),
+        'null',
+        '[]',
+      ].entries()) {
+        const versionDir = path.join(modelDir, `index.v${idx}`);
+        await fsp.mkdir(versionDir, { recursive: true });
+        await fsp.writeFile(path.join(versionDir, 'integrity.json'), raw, 'utf-8');
+        await expect(verifyIndexVersionIntegrity(versionDir)).resolves.toBe(false);
+      }
+      await expect(repairIndexPointer(modelDir)).resolves.toMatchObject({
+        status: 'no_verified_version',
+        target: null,
+      });
+    } finally {
+      await fsp.rm(modelDir, { recursive: true, force: true });
+    }
   });
 });
