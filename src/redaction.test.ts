@@ -133,11 +133,11 @@ describe('redactSecrets', () => {
     expect(redactSecrets('config passwd="visible-value"').text).toBe('config passwd="[REDACTED]"');
   });
 
-  it('enforces the Bearer token 12-character floor and is case-sensitive', () => {
+  it('enforces the Bearer token 12-character floor case-insensitively', () => {
     expect(redactSecrets('use Bearer 12345678901 here').text).toBe('use Bearer 12345678901 here');
     expect(redactSecrets('use Bearer 123456789012 here').text).toBe('use Bearer [REDACTED] here');
     expect(redactSecrets('use bearer abcdefghijklmno here').text).toBe(
-      'use bearer abcdefghijklmno here',
+      'use bearer [REDACTED] here',
     );
   });
 
@@ -1175,5 +1175,11 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     expect(redactSecrets('secret-name: database-credentials-prod').text).toBe(
       'secret-name: database-credentials-prod',
     );
+  });
+
+  it('redacts lowercase and mixed-case bearer tokens without scrubbing prose (#1591)', () => {
+    expect(redactSecrets('bearer xK9mP2qR7tW4vZ8nL3bC99').text).toBe('bearer [REDACTED]');
+    expect(redactSecrets('BeArEr xK9mP2qR7tW4vZ8nL3bC99').text).toBe('BeArEr [REDACTED]');
+    expect(redactSecrets('the bearer of good news').text).toBe('the bearer of good news');
   });
 });
