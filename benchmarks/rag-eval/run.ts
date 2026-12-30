@@ -327,7 +327,7 @@ export function parseRagEvalArgs(argv: string[]): RagEvalOptions {
     samples: 5,
     fake: false,
     outputDir: path.join(repoRoot, 'benchmarks', 'results', 'rag-eval'),
-    buildRoot: path.join(repoRoot, 'build', 'src'),
+    buildRoot: path.join(repoRoot, 'build'),
   };
 
   for (let i = 0; i < argv.length; i += 1) {

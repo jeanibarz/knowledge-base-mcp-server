@@ -39,6 +39,11 @@ describe('parseRagEvalArgs', () => {
   it('rejects an unknown dataset', () => {
     expect(() => parseRagEvalArgs(['--datasets=bogus'])).toThrow(/unknown rag-eval dataset/);
   });
+
+  it('defaults buildRoot to build/ where llm-client.js is emitted (#1603)', () => {
+    const opts = parseRagEvalArgs([]);
+    expect(opts.buildRoot).toBe(path.join(process.cwd(), 'build'));
+  });
 });
 
 describe('runRagEval --fake (hermetic, production wiring)', () => {
