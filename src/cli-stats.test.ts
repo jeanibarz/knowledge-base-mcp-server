@@ -616,6 +616,93 @@ describe('kb stats CLI', () => {
     ].join('\n'));
   });
 
+  it('aligns markdown tables using terminal display width for CJK, combining marks, and emoji (#1584)', () => {
+    const unicode = payload();
+    unicode.knowledge_bases = {
+      '日本語': {
+        file_count: 1,
+        chunk_count: 2,
+        total_bytes_indexed: 30,
+        last_updated_at: null,
+      },
+      'cafe\u0301': {
+        file_count: 2,
+        chunk_count: 4,
+        total_bytes_indexed: 40,
+        last_updated_at: null,
+      },
+      '🚀ops': {
+        file_count: 3,
+        chunk_count: 6,
+        total_bytes_indexed: 50,
+        last_updated_at: null,
+      },
+      '🇺🇸': {
+        file_count: 4,
+        chunk_count: 8,
+        total_bytes_indexed: 60,
+        last_updated_at: null,
+      },
+      'plain': {
+        file_count: 5,
+        chunk_count: 10,
+        total_bytes_indexed: 70,
+        last_updated_at: null,
+      },
+    };
+    const out = formatStatsMarkdown(unicode);
+    // All KB names have display width <= 14 (header "Knowledge base").
+    // Visually: '日本語' = 6 -> +8 spaces, 'cafe\u0301' = 4 -> +10 spaces,
+    // '🚀ops' = 5 -> +9 spaces, '🇺🇸' = 2 -> +12 spaces, 'plain' = 5 -> +9 spaces.
+    expect(out).toContain([
+      '| Knowledge base | Files | Chunks | Bytes | Last indexed |',
+      '| -------------- | ----: | -----: | ----: | ------------ |',
+      '| 🇺🇸             |     4 |      8 |    60 | never        |',
+      '| 🚀ops          |     3 |      6 |    50 | never        |',
+      `| cafe\u0301           |     2 |      4 |    40 | never        |`,
+      '| plain          |     5 |     10 |    70 | never        |',
+      '| 日本語         |     1 |      2 |    30 | never        |',
+    ].join('\n'));
+
+    // Also verify a cell wider than the header ("Knowledge base" = 14 cols)
+    // widens the header and separator using display width rather than UTF-16 length.
+    const wider = payload();
+    wider.knowledge_bases = {
+      '日本語ドキュメント検索基地': { // 13 CJK chars = 26 display columns
+        file_count: 1,
+        chunk_count: 2,
+        total_bytes_indexed: 10,
+        last_updated_at: null,
+        contextual_preface: contextualBlock({
+          reindex_state: 'completed',
+          covered_chunks: 2,
+          null_preface_chunks: 0,
+          coverage_pct: 100,
+          failures: { retry_pending: 0, by_error_code: {} },
+        }),
+      },
+      'cafe\u0301-notes': { // display width 10, UTF-16 length 11
+        file_count: 1,
+        chunk_count: 2,
+        total_bytes_indexed: 10,
+        last_updated_at: null,
+      },
+    };
+    const widerOut = formatStatsMarkdown(wider);
+    expect(widerOut).toContain([
+      '| Knowledge base             | Files | Chunks | Bytes | Last indexed |',
+      '| -------------------------- | ----: | -----: | ----: | ------------ |',
+      `| cafe\u0301-notes                 |     1 |      2 |    10 | never        |`,
+      '| 日本語ドキュメント検索基地 |     1 |      2 |    10 | never        |',
+    ].join('\n'));
+    // U+2014 em dash counts as width 1 in the Top errors column.
+    expect(widerOut).toContain([
+      '| Knowledge base             | State     | Coverage | Covered | Failed | Retry-pending | Top errors |',
+      '| -------------------------- | --------- | -------: | ------: | -----: | ------------: | ---------- |',
+      '| 日本語ドキュメント検索基地 | completed |   100.0% |       2 |      0 |             0 | —          |',
+    ].join('\n'));
+  });
+
   it('folds the contextual section to one line when no KB has sidecars (#409)', () => {
     const lines = formatContextualSection({
       knowledge_bases: {
