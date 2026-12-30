@@ -337,7 +337,13 @@ async function deleteRunStateIfOwnedLocked(
 async function deleteRunStateIfOwned(
   owner: Pick<RunStateFile, 'pid' | 'started_at' | 'run_id'>,
 ): Promise<void> {
-  await withRunStateLock(() => deleteRunStateIfOwnedLocked(owner));
+  try {
+    await withRunStateLock(() => deleteRunStateIfOwnedLocked(owner));
+  } catch (err) {
+    logger.warn(
+      `RFC 017 M0b: failed to acquire run-state lock during cleanup; leaving .reindex.run.json for zombie reclaim: ${(err as Error).message}`,
+    );
+  }
 }
 
 async function claimRunState(kbs: readonly string[]): Promise<
