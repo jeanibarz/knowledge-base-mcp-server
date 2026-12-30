@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
+  assertIndexVersionDir,
   formatDiffIndexMarkdown,
   resolveIndexVersionPath,
   runDiffIndex,
@@ -149,6 +150,45 @@ describe('runDiffIndex', () => {
     }
   });
 
+  it('accepts valid HNSW version directories via integrity.json or sibling index-type.txt (#1595)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diff-index-hnsw-'));
+    try {
+      const modelDir = path.join(tmp, 'hnsw-model');
+      const v1 = path.join(modelDir, 'index.v1');
+      await fsp.mkdir(v1, { recursive: true });
+      await fsp.writeFile(path.join(v1, 'hnsw.index'), 'fake');
+      await fsp.writeFile(path.join(v1, 'docstore.json'), '{}');
+      await fsp.writeFile(
+        path.join(v1, 'integrity.json'),
+        JSON.stringify({
+          schema_version: 'kb.index-integrity.v1',
+          written_at: '2026-01-01T00:00:00.000Z',
+          model_id: 'hnsw-model',
+          backend: 'hnsw',
+          index_type: 'hnsw',
+          files: {},
+        }),
+      );
+      await expect(assertIndexVersionDir(v1)).resolves.toBeUndefined();
+
+      const v2 = path.join(modelDir, 'index.v2');
+      await fsp.mkdir(v2, { recursive: true });
+      await fsp.writeFile(path.join(v2, 'hnsw.index'), 'fake');
+      await fsp.writeFile(path.join(v2, 'docstore.json'), '{}');
+      await fsp.writeFile(path.join(modelDir, 'index-type.txt'), 'hnsw\n');
+      await expect(assertIndexVersionDir(v2)).resolves.toBeUndefined();
+
+      const incomplete = path.join(modelDir, 'index.v3');
+      await fsp.mkdir(incomplete, { recursive: true });
+      await fsp.writeFile(path.join(incomplete, 'docstore.json'), '{}');
+      await expect(assertIndexVersionDir(incomplete)).rejects.toThrow(
+        /is not a complete HNSW version dir \(missing hnsw\.index\)/,
+      );
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('renders markdown with summary and changed rows', () => {
     const markdown = formatDiffIndexMarkdown({
       schema_version: 'kb.diff-index.v1',
@@ -190,5 +230,16 @@ describe('runDiffIndex', () => {
     expect(markdown).toContain('# kb diff-index');
     expect(markdown).toContain('Mean stability score');
     expect(markdown).toContain('| moved | 2 | 1 | -1 | `a.md` |');
+  });
+
+  it('rejects unsafe integer topK values (#1611)', async () => {
+    await expect(runDiffIndex({
+      manager: fakeManager({}),
+      before: '/unused-before',
+      after: '/unused-after',
+      queries: [{ query: 'q' }],
+      topK: 1e308,
+      threshold: 2,
+    })).rejects.toThrow(/invalid topK/);
   });
 });

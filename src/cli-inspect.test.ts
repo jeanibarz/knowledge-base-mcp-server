@@ -305,4 +305,23 @@ describe('kb inspect', () => {
     await expect(fsp.stat(path.join(tempDir, 'extraction-cache')))
       .rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it('computes non-null boundaries for overlapping chunks (#1611)', async () => {
+    const overlapNote = path.join(kbRoot, 'alpha', 'docs', 'overlap.md');
+    await fsp.writeFile(
+      overlapNote,
+      Array.from({ length: 12 }, (_, i) => `Sentence number ${i} carries unique wording alpha${i} beta${i}.`).join(' '),
+      'utf-8',
+    );
+    const result = runInspect(['alpha/docs/overlap.md', '--json'], {
+      KB_CHUNK_SIZE: '140',
+      KB_CHUNK_OVERLAP: '50',
+    });
+    expect(result.code).toBe(0);
+    const body = JSON.parse(result.stdout) as {
+      chunks: Array<{ start_char: number | null; end_char: number | null; lines: object | null }>;
+    };
+    expect(body.chunks.length).toBeGreaterThan(2);
+    expect(body.chunks.every((c) => c.start_char !== null && c.end_char !== null && c.lines !== null)).toBe(true);
+  });
 });

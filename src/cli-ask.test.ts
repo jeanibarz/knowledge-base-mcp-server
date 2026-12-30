@@ -1937,3 +1937,24 @@ describe('kb ask global verbosity (#739)', () => {
     expect(out).not.toContain('> _Context:');
   });
 });
+
+describe('ask safe-integer and format-override guards (#1611)', () => {
+  it('rejects unsafe integer k and context_budget_tokens in askKnowledge', async () => {
+    await expect(askKnowledge({ query: 'hello', k: 1e308 }, {} as never)).rejects.toThrow(/positive integer/);
+    await expect(askKnowledge({ query: 'hello', context_budget_tokens: 1e308 }, {} as never)).rejects.toThrow(/context_budget_tokens/);
+  });
+
+  it('uses the last --format flag on argument errors', async () => {
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const code = await runAsk(['--format=json', '--format=md', '--bad-flag']);
+      expect(code).toBe(2);
+      expect(stdoutSpy).not.toHaveBeenCalled();
+      expect(stderrSpy.mock.calls.map((c) => String(c[0])).join('')).toContain('unknown flag');
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+  });
+});

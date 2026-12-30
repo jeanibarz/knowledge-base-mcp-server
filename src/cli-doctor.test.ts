@@ -4169,5 +4169,99 @@ describe('kb doctor', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    it('redacts URL credentials, query strings, and fragments in endpoint and Ollama probes (#1599)', async () => {
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: 'http://admin:supersecret@127.0.0.1:1?token=dtok#dfrag',
+        EMBEDDING_PROVIDER: 'ollama',
+        OLLAMA_BASE_URL: 'http://ollamabob:ollamapass@127.0.0.1:1?key=okey#ofrag',
+        KB_LLM_ENDPOINT: '',
+        KB_RELEVANCE_GATE: 'off',
+        KB_GATE_LLM_ENDPOINT: '',
+      });
+      const { buildEndpointReadinessReport } = await import('./cli-doctor-endpoints.js');
+      const { defaultBackendHealthCheck } = await import('./cli-doctor-provider.js');
+
+      const failingFetch = jest.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        throw new Error(`Request cannot be constructed from a URL that includes credentials: ${url}`);
+      }) as typeof fetch;
+
+      const report = await buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: healthyLlmProbe,
+      });
+      const daemon = report.endpoints.find((e) => e.name === 'kb_daemon');
+      const ollama = report.endpoints.find((e) => e.name === 'embedding_ollama');
+      expect(daemon?.target).toBe('http://127.0.0.1:1/health');
+      expect(daemon?.detail).not.toContain('supersecret');
+      expect(daemon?.detail).not.toContain('dtok');
+      expect(daemon?.detail).not.toContain('dfrag');
+      expect(ollama?.target).toBe('http://127.0.0.1:1/api/tags');
+      expect(ollama?.detail).not.toContain('ollamapass');
+      expect(ollama?.detail).not.toContain('okey');
+      expect(ollama?.detail).not.toContain('ofrag');
+
+      const backend = await defaultBackendHealthCheck('ollama', 'nomic-embed-text');
+      expect(backend.healthy).toBe(false);
+      expect(backend.detail).not.toContain('ollamabob');
+      expect(backend.detail).not.toContain('ollamapass');
+      expect(backend.detail).not.toContain('okey');
+      expect(backend.detail).not.toContain('ofrag');
+      expect(backend.detail).toContain('http://127.0.0.1:1/');
+
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: '',
+        EMBEDDING_PROVIDER: 'huggingface',
+        OLLAMA_BASE_URL: '',
+        KB_LLM_ENDPOINT: 'http://llmuser:llmpass@127.0.0.1:1/v1?api_key=llmkey#llmfrag',
+        KB_RELEVANCE_GATE: 'on',
+        KB_GATE_LLM_ENDPOINT: 'http://gateuser:gatepass@127.0.0.1:2/v1?api_key=gatekey#gatefrag',
+      });
+      const endpointsMod = await import('./cli-doctor-endpoints.js');
+      const llmReport = await endpointsMod.buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: async (endpoint) => {
+          throw new Error(`probe failed for ${endpoint}`);
+        },
+      });
+      const llmEntry = llmReport.endpoints.find((e) => e.name === 'llm_endpoint');
+      const gateEntry = llmReport.endpoints.find((e) => e.name === 'gate_llm_endpoint');
+      expect(llmEntry?.target).toBe('http://127.0.0.1:1/v1');
+      expect(llmEntry?.detail).not.toContain('llmpass');
+      expect(llmEntry?.detail).not.toContain('llmkey');
+      expect(llmEntry?.detail).not.toContain('llmfrag');
+      expect(gateEntry?.target).toBe('http://127.0.0.1:2/v1');
+      expect(gateEntry?.detail).not.toContain('gatepass');
+      expect(gateEntry?.detail).not.toContain('gatekey');
+      expect(gateEntry?.detail).not.toContain('gatefrag');
+
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: '',
+        EMBEDDING_PROVIDER: 'huggingface',
+        OLLAMA_BASE_URL: '',
+        KB_LLM_ENDPOINT: 'http://127.0.0.1:1/v1',
+        KB_RELEVANCE_GATE: 'on',
+        KB_GATE_LLM_ENDPOINT: 'http://127.0.0.1:2/v1',
+      });
+      const probeEndpointsMod = await import('./cli-doctor-endpoints.js');
+      const probeReport = await probeEndpointsMod.buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: async () => {
+          throw new Error('probe failed for http://puser:ppass@127.0.0.1:1/v1?api_key=pkey#pfrag');
+        },
+      });
+      for (const name of ['llm_endpoint', 'gate_llm_endpoint'] as const) {
+        const entry = probeReport.endpoints.find((e) => e.name === name);
+        expect(entry?.detail).not.toContain('puser');
+        expect(entry?.detail).not.toContain('ppass');
+        expect(entry?.detail).not.toContain('pkey');
+        expect(entry?.detail).not.toContain('pfrag');
+        expect(entry?.detail).toContain('http://127.0.0.1:1/v1');
+      }
+    });
   });
 });

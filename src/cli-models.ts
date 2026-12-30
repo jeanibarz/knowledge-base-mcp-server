@@ -632,7 +632,13 @@ interface ModelsGcPlanEntry {
   incomplete_detail: string | null;
   bytes: number;
   hazards: string[];
-  proposed_action: 'keep-active' | 'keep-in-progress' | 'review-incomplete' | 'inspect-incomplete' | 'would-remove';
+  proposed_action:
+    | 'keep-active'
+    | 'keep-in-progress'
+    | 'review-active-malformed'
+    | 'review-incomplete'
+    | 'inspect-incomplete'
+    | 'would-remove';
 }
 
 interface ModelsGcPlan {
@@ -703,11 +709,13 @@ async function buildModelsGcPlan(): Promise<ModelsGcPlan> {
     const bytes = await directorySizeBytes(modelDir(modelId));
     const activeByFile = activeFile.model_id === modelId;
     const activeByEnv = activeEnvModelId === modelId;
+    const activeFileMalformed = activeFile.status === 'malformed';
     const hazards: string[] = [];
     if (registered?.downgrade_hazard) hazards.push('downgrade-hazard');
     if (incomplete !== null) hazards.push(`incomplete-${incomplete.status}`);
     if (activeByFile) hazards.push('active-by-file');
     if (activeByEnv) hazards.push('active-by-env');
+    if (activeFileMalformed) hazards.push('active-file-malformed');
 
     models.push({
       model_id: modelId,
@@ -720,7 +728,12 @@ async function buildModelsGcPlan(): Promise<ModelsGcPlan> {
       incomplete_detail: incomplete?.detail ?? null,
       bytes,
       hazards,
-      proposed_action: proposeModelsGcAction({ activeByFile, activeByEnv, incompleteStatus: incomplete?.status ?? null }),
+      proposed_action: proposeModelsGcAction({
+        activeByFile,
+        activeByEnv,
+        activeFileMalformed,
+        incompleteStatus: incomplete?.status ?? null,
+      }),
     });
   }
 
@@ -779,10 +792,12 @@ async function readActiveFileSnapshot(): Promise<ActiveFileSnapshot> {
 function proposeModelsGcAction(args: {
   activeByFile: boolean;
   activeByEnv: boolean;
+  activeFileMalformed: boolean;
   incompleteStatus: string | null;
 }): ModelsGcPlanEntry['proposed_action'] {
   if (args.activeByFile || args.activeByEnv) return 'keep-active';
   if (args.incompleteStatus === 'in_progress') return 'keep-in-progress';
+  if (args.activeFileMalformed) return 'review-active-malformed';
   if (args.incompleteStatus === 'stale_interrupted') return 'review-incomplete';
   if (args.incompleteStatus !== null) return 'inspect-incomplete';
   return 'would-remove';
@@ -793,6 +808,9 @@ function formatModelsGcPlan(plan: ModelsGcPlan): string {
   lines.push(`Model cleanup dry-run (${plan.models.length} model director${plan.models.length === 1 ? 'y' : 'ies'})`);
   lines.push(`Models root: ${plan.models_root}`);
   lines.push(`Active by file: ${plan.active_file.model_id ?? `<${plan.active_file.status}>`}`);
+  if (plan.active_file.status === 'malformed') {
+    lines.push('Warning: active.txt is malformed; models are marked review-active-malformed instead of would-remove.');
+  }
   lines.push(`Active by env: ${plan.active_env_model_id ?? '<unset>'}`);
   lines.push(`Total size: ${formatBytes(plan.total_bytes)}; would reclaim: ${formatBytes(plan.reclaimable_bytes)}`);
   if (plan.models.length === 0) {

@@ -399,11 +399,14 @@ async function runSubcommandWithCanonicalLog(
 }
 
 async function runSearchMaybeViaDaemon(rest: string[]): Promise<number> {
-  const daemonIndex = rest.indexOf('--daemon');
-  if (daemonIndex === -1) return runSearch(rest);
+  const sepIndex = rest.indexOf('--');
+  const head = sepIndex === -1 ? rest : rest.slice(0, sepIndex);
+  const tail = sepIndex === -1 ? [] : rest.slice(sepIndex);
+  if (!head.includes('--daemon')) return runSearch(rest);
 
-  const directRest = rest.filter((arg) => arg !== '--daemon');
-  if (directRest.includes('--refresh')) {
+  const directHead = head.filter((arg) => arg !== '--daemon');
+  const directRest = [...directHead, ...tail];
+  if (directHead.includes('--refresh')) {
     return runSearch(directRest);
   }
   if (await shouldRunSearchLocallyForPager(directRest)) {

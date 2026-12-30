@@ -669,5 +669,11 @@ function reportAskFailure(
 }
 
 function requestedAskFormat(rest: string[]): 'md' | 'json' {
-  return rest.includes('--format=json') ? 'json' : 'md';
+  let format: 'md' | 'json' = 'md';
+  for (const raw of rest) {
+    if (raw === '--') break;
+    if (raw === '--format=json') format = 'json';
+    else if (raw === '--format=md') format = 'md';
+  }
+  return format;
 }

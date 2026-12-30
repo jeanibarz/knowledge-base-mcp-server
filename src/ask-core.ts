@@ -344,9 +344,9 @@ export async function askKnowledge(
   const query = input.query.trim();
   if (query === '') throw new KBError('VALIDATION', 'ask_knowledge requires a non-empty query');
   const k = input.k ?? 8;
-  if (!Number.isInteger(k) || k <= 0) throw new KBError('VALIDATION', 'ask_knowledge requires k to be a positive integer');
+  if (!Number.isSafeInteger(k) || k <= 0) throw new KBError('VALIDATION', 'ask_knowledge requires k to be a positive integer');
   const contextBudgetTokens = input.context_budget_tokens ?? DEFAULT_ASK_CONTEXT_BUDGET_TOKENS;
-  if (!Number.isInteger(contextBudgetTokens) || contextBudgetTokens < MIN_ASK_CONTEXT_BUDGET_TOKENS) {
+  if (!Number.isSafeInteger(contextBudgetTokens) || contextBudgetTokens < MIN_ASK_CONTEXT_BUDGET_TOKENS) {
     throw new KBError('VALIDATION', `ask_knowledge requires context_budget_tokens >= ${MIN_ASK_CONTEXT_BUDGET_TOKENS}`);
   }
   const kbs = input.knowledge_base_names !== undefined && input.knowledge_base_names.length > 0

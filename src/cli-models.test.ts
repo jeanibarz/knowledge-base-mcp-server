@@ -313,4 +313,24 @@ describe('runModels active-model error handling (#1486)', () => {
       jest.dontMock('./FaissIndexManager.js');
     }
   });
+
+  it('gc --dry-run marks models review-active-malformed when active.txt is malformed (#1612)', async () => {
+    await fsp.writeFile(path.join(faissDir, 'active.txt'), '../corrupt\n');
+
+    const res = await invokeModels(['gc', '--dry-run', '--format=json']);
+
+    expect(res.code).toBe(0);
+    const plan = JSON.parse(res.stdout) as {
+      active_file: { status: string; model_id: string | null };
+      reclaimable_bytes: number;
+      models: Array<{ model_id: string; proposed_action: string; hazards: string[] }>;
+    };
+    expect(plan.active_file).toEqual({ status: 'malformed', model_id: null });
+    expect(plan.reclaimable_bytes).toBe(0);
+    expect(plan.models[0]).toMatchObject({
+      model_id: MODEL_ID,
+      proposed_action: 'review-active-malformed',
+      hazards: expect.arrayContaining(['active-file-malformed']),
+    });
+  });
 });

@@ -22,6 +22,7 @@ import { EmbeddingProvider, isValidModelId, parseModelId } from './model-id.js';
 import {
   parseIndexVersionDirName,
   resolveActiveIndexFilePath,
+  resolveIndexVersionDirNameFromLinkTarget,
   resolveIndexVersionRetention,
 } from './faiss-store-layout.js';
 import { backendForIndexType, resolveIndexType, type SearchIndexType } from './config/indexing.js';
@@ -108,8 +109,8 @@ export async function readModelIndexStorage(
   try {
     const st = await fsp.lstat(path.join(dir, 'index'));
     if (st.isSymbolicLink()) {
-      activeVersion = await fsp.readlink(path.join(dir, 'index'));
-      if (parseIndexVersionDirName(activeVersion) === null) activeVersion = null;
+      const rawTarget = await fsp.readlink(path.join(dir, 'index'));
+      activeVersion = resolveIndexVersionDirNameFromLinkTarget(dir, rawTarget);
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -418,7 +419,8 @@ export async function readStoredIndexType(modelId: string): Promise<SearchIndexT
   try {
     return resolveIndexType(await fsp.readFile(indexTypeFilePath(modelId), 'utf-8'));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'flat';
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'flat';
     throw err;
   }
 }

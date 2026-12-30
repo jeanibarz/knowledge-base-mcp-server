@@ -444,6 +444,45 @@ describe('formatReport', () => {
     expect(formatReport(report)).not.toContain('schema_version');
   });
 
+  it('includes OK references in markdown output with --verbose and ignores null cache entries (#1612)', async () => {
+    const md = formatReport({
+      kbs: ['ops'],
+      files: [{
+        kb: 'ops',
+        relPath: 'note.md',
+        results: [
+          { line: 1, type: 'url', value: 'https://ok.example', status: 'OK' },
+          { line: 2, type: 'url', value: 'https://bad.example', status: 'HTTP_ERROR', detail: 'HTTP 404' },
+        ],
+      }],
+      totals: { filesScanned: 1, referencesChecked: 2, staleReferences: 1, filesWithStale: 1 },
+    }, { format: 'md', verbose: true });
+    expect(md).toContain('https://ok.example');
+    expect(md).toContain('https://bad.example');
+    expect(md).toContain('OK');
+
+    const { rootDir, cleanup } = await (async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-stale-null-cache-'));
+      const root = path.join(tempDir, 'kbs');
+      await fsp.mkdir(path.join(root, 'ops'), { recursive: true });
+      await fsp.writeFile(path.join(root, 'ops', 'note.md'), 'See https://example.com/null-cached\n', 'utf-8');
+      return { rootDir: root, cleanup: () => fsp.rm(tempDir, { recursive: true, force: true }) };
+    })();
+    try {
+      const cachePath = path.join(rootDir, '.stale-check-cache.json');
+      await fsp.writeFile(
+        cachePath,
+        JSON.stringify({ 'https://example.com/null-cached': null }),
+        'utf-8',
+      );
+      const checker: UrlChecker = async () => ({ status: 'OK' });
+      const report = await staleCheck({ rootDir, cachePath, urlChecker: checker });
+      expect(report.totals.referencesChecked).toBe(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it('destroys the streamed response on HTTP 405/501 ranged GET fallback (#1573)', async () => {
     let getClosed = false;
     let resolveClosed: (() => void) | undefined;

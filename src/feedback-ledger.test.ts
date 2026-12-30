@@ -321,10 +321,31 @@ describe('summarizeFeedbackEntries', () => {
   });
 
   it('counts by stored verdict, so a relevant row graded 0 still counts as relevant', () => {
-    const summary = summarizeFeedbackEntries([row(1, 'q', 'x.md', { verdict: 'relevant', relevance: 0 })]);
+    const legacyRow = {
+      ...row(1, 'q', 'x.md', { verdict: 'relevant', relevance: 1 }),
+      relevance: 0,
+    };
+    const summary = summarizeFeedbackEntries([legacyRow]);
     expect(summary.relevant_share).toBe(1);
     expect(summary.mean_relevance).toBe(0);
     expect(summary.top_flagged_sources).toEqual([]);
+  });
+
+  it('rejects contradictory verdict and relevance pairs in buildFeedbackEntry (#1611)', () => {
+    expect(() => buildFeedbackEntry({
+      kb: 'ops',
+      query: 'q',
+      source: 'a.md',
+      verdict: 'relevant',
+      relevance: 0,
+    })).toThrow(/contradictory feedback/i);
+    expect(() => buildFeedbackEntry({
+      kb: 'ops',
+      query: 'q',
+      source: 'a.md',
+      verdict: 'irrelevant',
+      relevance: 2,
+    })).toThrow(/contradictory feedback/i);
   });
 
   it('returns no flagged sources for negative top instead of slicing from the end (#1515)', () => {

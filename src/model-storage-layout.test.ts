@@ -304,4 +304,38 @@ describe('model-storage-layout: resolveFaissIndexBinaryPath (HNSW-aware, #1351)'
     const dirs = (await fsp.readdir(modelsRoot())).filter((d) => d.startsWith('ollama__'));
     expect(dirs).toHaveLength(1);
   });
+
+  it('ignores ENOTDIR in readStoredIndexType and resolves absolute in-dir index symlinks in readModelIndexStorage (#1610)', async () => {
+    jest.resetModules();
+    const {
+      modelsRoot,
+      readModelIndexStorage,
+      readStoredIndexType,
+    } = await import('./model-storage-layout.js');
+
+    const fileModelId = 'ollama__file-not-dir';
+    await fsp.mkdir(modelsRoot(), { recursive: true });
+    await fsp.writeFile(path.join(modelsRoot(), fileModelId), 'not a dir', 'utf-8');
+    await expect(readStoredIndexType(fileModelId)).resolves.toBe('flat');
+
+    const absModelId = 'ollama__abs-symlink';
+    const absModelDir = path.join(modelsRoot(), absModelId);
+    const v1Dir = path.join(absModelDir, 'index.v1');
+    await fsp.mkdir(v1Dir, { recursive: true });
+    await fsp.writeFile(path.join(v1Dir, 'faiss.index'), 'abc', 'utf-8');
+    await fsp.symlink(v1Dir, path.join(absModelDir, 'index'), 'dir');
+
+    const storage = await readModelIndexStorage(absModelId);
+    expect(storage.active_version).toBe('index.v1');
+    expect(storage.versions).toEqual([{ version: 'index.v1', bytes: 3, active: true }]);
+
+    // Absolute symlink escaping the model directory must not be treated as active.
+    const outsideDir = path.join(faissDir, 'index.v9');
+    await fsp.mkdir(outsideDir, { recursive: true });
+    await fsp.rm(path.join(absModelDir, 'index'));
+    await fsp.symlink(outsideDir, path.join(absModelDir, 'index'), 'dir');
+    const escapedStorage = await readModelIndexStorage(absModelId);
+    expect(escapedStorage.active_version).toBeNull();
+    expect(escapedStorage.versions).toEqual([{ version: 'index.v1', bytes: 3, active: false }]);
+  });
 });

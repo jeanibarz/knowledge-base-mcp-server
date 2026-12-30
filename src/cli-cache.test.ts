@@ -62,6 +62,10 @@ describe('kb cache extracted-text', () => {
     });
     expect(() => parseCacheArgs(['extracted-text', '--max-age-days=   '])).toThrow(/empty --max-age-days/);
     expect(() => parseCacheArgs(['extracted-text', '--max-size-mb=   '])).toThrow(/empty --max-size-mb/);
+    expect(() => parseCacheArgs(['extracted-text', '--max-size-mb=1e308'])).toThrow(/safe integer range/);
+    expect(() => parseCacheArgs(['extracted-text', '--max-size-mb=9000000000'])).toThrow(/safe integer range/);
+    expect(parseCacheArgs(['extracted-text', '--max-size-mb=0.0000001']).maxSizeBytes).toBe(1);
+    expect(parseCacheArgs(['extracted-text', '--max-size-mb=0']).maxSizeBytes).toBe(0);
   });
 
   it('rejects apply mode without an explicit pruning limit', () => {

@@ -580,8 +580,8 @@ function logSummaryRows(summary: LogsAggregate): Record<string, unknown>[] {
 }
 
 function aggregateEvents(events: CanonicalLogRecord[], topN: number): LogsAggregate {
-  const byErrorCode: Record<string, number> = {};
-  const byErrorCategory: Record<string, number> = {};
+  const byErrorCode = Object.create(null) as Record<string, number>;
+  const byErrorCategory = Object.create(null) as Record<string, number>;
   let success = 0;
   let error = 0;
   const latencies: number[] = [];

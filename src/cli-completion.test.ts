@@ -147,6 +147,29 @@ complete -c kb -n '__fish_seen_subcommand_from completion' -l 'help' -s 'h' -d '
     expect(result.stdout.trim().split('\n')).toContain('json');
   });
 
+  it('keeps bash enum completions working when COMP_WORDBREAKS splits on = (#1611)', () => {
+    const result = spawnSync('bash', ['-c', [
+      'eval "$KB_COMPLETION_SCRIPT"',
+      'COMP_WORDS=(kb alpha --format = j)',
+      'COMP_CWORD=4',
+      "COMP_LINE='kb alpha --format=j'",
+      'COMP_POINT=${#COMP_LINE}',
+      '_kb',
+      'printf "%s\\n" "${COMPREPLY[@]}"',
+    ].join('\n')], {
+      env: {
+        PATH: process.env.PATH ?? '',
+        KB_COMPLETION_SCRIPT: generateCompletionScript('bash', fixtureCommands),
+      },
+      encoding: 'utf-8',
+    });
+
+    if (result.error) throw result.error;
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout.trim().split('\n')).toContain('json');
+  });
+
   it('wires live value completions for KBs, embedding models, and LLM profiles', () => {
     const dynamicCommands: CompletionCommand[] = [
       {

@@ -806,6 +806,7 @@ describe('runSearch timing guard (#331)', () => {
       '{not json',
       JSON.stringify({ query: 'semantic only', mode: 'lexical' }),
       JSON.stringify({ query: 'advanced only', diverse: true }),
+      JSON.stringify({ query: 'unsafe k', k: 1e308 }),
       JSON.stringify({ query: 'valid', freshness: false }),
       '',
     ].join('\n');
@@ -815,7 +816,7 @@ describe('runSearch timing guard (#331)', () => {
     expect(out.code).toBe(2);
     expect(manager.similaritySearch).toHaveBeenCalledTimes(1);
     const envelopes = out.stdout.trim().split('\n').map((line) => JSON.parse(line));
-    expect(envelopes).toHaveLength(4);
+    expect(envelopes).toHaveLength(5);
     expect(envelopes[0]).toMatchObject({
       line: 1,
       ok: false,
@@ -840,6 +841,14 @@ describe('runSearch timing guard (#331)', () => {
     });
     expect(envelopes[3]).toMatchObject({
       line: 4,
+      ok: false,
+      error: {
+        code: 'BATCH_ROW_INVALID',
+        message: expect.stringContaining('k must be an integer'),
+      },
+    });
+    expect(envelopes[4]).toMatchObject({
+      line: 5,
       ok: true,
       query: 'valid',
       result: { freshness_omitted: true },

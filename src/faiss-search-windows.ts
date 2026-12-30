@@ -32,7 +32,9 @@ import type { SearchResultDocument } from './faiss-neighbor-context.js';
  * the number of attempts at four for any realistic `ntotal`.
  */
 export function progressiveFetchSizes(k: number, ntotal: number): number[] {
-  if (ntotal <= 0) return [];
+  if (!Number.isSafeInteger(ntotal) || ntotal <= 0 || !Number.isSafeInteger(k) || k <= 0) {
+    return [];
+  }
   const sizes: number[] = [];
   const candidates = [Math.max(k, 20), k * 4, k * 16];
   let prev = 0;

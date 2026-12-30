@@ -120,11 +120,22 @@ export function parseFlagSpec(flagSpec: string): { flags: string[]; value: strin
   for (const rawPart of flagSpec.split(',')) {
     const part = rawPart.trim();
     if (part === '') continue;
+    const optEqIndex = part.indexOf('[=');
     const eqIndex = part.indexOf('=');
-    const flag = eqIndex === -1 ? part : part.slice(0, eqIndex);
+    let flag: string;
+    let parsedValue: string | null = null;
+    if (optEqIndex !== -1 && (eqIndex === -1 || optEqIndex < eqIndex) && part.endsWith(']')) {
+      flag = part.slice(0, optEqIndex);
+      parsedValue = `[${part.slice(optEqIndex + 2)}`;
+    } else if (eqIndex !== -1) {
+      flag = part.slice(0, eqIndex);
+      parsedValue = part.slice(eqIndex + 1);
+    } else {
+      flag = part;
+    }
     if (!isHelpFlagToken(flag)) continue;
     flags.push(flag);
-    if (eqIndex !== -1 && value === null) value = part.slice(eqIndex + 1);
+    if (parsedValue !== null && value === null) value = parsedValue;
   }
   return { flags, value };
 }

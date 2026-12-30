@@ -14,6 +14,7 @@ import {
   HNSW_CAPACITY_POLICY,
   HNSW_METRIC,
   resolveFaissIndexType,
+  resolveIndexType,
   type FaissIndexType,
   type HnswIndexConfig,
   type IndexBackend,
@@ -86,6 +87,17 @@ export function parseIndexVersionDirName(name: string): number | null {
   if (!match) return null;
   const n = Number.parseInt(match[1], 10);
   return Number.isFinite(n) ? n : null;
+}
+
+export function resolveIndexVersionDirNameFromLinkTarget(
+  modelDirPath: string,
+  rawTarget: string,
+): string | null {
+  const resolvedModelDir = path.resolve(modelDirPath);
+  const resolvedTarget = path.resolve(resolvedModelDir, rawTarget);
+  if (path.dirname(resolvedTarget) !== resolvedModelDir) return null;
+  const name = path.basename(resolvedTarget);
+  return parseIndexVersionDirName(name) === null ? null : name;
 }
 
 export function resolveIndexVersionRetention(
@@ -236,7 +248,16 @@ export async function verifyIndexVersionIntegrity(versionDir: string): Promise<b
   } catch {
     return false;
   }
-  if (manifest === null || manifest.files === undefined) return false;
+  if (
+    manifest === null ||
+    typeof manifest !== 'object' ||
+    Array.isArray(manifest) ||
+    typeof manifest.files !== 'object' ||
+    manifest.files === null ||
+    Array.isArray(manifest.files)
+  ) {
+    return false;
+  }
   const names = Object.keys(manifest.files);
   if (names.length === 0) return false;
   for (const file of names) {
@@ -971,6 +992,30 @@ export async function readIndexIntegrityManifest(
   }
   const parsed = JSON.parse(raw) as IndexIntegrityManifest;
   return parsed;
+}
+
+export function indexFilenameForBackend(backend: IndexBackend): string {
+  return backend === 'hnsw' ? HNSW_INDEX_FILENAME : FAISS_INDEX_FILENAME;
+}
+
+export async function resolveVersionBackend(versionPath: string): Promise<IndexBackend> {
+  try {
+    const manifest = await readIndexIntegrityManifest(versionPath);
+    if (manifest?.backend === 'hnsw' || manifest?.backend === 'faiss') {
+      return manifest.backend;
+    }
+    if (manifest?.index_type === 'hnsw' || manifest?.index_type === 'flat' || manifest?.index_type === 'sq8') {
+      return backendForIndexType(manifest.index_type);
+    }
+  } catch {
+    // Malformed integrity.json falls through to index-type.txt / faiss default.
+  }
+  try {
+    const raw = await fsp.readFile(path.join(path.dirname(versionPath), 'index-type.txt'), 'utf-8');
+    return backendForIndexType(resolveIndexType(raw));
+  } catch {
+    return 'faiss';
+  }
 }
 
 export async function resolveActiveIndexFilePath(

@@ -9,7 +9,7 @@
 // CLI-only on purpose — see #209. There is intentionally NO MCP tool that
 // emits this trace; agents should call the CLI when they need the surface.
 
-import { readFileSync, realpathSync } from 'fs';
+import { constants as fsConstants, readFileSync, realpathSync } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { FRONTMATTER_EXTRAS_WIRE_VISIBLE } from './config/retrieval.js';
@@ -151,43 +151,47 @@ export function parseExplainArgs(rest: string[]): ExplainArgs {
     reproBundleForce: false,
   };
   let candidatesExplicit = false;
+  let endOfFlags = false;
   for (const raw of rest) {
-    if (raw === '--include-content') { out.includeContent = true; continue; }
-    if (raw === '--force') { out.reproBundleForce = true; continue; }
-    if (raw.startsWith('--kb=')) { out.kb = raw.slice('--kb='.length); continue; }
-    if (raw.startsWith('--model=')) { out.model = raw.slice('--model='.length); continue; }
-    if (raw.startsWith('--k=')) {
-      const n = Number(raw.slice('--k='.length));
-      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
-      out.k = n; continue;
+    if (!endOfFlags && raw === '--') { endOfFlags = true; continue; }
+    if (!endOfFlags) {
+      if (raw === '--include-content') { out.includeContent = true; continue; }
+      if (raw === '--force') { out.reproBundleForce = true; continue; }
+      if (raw.startsWith('--kb=')) { out.kb = raw.slice('--kb='.length); continue; }
+      if (raw.startsWith('--model=')) { out.model = raw.slice('--model='.length); continue; }
+      if (raw.startsWith('--k=')) {
+        const n = Number(raw.slice('--k='.length));
+        if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --k: ${raw}`);
+        out.k = n; continue;
+      }
+      if (raw.startsWith('--candidates=')) {
+        const n = Number(raw.slice('--candidates='.length));
+        if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
+        out.candidates = n;
+        candidatesExplicit = true;
+        continue;
+      }
+      if (raw.startsWith('--threshold=')) {
+        const v = raw.slice('--threshold='.length);
+        const n = parseFiniteNumberFlag(v);
+        if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
+        out.threshold = n;
+        out.thresholdIsDefault = false;
+        continue;
+      }
+      if (raw.startsWith('--format=')) {
+        const v = raw.slice('--format='.length);
+        if (v !== 'md' && v !== 'json') throw new Error(`invalid --format: ${raw}`);
+        out.format = v; continue;
+      }
+      if (raw.startsWith('--repro-bundle=')) {
+        const v = raw.slice('--repro-bundle='.length);
+        if (v.trim() === '') throw new Error(`invalid --repro-bundle: empty path`);
+        out.reproBundle = v;
+        continue;
+      }
+      if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
     }
-    if (raw.startsWith('--candidates=')) {
-      const n = Number(raw.slice('--candidates='.length));
-      if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid --candidates: ${raw}`);
-      out.candidates = n;
-      candidatesExplicit = true;
-      continue;
-    }
-    if (raw.startsWith('--threshold=')) {
-      const v = raw.slice('--threshold='.length);
-      const n = parseFiniteNumberFlag(v);
-      if (!Number.isFinite(n)) throw new Error(`invalid --threshold: ${raw}`);
-      out.threshold = n;
-      out.thresholdIsDefault = false;
-      continue;
-    }
-    if (raw.startsWith('--format=')) {
-      const v = raw.slice('--format='.length);
-      if (v !== 'md' && v !== 'json') throw new Error(`invalid --format: ${raw}`);
-      out.format = v; continue;
-    }
-    if (raw.startsWith('--repro-bundle=')) {
-      const v = raw.slice('--repro-bundle='.length);
-      if (v.trim() === '') throw new Error(`invalid --repro-bundle: empty path`);
-      out.reproBundle = v;
-      continue;
-    }
-    if (raw.startsWith('--')) throw new Error(`unknown flag: ${raw}`);
     if (out.query === null) { out.query = raw; continue; }
     throw new Error(`unexpected argument: ${raw}`);
   }
@@ -568,8 +572,11 @@ async function ensurePrivateBundleDirectory(
   let existingDirectoryWasUnsafe = false;
 
   try {
-    const existing = await fsp.stat(bundlePath);
+    const existing = await fsp.lstat(bundlePath);
     existed = true;
+    if (existing.isSymbolicLink()) {
+      throw new Error(`${bundlePath} is a symlink; refusing to use a symlink as a bundle directory`);
+    }
     if (!existing.isDirectory()) {
       throw new Error(`${bundlePath} exists and is not a directory`);
     }
@@ -588,11 +595,21 @@ async function ensurePrivateBundleDirectory(
     await fsp.mkdir(bundlePath, { recursive: true, mode: PRIVATE_DIR_MODE });
   }
 
+  const verified = await fsp.lstat(bundlePath);
+  if (verified.isSymbolicLink()) {
+    throw new Error(`${bundlePath} is a symlink; refusing to use a symlink as a bundle directory`);
+  }
+  if (!verified.isDirectory()) {
+    throw new Error(`${bundlePath} exists and is not a directory`);
+  }
   if (posixPermissions) {
     await fsp.chmod(bundlePath, PRIVATE_DIR_MODE);
   }
   await assertBundleDirectoryHasOnlyBundleFiles(bundlePath);
-  const final = await fsp.stat(bundlePath);
+  const final = await fsp.lstat(bundlePath);
+  if (final.isSymbolicLink() || !final.isDirectory()) {
+    throw new Error(`${bundlePath} is not a real directory`);
+  }
   return {
     path: bundlePath,
     mode: posixPermissions ? formatMode(final.mode) : null,
@@ -623,9 +640,15 @@ async function writePrivateUtf8File(
   body: string,
 ): Promise<ReproBundleFileManifest> {
   const filePath = path.join(bundlePath, relativePath);
-  await fsp.writeFile(filePath, body, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
-  if (isPosixPermissionsSupported()) {
-    await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fsp.open(filePath, flags, PRIVATE_FILE_MODE);
+  try {
+    await handle.writeFile(body, 'utf-8');
+    if (isPosixPermissionsSupported()) {
+      await handle.chmod(PRIVATE_FILE_MODE);
+    }
+  } finally {
+    await handle.close();
   }
   return describeBundleFile(filePath, relativePath);
 }
@@ -634,7 +657,7 @@ async function describeBundleFile(filePath: string, relativePath: string): Promi
   if (!isPosixPermissionsSupported()) {
     return { path: relativePath, mode: null };
   }
-  const stats = await fsp.stat(filePath);
+  const stats = await fsp.lstat(filePath);
   return { path: relativePath, mode: formatMode(stats.mode) };
 }
 

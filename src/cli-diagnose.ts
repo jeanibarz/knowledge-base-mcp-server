@@ -1,4 +1,14 @@
-import { existsSync, readFileSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -644,6 +654,31 @@ async function buildFixtureCorpusEntries(
  * out of the root is rejected. This blocks a crafted bundle from reading
  * arbitrary files such as `../../.aws/credentials` or `~/.ssh/id_rsa`.
  */
+function isStrictlyInsideRoot(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(rootDir, candidatePath);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function readRegularFileNoFollow(filePath: string): string | undefined {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, flags);
+    if (!fstatSync(fd).isFile()) return undefined;
+    return readFileSync(fd, 'utf-8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function truncateRehydratedBody(body: string): string {
+  return body.length > MAX_REHYDRATED_BODY_CHARS
+    ? `${body.slice(0, MAX_REHYDRATED_BODY_CHARS)}\n\n<!-- truncated to ${MAX_REHYDRATED_BODY_CHARS} chars by kb diagnose --to-fixture -->\n`
+    : body;
+}
+
 function readSourceBodyFromDisk(candidate: BundleCandidate, deps: DiagnoseDeps): string | undefined {
   if (candidate.relativePath === null || candidate.relativePath.trim() === '') return undefined;
   const root = path.resolve(
@@ -652,16 +687,36 @@ function readSourceBodyFromDisk(candidate: BundleCandidate, deps: DiagnoseDeps):
       : path.join(deps.homedir(), 'knowledge_bases'),
   );
   const resolved = path.resolve(root, candidate.relativePath);
-  const rel = path.relative(root, resolved);
-  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (!isStrictlyInsideRoot(root, resolved)) {
     return undefined; // escapes the knowledge-base root — refuse the read
   }
   try {
+    if (deps.readFile === DEFAULT_DEPS.readFile) {
+      const rootReal = realpathSync(root);
+      const targetReal = realpathSync(resolved);
+      if (!isStrictlyInsideRoot(rootReal, targetReal)) {
+        return undefined; // symlink escapes the real knowledge-base root
+      }
+      if (!statSync(targetReal).isFile()) return undefined;
+      const body = readRegularFileNoFollow(targetReal);
+      return body === undefined ? undefined : truncateRehydratedBody(body);
+    }
     if (!deps.exists(resolved)) return undefined;
-    const body = deps.readFile(resolved);
-    return body.length > MAX_REHYDRATED_BODY_CHARS
-      ? `${body.slice(0, MAX_REHYDRATED_BODY_CHARS)}\n\n<!-- truncated to ${MAX_REHYDRATED_BODY_CHARS} chars by kb diagnose --to-fixture -->\n`
-      : body;
+    let realChecked = false;
+    try {
+      lstatSync(resolved);
+      realChecked = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+    }
+    if (realChecked) {
+      const rootReal = realpathSync(root);
+      const targetReal = realpathSync(resolved);
+      if (!isStrictlyInsideRoot(rootReal, targetReal)) return undefined;
+      if (!statSync(targetReal).isFile()) return undefined;
+    }
+    return truncateRehydratedBody(deps.readFile(resolved));
   } catch {
     // Best-effort: fall through to the synthetic stand-in body.
     return undefined;
@@ -899,13 +954,21 @@ function formatFixtureMarkdownResult(manifest: FixtureManifest): string {
   ].join('\n');
 }
 
+async function assertNotSymlinkDirectory(dirPath: string): Promise<import('fs').Stats> {
+  const st = await fsp.lstat(dirPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`${dirPath} is a symlink; refusing to use a symlink as an output directory`);
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`${dirPath} exists and is not a directory`);
+  }
+  return st;
+}
+
 async function ensurePrivateFixtureDirectory(fixtureDir: string, force: boolean): Promise<void> {
   const posixPermissions = process.platform !== 'win32';
   try {
-    const existing = await fsp.stat(fixtureDir);
-    if (!existing.isDirectory()) {
-      throw new Error(`${fixtureDir} exists and is not a directory`);
-    }
+    const existing = await assertNotSymlinkDirectory(fixtureDir);
     if (posixPermissions && (existing.mode & UNSAFE_DIR_MODE_MASK) !== 0 && !force) {
       throw new Error(
         `${fixtureDir} exists with unsafe permissions ${formatMode(existing.mode)}; ` +
@@ -916,6 +979,7 @@ async function ensurePrivateFixtureDirectory(fixtureDir: string, force: boolean)
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     await fsp.mkdir(fixtureDir, { recursive: true, mode: PRIVATE_DIR_MODE });
   }
+  await assertNotSymlinkDirectory(fixtureDir);
   if (posixPermissions) await fsp.chmod(fixtureDir, PRIVATE_DIR_MODE);
   await assertFixtureDirectoryHasOnlyFixtureFiles(fixtureDir);
   await clearExistingFixtureFiles(fixtureDir);
@@ -945,12 +1009,23 @@ async function clearExistingFixtureFiles(fixtureDir: string): Promise<void> {
   await fsp.rm(path.join(fixtureDir, FIXTURE_CORPUS_DIR), { recursive: true, force: true });
 }
 
+async function writePrivateFileNoFollow(filePath: string, body: string): Promise<void> {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fsp.open(filePath, flags, PRIVATE_FILE_MODE);
+  try {
+    await handle.writeFile(body, 'utf-8');
+    if (process.platform !== 'win32') await handle.chmod(PRIVATE_FILE_MODE);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writePrivateNestedFile(baseDir: string, relativePath: string, body: string): Promise<void> {
   const filePath = path.join(baseDir, relativePath);
   const parent = path.dirname(filePath);
   await fsp.mkdir(parent, { recursive: true, mode: PRIVATE_DIR_MODE });
-  await fsp.writeFile(filePath, body, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
-  if (process.platform !== 'win32') await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+  await assertNotSymlinkDirectory(parent);
+  await writePrivateFileNoFollow(filePath, body);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1019,7 +1094,6 @@ function buildExplainArgs(
   args: DiagnoseArgs,
 ): string[] {
   const explainArgs = [
-    query,
     `--repro-bundle=${explainBundleDir}`,
     '--format=json',
   ];
@@ -1033,6 +1107,7 @@ function buildExplainArgs(
   if (threshold !== undefined) explainArgs.push(`--threshold=${threshold}`);
   if (args.includeContent) explainArgs.push('--include-content');
   if (args.force) explainArgs.push('--force');
+  explainArgs.push('--', query);
   return explainArgs;
 }
 
@@ -1106,6 +1181,10 @@ function queryLengthMatches(query: string | undefined, event: CanonicalLogRecord
 }
 
 function redactExplainArgs(args: string[]): string[] {
+  const sepIndex = args.indexOf('--');
+  if (sepIndex !== -1 && sepIndex + 1 < args.length) {
+    return [...args.slice(0, sepIndex + 1), '<raw-query>', ...args.slice(sepIndex + 2)];
+  }
   if (args.length === 0) return [];
   return ['<raw-query>', ...args.slice(1)];
 }
@@ -1116,10 +1195,7 @@ async function ensurePrivateDiagnoseDirectory(
 ): Promise<void> {
   const posixPermissions = process.platform !== 'win32';
   try {
-    const existing = await fsp.stat(bundleDir);
-    if (!existing.isDirectory()) {
-      throw new Error(`${bundleDir} exists and is not a directory`);
-    }
+    const existing = await assertNotSymlinkDirectory(bundleDir);
     if (posixPermissions && (existing.mode & UNSAFE_DIR_MODE_MASK) !== 0 && !forceUnsafeExistingDirectory) {
       throw new Error(
         `${bundleDir} exists with unsafe permissions ${formatMode(existing.mode)}; ` +
@@ -1130,6 +1206,7 @@ async function ensurePrivateDiagnoseDirectory(
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     await fsp.mkdir(bundleDir, { recursive: true, mode: PRIVATE_DIR_MODE });
   }
+  await assertNotSymlinkDirectory(bundleDir);
   if (posixPermissions) await fsp.chmod(bundleDir, PRIVATE_DIR_MODE);
   await assertDiagnoseDirectoryHasOnlyBundleFiles(bundleDir);
   await clearExistingDiagnoseBundleFiles(bundleDir);
@@ -1160,9 +1237,7 @@ async function clearExistingDiagnoseBundleFiles(bundleDir: string): Promise<void
 }
 
 async function writePrivateUtf8File(bundleDir: string, relativePath: string, body: string): Promise<void> {
-  const filePath = path.join(bundleDir, relativePath);
-  await fsp.writeFile(filePath, body, { encoding: 'utf-8', mode: PRIVATE_FILE_MODE });
-  if (process.platform !== 'win32') await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+  await writePrivateFileNoFollow(path.join(bundleDir, relativePath), body);
 }
 
 function formatMarkdownResult(manifest: DiagnoseManifest): string {

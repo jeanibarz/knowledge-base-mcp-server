@@ -144,8 +144,21 @@ export function parseCacheArgs(rest: string[]): CacheArgs {
       continue;
     }
     if (raw.startsWith('--max-size-mb=')) {
-      out.maxSizeMb = parseNonNegativeNumber(raw, '--max-size-mb');
-      out.maxSizeBytes = Math.floor(out.maxSizeMb * 1024 * 1024);
+      const mb = parseNonNegativeNumber(raw, '--max-size-mb');
+      const scaled = mb * 1024 * 1024;
+      if (!Number.isFinite(scaled) || scaled > Number.MAX_SAFE_INTEGER) {
+        throw new Error(
+          `invalid --max-size-mb: ${JSON.stringify(raw.slice('--max-size-mb='.length))} (byte budget exceeds safe integer range)`,
+        );
+      }
+      const bytes = Math.ceil(scaled);
+      if (bytes > Number.MAX_SAFE_INTEGER) {
+        throw new Error(
+          `invalid --max-size-mb: ${JSON.stringify(raw.slice('--max-size-mb='.length))} (byte budget exceeds safe integer range)`,
+        );
+      }
+      out.maxSizeMb = mb;
+      out.maxSizeBytes = bytes;
       continue;
     }
     if (raw === '--dry-run') {

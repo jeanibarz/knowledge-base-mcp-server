@@ -548,4 +548,31 @@ describe('runLogs --summary', () => {
     expect(payload.summary.latency_ms).toBeNull();
     expect(payload.summary.slowest).toEqual([]);
   });
+
+  it('aggregates prototype-key error codes and categories safely (#1612)', async () => {
+    const { deps, stdout } = depsFor(
+      {
+        '/repo/kb.log': JSON.stringify({
+          schema_version: 'kb-canonical.v1',
+          ts: '2026-05-18T20:00:00.000Z',
+          request_id: 'proto-key',
+          process: 'cli',
+          cmd: 'kb search',
+          error: { code: 'toString', category: 'constructor' },
+        }),
+      },
+      { LOG_FILE: './kb.log' },
+    );
+
+    const code = await runLogs(['--summary', '--format=json'], deps);
+    expect(code).toBe(0);
+    const payload = JSON.parse(stdout.join('')) as {
+      summary: {
+        by_error_code: Record<string, number>;
+        by_error_category: Record<string, number>;
+      };
+    };
+    expect(payload.summary.by_error_code).toEqual({ toString: 1 });
+    expect(payload.summary.by_error_category).toEqual({ constructor: 1 });
+  });
 });

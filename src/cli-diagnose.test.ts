@@ -167,7 +167,6 @@ describe('runDiagnose', () => {
       expect(code).toBe(0);
       expect(explainCalls).toHaveLength(1);
       expect(explainCalls[0]).toEqual([
-        query,
         `--repro-bundle=${path.join(bundleDir, 'explain')}`,
         '--format=json',
         '--kb=runbooks',
@@ -176,6 +175,8 @@ describe('runDiagnose', () => {
         '--threshold=0.7',
         '--include-content',
         '--force',
+        '--',
+        query,
       ]);
       const manifest = JSON.parse(stdout.join('')) as {
         raw_query: {
@@ -194,8 +195,32 @@ describe('runDiagnose', () => {
       });
       expect(manifest.explain.attempted).toBe(true);
       expect(manifest.explain.bundle_dir).toBe('explain');
-      expect(manifest.explain.inferred_args[0]).toBe('<raw-query>');
+      expect(manifest.explain.inferred_args.slice(-2)).toEqual(['--', '<raw-query>']);
       expect(manifest.explain.inferred_args).not.toContain(query);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('passes -- before queries starting with -- when replaying kb explain (#1612)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diagnose-dash-query-'));
+    try {
+      const bundleDir = path.join(tempRoot, 'bundle');
+      const logFile = path.join(tempRoot, 'kb.log');
+      const query = '--strict-flag';
+      const { deps, stdout, explainCalls } = depsFor({
+        [logFile]: canonical({ request_id: 'req-dash', query_sha256: hashQuery(query) }),
+      });
+
+      const code = await runDiagnose(
+        ['--request-id=req-dash', `--repro-bundle=${bundleDir}`, `--file=${logFile}`, `--query=${query}`, '--format=json'],
+        deps,
+      );
+      expect(code).toBe(0);
+      expect(explainCalls[0].slice(-2)).toEqual(['--', '--strict-flag']);
+      const manifest = JSON.parse(stdout.join('')) as { explain: { inferred_args: string[] } };
+      expect(manifest.explain.inferred_args.slice(-2)).toEqual(['--', '<raw-query>']);
+      expect(manifest.explain.inferred_args).not.toContain('--strict-flag');
     } finally {
       await fsp.rm(tempRoot, { recursive: true, force: true });
     }
@@ -475,6 +500,60 @@ describe('runDiagnose --to-fixture mode (issue #977)', () => {
     }
   });
 
+  it('refuses to read outside the knowledge-base root via symlinks on --include-sources (#1597)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-tofixture-symlink-'));
+    try {
+      const bundleDir = path.join(tempRoot, 'bundle');
+      const fixtureDir = path.join(tempRoot, 'fx');
+      const kbRoot = path.join(tempRoot, 'kbroot');
+      const workDir = path.join(kbRoot, 'work');
+      await fsp.mkdir(workDir, { recursive: true });
+      await fsp.mkdir(path.join(bundleDir, 'explain'), { recursive: true });
+
+      const outsideSecret = path.join(tempRoot, 'outside-secret.txt');
+      await fsp.writeFile(outsideSecret, 'OUTSIDE_SYMLINK_SECRET_1597', 'utf-8');
+      await fsp.symlink(outsideSecret, path.join(workDir, 'escape.md'));
+      await fsp.writeFile(path.join(workDir, 'safe.md'), 'SAFE_IN_ROOT_BODY', 'utf-8');
+
+      await fsp.writeFile(path.join(bundleDir, 'explain', 'query.txt'), 'secret query\n', 'utf-8');
+      await fsp.writeFile(
+        path.join(bundleDir, 'explain', 'top-candidates.json'),
+        JSON.stringify({
+          k: 2,
+          candidates: [
+            { rank: 1, score: 0.1, source: outsideSecret, relative_path: 'work/escape.md', knowledge_base: 'work', in_topk: true, frontmatter: {} },
+            { rank: 2, score: 0.2, source: path.join(workDir, 'safe.md'), relative_path: 'work/safe.md', knowledge_base: 'work', in_topk: true, frontmatter: {} },
+          ],
+        }),
+        'utf-8',
+      );
+
+      const prevRoot = process.env.KNOWLEDGE_BASES_ROOT_DIR;
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+      try {
+        const code = await runDiagnose(
+          [`--to-fixture=${bundleDir}`, `--out=${fixtureDir}`, '--include-sources'],
+        );
+        expect(code).toBe(0);
+      } finally {
+        if (prevRoot === undefined) delete process.env.KNOWLEDGE_BASES_ROOT_DIR;
+        else process.env.KNOWLEDGE_BASES_ROOT_DIR = prevRoot;
+      }
+
+      const escapeBody = await fsp.readFile(path.join(fixtureDir, 'corpus', 'work', 'escape.md'), 'utf-8');
+      const safeBody = await fsp.readFile(path.join(fixtureDir, 'corpus', 'work', 'safe.md'), 'utf-8');
+      expect(escapeBody).not.toContain('OUTSIDE_SYMLINK_SECRET_1597');
+      expect(safeBody).toContain('SAFE_IN_ROOT_BODY');
+      const manifest = JSON.parse(await fsp.readFile(path.join(fixtureDir, 'manifest.json'), 'utf-8')) as {
+        corpus: Array<{ corpus_path: string; rehydrated_from_disk: boolean }>;
+      };
+      expect(manifest.corpus.find((c) => c.corpus_path === 'work/escape.md')?.rehydrated_from_disk).toBe(false);
+      expect(manifest.corpus.find((c) => c.corpus_path === 'work/safe.md')?.rehydrated_from_disk).toBe(true);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to read outside the knowledge-base root on traversal paths', async () => {
     const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-tofixture-'));
     try {
@@ -567,6 +646,49 @@ describe('runDiagnose --to-fixture mode (issue #977)', () => {
       const code = await runDiagnose([`--to-fixture=${bundleDir}`, `--out=${path.join(tempRoot, 'fx')}`], deps);
       expect(code).toBe(1);
       expect(stderr.join('')).toMatch(/query\.txt/);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses symlinked --repro-bundle and --out directories without chmodding the target (#1598)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-diagnose-symlink-dir-'));
+    try {
+      const targetDir = path.join(tempRoot, 'victim');
+      await fsp.mkdir(targetDir, { mode: 0o755 });
+      if (process.platform !== 'win32') await fsp.chmod(targetDir, 0o755);
+
+      const bundleLink = path.join(tempRoot, 'bundle-link');
+      const fixtureLink = path.join(tempRoot, 'fixture-link');
+      await fsp.symlink(targetDir, bundleLink, 'dir');
+      await fsp.symlink(targetDir, fixtureLink, 'dir');
+
+      const logFile = path.join(tempRoot, 'kb.log');
+      const { deps: diagDeps, stderr: diagStderr } = depsFor({
+        [logFile]: canonical({ request_id: 'req-sym' }),
+      });
+      const diagCode = await runDiagnose(
+        ['--request-id=req-sym', `--repro-bundle=${bundleLink}`, `--file=${logFile}`, '--force'],
+        diagDeps,
+      );
+      expect(diagCode).toBe(1);
+      expect(diagStderr.join('')).toMatch(/symlink/i);
+
+      const srcBundle = path.join(tempRoot, 'src-bundle');
+      const { deps: fixDeps, stderr: fixStderr } = depsFor(bundleFiles(srcBundle, [
+        { rank: 1, score: 0.1, source: 's', relative_path: 'ops/a.md', knowledge_base: 'ops', in_topk: true, frontmatter: {} },
+      ]));
+      const fixCode = await runDiagnose(
+        [`--to-fixture=${srcBundle}`, `--out=${fixtureLink}`, '--force'],
+        fixDeps,
+      );
+      expect(fixCode).toBe(1);
+      expect(fixStderr.join('')).toMatch(/symlink/i);
+
+      if (process.platform !== 'win32') {
+        expect(((await fsp.stat(targetDir)).mode & 0o777).toString(8).padStart(4, '0')).toBe('0755');
+      }
+      expect(await fsp.readdir(targetDir)).toEqual([]);
     } finally {
       await fsp.rm(tempRoot, { recursive: true, force: true });
     }

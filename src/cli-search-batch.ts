@@ -611,7 +611,7 @@ function readBatchInteger(
 ): number | undefined {
   const value = row[key];
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isInteger(value)) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
     throw new Error(`line ${lineNumber}: ${key} must be an integer`);
   }
   return value;

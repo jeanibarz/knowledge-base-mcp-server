@@ -2,6 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 
 import { KBError } from './errors.js';
+import { indexFilenameForBackend, resolveVersionBackend } from './faiss-store-layout.js';
 import type { ScoredDocument } from './formatter.js';
 import { chunkIdFromMetadata } from './rrf.js';
 
@@ -131,19 +132,21 @@ export async function assertIndexVersionDir(
   if (!stat.isDirectory()) {
     throw new Error(`${commandName}: expected a directory at ${versionPath}, found a file`);
   }
-  for (const name of ['faiss.index', 'docstore.json']) {
+  const backend = await resolveVersionBackend(versionPath);
+  const indexFilename = indexFilenameForBackend(backend);
+  for (const name of [indexFilename, 'docstore.json']) {
     try {
       await fsp.access(path.join(versionPath, name));
     } catch {
       throw new Error(
-        `${commandName}: ${versionPath} is not a complete FAISS version dir (missing ${name})`,
+        `${commandName}: ${versionPath} is not a complete ${backend.toUpperCase()} version dir (missing ${name})`,
       );
     }
   }
 }
 
 export async function runDiffIndex(opts: DiffIndexOptions): Promise<DiffIndexReport> {
-  if (!Number.isInteger(opts.topK) || opts.topK <= 0) {
+  if (!Number.isSafeInteger(opts.topK) || opts.topK <= 0) {
     throw new Error(`kb diff-index: invalid topK ${opts.topK}`);
   }
   if (!Number.isFinite(opts.threshold)) {
