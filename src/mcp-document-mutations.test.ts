@@ -1439,5 +1439,52 @@ describe('mcp-document-mutations', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     }, 15000);
+
+    itSymlink('rejects symlink swap outside KB while writeWithoutLock waits on document lock (#1588)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-write-toctou-'));
+      const kbDir = path.join(tempDir, 'alpha');
+      const outsideDir = path.join(tempDir, 'outside');
+      await fsp.mkdir(kbDir, { recursive: true });
+      await fsp.mkdir(outsideDir, { recursive: true });
+      const inKbTarget = path.join(kbDir, 'real.md');
+      const linkPath = path.join(kbDir, 'note.md');
+      const outsideFile = path.join(outsideDir, 'OUTSIDE.txt');
+      await fsp.writeFile(inKbTarget, 'IN_KB', 'utf-8');
+      await fsp.writeFile(outsideFile, 'ORIGINAL_OUTSIDE', 'utf-8');
+      await fsp.symlink(inKbTarget, linkPath);
+
+      const lockPath = await documentMutationLockPath(inKbTarget);
+      const lockTarget = lockPath.slice(0, -'.lock'.length);
+      await fsp.mkdir(path.dirname(lockTarget), { recursive: true });
+      const { manager } = createManager(tempDir);
+      const { context } = createContext(tempDir, manager);
+      const releaseModelLock = await holdLock(manager.modelDir);
+      const releaseDocLock = await properLockfile.lock(lockTarget, {
+        stale: 30_000,
+        realpath: false,
+        lockfilePath: lockPath,
+      });
+      try {
+        const pending = handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'note.md', content: 'OVERWRITTEN OUTSIDE KB\n' },
+          context,
+        );
+        // Wait for prepareWrite() to pass and block on the document write lock.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await fsp.unlink(linkPath);
+        await fsp.symlink(outsideFile, linkPath);
+        await releaseDocLock();
+
+        const result = await pending;
+        expect(result.isError).toBe(true);
+        expect(parseTextPayload(result).error.code).toBe('PERMISSION_DENIED');
+        await expect(fsp.readFile(outsideFile, 'utf-8')).resolves.toBe('ORIGINAL_OUTSIDE');
+        await expect(fsp.readFile(inKbTarget, 'utf-8')).resolves.toBe('IN_KB');
+      } finally {
+        await releaseDocLock().catch(() => {});
+        await releaseModelLock();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    }, 15000);
   });
 });

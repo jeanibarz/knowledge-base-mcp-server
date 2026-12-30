@@ -776,32 +776,30 @@ export async function handleAddDocument(
         await withDocumentWriteLock(documentPath, async (lockedCanonicalPath) => {
           // Like the locked fsp.writeFile, write THROUGH an in-KB symlink instead of
           // replacing the link: resolveKbPath already proved its target is inside
-          // the KB (and refuses dangling links). Re-check existence and write policy
-          // under the document lock so concurrent creates on append-only shelves and
-          // mid-wait policy flips cannot bypass the preflight check.
-          let target = documentPath;
-          let mode: number | undefined;
-          let documentExists = false;
-          try {
-            target = await fsp.realpath(documentPath);
-            mode = (await fsp.stat(target)).mode;
-            documentExists = true;
-          } catch (statErr: unknown) {
-            if (!isMissingPathError(statErr)) throw statErr;
+          // the KB (and refuses dangling links). Re-verify containment, file type,
+          // and write policy under the document lock (reusing
+          // replaceExistingFileWithSnapshot) so a symlink swap while waiting cannot
+          // overwrite outside the KB or non-regular files (#1588).
+          const replaced = await replaceExistingFileWithSnapshot(
+            kbDir,
+            documentPath,
+            args.content,
+            lockedCanonicalPath,
+          );
+          if (replaced.kind === 'outside_or_non_file') {
+            throw new KBError(
+              'PERMISSION_DENIED',
+              `Document path resolves outside the knowledge base or is not a regular file: ${JSON.stringify(args.path)}`,
+            );
           }
-          const operation: 'create' | 'rewrite' = documentExists ? 'rewrite' : 'create';
-          await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
-            surface: 'mcp',
-            operation,
-          });
-          if (operation === 'create') {
+          if (replaced.kind === 'missing') {
+            await assertKbWritePolicyAllowsMutation(kbDir, documentPath, {
+              surface: 'mcp',
+              operation: 'create',
+            });
             await writeDocumentCreateNoOverwrite(kbDir, documentPath, args.content, lockedCanonicalPath);
-          } else {
-            await fsp.mkdir(path.dirname(documentPath), { recursive: true });
-            await writeFileAtomicDurable(target, args.content, { encoding: 'utf-8', mode });
           }
           deadSourceGuard.invalidate(documentPath);
-          if (target !== documentPath) deadSourceGuard.invalidate(target);
         });
         writePerformed = true;
       };
