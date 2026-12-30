@@ -291,4 +291,39 @@ describe('layout-bootstrap (#1351)', () => {
     await expect(mod.bootstrapLayout()).resolves.toBeUndefined();
     await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it('leaves an existing active.txt untouched even when a sole legacy model dir exists (#1581)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', modelId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+    // An unreadable directory active.txt must remain untouched (lstat sees it exists).
+    const activePath = path.join(faissDir, 'active.txt');
+    await fsp.mkdir(activePath);
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    await expect(bootstrapLayout()).resolves.toBeUndefined();
+    expect((await fsp.lstat(activePath)).isDirectory()).toBe(true);
+  });
+
+  it('does not write active.txt on lock-fallthrough when a peer holds .kb-migration.lock (#1581)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', modelId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+
+    const lockPath = path.join(faissDir, '.kb-migration.lock');
+    const targetPath = path.join(faissDir, '.kb-migration.lock.target');
+    await fsp.mkdir(targetPath, { recursive: true });
+    const release = await properLockfile.lock(targetPath, { lockfilePath: lockPath });
+    try {
+      jest.resetModules();
+      const { bootstrapLayout } = await import('./layout-bootstrap.js');
+      await expect(bootstrapLayout()).resolves.toBeUndefined();
+      await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await release();
+    }
+  });
 });

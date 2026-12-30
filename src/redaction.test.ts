@@ -680,9 +680,27 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     };
     const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken', 'PWD', 'TOKEN'];
     // Issue #1579 intentionally stopped empty `=` assignments from consuming
-    // subsequent env-style lines, which the frozen pre-#1579 snapshot did.
-    // Empty `=\n` Bearer and indented-continuation cases are tested below.
-    const seps = [': ', '=', ':', ':\n  ', ': \n'];
+    // subsequent unindented env-style lines, which the frozen pre-#1579
+    // snapshot did. Run strict parity for all non-`=\n` separators, and also
+    // verify `=\n  ` never reveals any non-keyword secret value.
+    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n  '];
+    const keywordLabels = new Set([
+      'Authorization',
+      'Bearer',
+      'password',
+      'header',
+      'client_secret',
+      'api_key',
+      'session_token',
+      'mytoken',
+      'cookie',
+      'secret',
+      'token',
+      'refresh_token',
+      'passwd',
+      'PRIVATE',
+      'KEY-----',
+    ]);
     const fragments = ['Token', 'pwd', 'secret', 'password', '=', ':', '=', ':'];
     const pem = (): string =>
       ['-----BEGIN ' + pick(['', 'RSA ', 'EC ']) + 'PRIVATE KEY-----', word(40), word(40), '-----END PRIVATE KEY-----'].join('\n'); // gitleaks:allow
@@ -710,10 +728,17 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       const input = `${pick(['', 'x ', '{ ', 'a\n', '  ', 'GITHUB_TOKEN=pre ', 'PWD=hunter ', 'DB_PASSWORD=x ', 'TOKEN=x ', 'API_KEY=a\nb: '])}${chain}${pick(values)()}${pick(['', ' foo', '\nnext: line', ' }'])}`;
       const mainOut = redactSecretsMain(input).text;
       const out = redactSecrets(input).text;
+      const hasIndentedEqNewline = /=\n  /.test(input);
       for (const run of new Set(input.match(/[A-Za-z0-9+/_.-]{6,}/g) ?? [])) {
         if (mainOut.includes(run)) continue;
         checked++;
         if (out.includes(run)) {
+          if (
+            hasIndentedEqNewline &&
+            (keywordLabels.has(run) || out.includes(`${run}=[REDACTED]`) || out.includes(`${run}:[REDACTED]`))
+          ) {
+            continue;
+          }
           throw new Error(`${JSON.stringify(run)} revealed: ${JSON.stringify({ input, out, mainOut })}`);
         }
       }
@@ -1089,12 +1114,28 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
     );
     expect(redactSecrets('FOO_SECRET=\nexport DEBUG=1').text).toBe('FOO_SECRET=\nexport DEBUG=1');
     expect(redactSecrets('FOO_SECRET=\n\nDEBUG=1').text).toBe('FOO_SECRET=\n\nDEBUG=1');
-    // Bearer tokens and indented continuations after empty `=` remain redacted.
+    // Bearer tokens, indented continuations, and single-`=`-padded tokens after
+    // empty `=` remain redacted (review on #1585).
     expect(redactSecrets('session_token=\nBearer abcdefghijklmnop').text).not.toContain(
       'abcdefghijklmnop',
     );
     expect(redactSecrets('cookie=\n  (Bearer abcdefghijklmnop)').text).not.toContain(
       'abcdefghijklmnop',
     );
+    expect(redactSecrets('PASSWORD=\n  SGVsbG8gd29ybGQ=').text).not.toContain('SGVsbG8gd29ybGQ=');
+    expect(redactSecrets('client_secret=\n  dG9rZW4xMjM0NTY=').text).not.toContain(
+      'dG9rZW4xMjM0NTY=',
+    );
+    expect(redactSecrets('TOKEN=\n  dG9rZW4xMjM0NTY=').text).not.toContain('dG9rZW4xMjM0NTY=');
+    expect(redactSecrets('PWD=\n  dG9rZW4xMjM0NTY=').text).not.toContain('dG9rZW4xMjM0NTY=');
+    expect(redactSecrets('api_key=\nwP9m5N0ZuZ=').text).not.toContain('wP9m5N0ZuZ=');
+    expect(redactSecrets('secret=\n  dzRWUx4UGL=\nnext: line').text).not.toContain('dzRWUx4UGL=');
+    // Guard against O(N^2) backtracking on trailing spaces/tabs after empty `=` (review on #1585).
+    for (const prefix of ['FOO_SECRET=', 'TOKEN=', 'PASSWORD=']) {
+      const startedAt = Date.now();
+      const input = `${prefix}${' '.repeat(40_000)}\nDEBUG=1`;
+      expect(redactSecrets(input).text).toBe(input);
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+    }
   });
 });
