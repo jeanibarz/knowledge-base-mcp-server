@@ -116,7 +116,11 @@ const OLLAMA_PROTOCOL: WireProtocol = {
     // overflow becomes VALIDATION, anything else (e.g. 404 model not pulled)
     // becomes PROVIDER_UNAVAILABLE so it stays a provider-category failure.
     const message = extractServerMessage(serverText);
-    return translateOllamaEmbeddingError({ status_code: status, status, message, name: 'ResponseError' }, model);
+    return translateOllamaEmbeddingError(
+      { status_code: status, status, message, name: 'ResponseError' },
+      model,
+      { retried: false },
+    );
   },
 };
 
@@ -200,8 +204,14 @@ class FetchEmbeddings {
     private readonly options: FetchEmbeddingsOptions,
   ) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');  // NOSONAR typescript:S8786 — bounded URL string, single quantifier
-    this.batchSize = Math.max(1, Math.floor(options.batchSize ?? INDEXING_BATCH_SIZE));
-    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+    const rawBatchSize = options.batchSize ?? INDEXING_BATCH_SIZE;
+    this.batchSize = Number.isFinite(rawBatchSize)
+      ? Math.max(1, Math.floor(rawBatchSize))
+      : Math.max(1, Math.floor(INDEXING_BATCH_SIZE));
+    const rawMaxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.maxRetries = Number.isFinite(rawMaxRetries)
+      ? Math.max(0, Math.floor(rawMaxRetries))
+      : DEFAULT_MAX_RETRIES;
   }
 
   async embedDocuments(texts: string[], callOptions: EmbedCallOptions = {}): Promise<number[][]> {

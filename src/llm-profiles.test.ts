@@ -87,6 +87,17 @@ describe('llm-profiles', () => {
     }
     expect(() => assertProfileName('v1.2_local-1')).not.toThrow();
   });
+
+  it('rejects a JSON null profile with a structured error instead of TypeError (#1608)', async () => {
+    await withTempLlmState(async (dir) => {
+      const profilesDir = path.join(dir, 'config', 'profiles');
+      await fsp.mkdir(profilesDir, { recursive: true });
+      await fsp.writeFile(path.join(profilesDir, 'null-profile.json'), 'null', 'utf-8');
+      await expect(readProfile('null-profile')).rejects.toThrow(
+        'invalid LLM profile: expected a JSON object',
+      );
+    });
+  });
 });
 
 async function withTempLlmState(fn: (dir: string) => Promise<void>): Promise<void> {

@@ -363,9 +363,19 @@ function normalizeDoi(value: string | undefined): string | undefined {
 function parseDateParts(value: string): number[] | undefined {
   const match = /^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?/.exec(value.trim());
   if (match === null) return undefined;
-  const parts = [Number(match[1])];
-  if (match[2] !== undefined) parts.push(Number(match[2]));
-  if (match[3] !== undefined) parts.push(Number(match[3]));
+  const year = Number(match[1]);
+  const parts = [year];
+  if (match[2] !== undefined) {
+    const month = Number(match[2]);
+    if (month < 1 || month > 12) return undefined;
+    parts.push(month);
+    if (match[3] !== undefined) {
+      const day = Number(match[3]);
+      const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      if (day < 1 || day > maxDay) return undefined;
+      parts.push(day);
+    }
+  }
   return parts;
 }
 

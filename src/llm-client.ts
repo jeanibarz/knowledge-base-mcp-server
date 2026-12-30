@@ -706,15 +706,17 @@ export async function probeLlmEndpoint(
     : (openrouterTarget ? 'openrouter' : 'local');
   const configuredModel = options.model ?? providerResolution.model ?? null;
   const warning = fake ? undefined : providerResolution.warning;
-  // Hosted providers (OpenRouter) expose no `/health` route; a GET there 404s.
-  // Skip the health probe for OpenRouter endpoints (matching callChatCompletion)
-  // and judge readiness by the chat call alone.
-  const remote = openrouterTarget;
+  // Hosted providers (OpenRouter) and the fake LLM stub expose no `/health`
+  // route. Skip the health probe (matching callChatCompletion) and judge
+  // readiness by the chat call alone.
+  const remote = fake || openrouterTarget;
   let healthOk = false;
   let healthDetail = '';
   if (remote) {
     healthOk = true;
-    healthDetail = 'remote provider (health check skipped)';
+    healthDetail = fake
+      ? 'fake provider (health check skipped)'
+      : 'remote provider (health check skipped)';
   } else {
     try {
       const health = await fetchImpl(healthUrl, {
