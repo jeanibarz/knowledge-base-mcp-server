@@ -723,7 +723,8 @@ export async function handleAddDocument(
           // Re-check existence and write policy under the document lock so a
           // policy flip while waiting cannot bypass the preflight check.
           await checkWritePolicyAtTarget(kbDir);
-          const existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
+          let existingDirs = await collectExistingAncestorDirs(path.dirname(documentPath), kbDir);
+          let rollbackKbDir = kbDir;
           await documentMutationTestHooks.afterAddDocumentSnapshot?.();
           let operation = await checkWritePolicyAtTarget(kbDir);
           let rollbackPath = documentPath;
@@ -765,6 +766,9 @@ export async function handleAddDocument(
               initialParentAnchor,
               args.path,
             );
+            const kbReal = await fsp.realpath(kbDir);
+            existingDirs = await collectExistingAncestorDirs(path.dirname(safeCreatePath), kbReal);
+            rollbackKbDir = kbReal;
             rollbackPath = safeCreatePath;
             const fallback = await writeDocumentCreateNoOverwrite(
               kbDir,
@@ -783,6 +787,7 @@ export async function handleAddDocument(
           deadSourceGuard.invalidate(documentPath);
           return {
             existingDirs,
+            rollbackKbDir,
             rollbackPath,
             snapshot,
             fingerprint,
@@ -807,7 +812,7 @@ export async function handleAddDocument(
             if (!unchanged) return leftModifiedFileRollback();
             return rollbackAddDocumentWrite({
               documentPath: written.rollbackPath,
-              kbDir,
+              kbDir: written.rollbackKbDir,
               snapshot: written.snapshot,
               existingDirs: written.existingDirs,
             });

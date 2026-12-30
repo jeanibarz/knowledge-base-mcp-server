@@ -196,7 +196,7 @@ function redactUrlCredentials(rawUrl: string): string {
     return rawUrl;
   } catch {
     // Strip userinfo from unparseable URL strings so malformed inputs never leak credentials.
-    return rawUrl.replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s:@]*:[^/\s@]+@/gi, '$1');
+    return rawUrl.replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s?#]+@/gi, '$1');
   }
 }
 

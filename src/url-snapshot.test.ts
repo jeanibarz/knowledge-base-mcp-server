@@ -445,5 +445,14 @@ describe('buildSnapshotNote', () => {
         3,
       ),
     ).rejects.toThrow('invalid Location: "http://[bad"');
+    expect(() => assertHttpUrl('http://ghp_secretToken@host:notaport/secret')).toThrow(
+      'not a valid URL: "http://host:notaport/secret"',
+    );
+    expect(() => assertHttpUrl('http://admin:@host:notaport/secret')).toThrow(
+      'not a valid URL: "http://host:notaport/secret"',
+    );
+    expect(() => assertHttpUrl('http://admin:p@ss@host:notaport/secret')).toThrow(
+      'not a valid URL: "http://host:notaport/secret"',
+    );
   });
 });

@@ -1578,5 +1578,31 @@ describe('mcp-document-mutations', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     }, 15000);
+
+    itSymlink('preserves pre-existing empty symlink-target directory on create rollback (#1588)', async () => {
+      const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-mcp-mutations-rollback-linkdir-'));
+      const kbDir = path.join(tempDir, 'alpha');
+      const realDir = path.join(kbDir, 'realdir');
+      const linkDir = path.join(kbDir, 'linkdir');
+      await fsp.mkdir(realDir, { recursive: true });
+      await fsp.symlink(realDir, linkDir, 'dir');
+
+      const { manager, updateIndex } = createManager(tempDir);
+      updateIndex.mockRejectedValueOnce(new Error('index boom'));
+      const { context } = createContext(tempDir, manager);
+      try {
+        const result = await handleAddDocument(
+          { knowledge_base_name: 'alpha', path: 'linkdir/note.md', content: 'TEMP' },
+          context,
+        );
+        expect(result.isError).toBe(true);
+        expect(parseTextPayload(result).error.rollback.succeeded).toBe(true);
+        await expect(exists(path.join(realDir, 'note.md'))).resolves.toBe(false);
+        await expect(exists(realDir)).resolves.toBe(true);
+        expect((await fsp.lstat(linkDir)).isSymbolicLink()).toBe(true);
+      } finally {
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    }, 15000);
   });
 });
