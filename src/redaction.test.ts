@@ -1154,4 +1154,26 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       }
     }
   });
+
+  it('redacts hyphen-suffixed and quoted-key/mixed-quote key_value_secret assignments (#1590)', () => {
+    const sample = ['xK9m', 'P2qR', '7tW4', 'vZ8n', 'L3bC'].join('');
+    const cases: Array<[string, string]> = [
+      [`api-key-prod: ${sample}`, 'api-key-prod: [REDACTED]'],
+      [`password-backup: ${sample}`, 'password-backup: [REDACTED]'],
+      [`private_key-b64: ${sample}`, 'private_key-b64: [REDACTED]'],
+      [`token-value: ${sample}`, 'token-value: [REDACTED]'],
+      [`{'api_key': '${sample}'}`, "{'api_key': '[REDACTED]'}"],
+      [`{"password": '${sample}'}`, '{"password": \'[REDACTED]\'}'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(detectSecretsInText(input).map((f) => f.category)).toContain('key_value_secret');
+      expect(redactSecrets(input).text).toBe(expected);
+    }
+    expect(redactSecrets('password-policy: require-mixed-case-16chars').text).toBe(
+      'password-policy: require-mixed-case-16chars',
+    );
+    expect(redactSecrets('secret-name: database-credentials-prod').text).toBe(
+      'secret-name: database-credentials-prod',
+    );
+  });
 });
