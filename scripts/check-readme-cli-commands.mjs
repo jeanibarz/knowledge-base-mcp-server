@@ -35,6 +35,14 @@ const NOT_COMMANDS = new Set(['<command>', '<topic>']);
 // Fence languages whose bodies are not shell commands.
 const NON_SHELL_FENCES = new Set(['mermaid']);
 
+function indentColumns(ws) {
+  let col = 0;
+  for (const ch of ws) {
+    col += ch === '\t' ? 4 - (col % 4) : 1;
+  }
+  return col;
+}
+
 // Code spans and fenced-block bodies; prose is never scanned.
 function readmeCodeChunks(markdown) {
   const code = [];
@@ -45,7 +53,7 @@ function readmeCodeChunks(markdown) {
       const closeMatch = line.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
       if (
         closeMatch &&
-        closeMatch[1] === fence.indent &&
+        indentColumns(closeMatch[1]) <= Math.max(3, indentColumns(fence.indent)) &&
         closeMatch[2][0] === fence.char &&
         closeMatch[2].length >= fence.length
       ) {

@@ -185,4 +185,16 @@ describe('golden model quality scoring', () => {
       { source: 'b.md', relevance: 1 },
     ]);
   });
+
+  it('treats Object.prototype property names as missing labels (#1613)', () => {
+    const labels = parseGoldenLabels({
+      normal: [{ source: 'a.md', relevance: 1 }],
+    });
+    const scored = scoreGoldenQuality(labels, [
+      { query: 'toString', topK_a: [], topK_b: [] },
+      { query: 'constructor', topK_a: [], topK_b: [] },
+    ]);
+    expect(scored.missing_query_count).toBe(2);
+    expect(scored.per_query.map((q) => q.status)).toEqual(['missing-labels', 'missing-labels']);
+  });
 });

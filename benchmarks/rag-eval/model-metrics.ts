@@ -142,11 +142,18 @@ export async function faithfulnessScore(
   }
   const verdicts: ClaimVerdict[] = [];
   for (const claim of claims) {
-    let best: EntailmentResult = { label: 'neutral', score: 0 };
+    let bestEntailment: EntailmentResult | null = null;
+    let bestOverall: EntailmentResult = { label: 'neutral', score: 0 };
     for (const ctx of contexts) {
       const result = await model.entail(ctx.text, claim);
-      if (result.score > best.score) best = result;
+      if (result.score > bestOverall.score) bestOverall = result;
+      if (result.label === 'entailment' && (bestEntailment === null || result.score > bestEntailment.score)) {
+        bestEntailment = result;
+      }
     }
+    const best = bestEntailment !== null && bestEntailment.score >= threshold
+      ? bestEntailment
+      : bestOverall;
     verdicts.push({
       claim,
       entailed: best.label === 'entailment' && best.score >= threshold,

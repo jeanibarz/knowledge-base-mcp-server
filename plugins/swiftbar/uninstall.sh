@@ -18,10 +18,34 @@ fi
 LABEL="${KB_MCP_LABEL:-ai.knowledge-base.mcp}"
 PLIST="${KB_MCP_PLIST:-$HOME/Library/LaunchAgents/${LABEL}.plist}"
 
-# Safety: the plugin dir must never be inside a repo checkout — an earlier
-# version derived it from $0 and deleted the repo's own script files.
+# Safety: reject empty, root, relative, '.', '..', or $HOME paths (after
+# stripping trailing slashes) and any path inside a repo checkout — an earlier
+# version derived PLUGIN_DST from $0 and deleted the repo's own script files.
+_NORMALIZED_DST="$PLUGIN_DST"
+while [[ "$_NORMALIZED_DST" == */ && "$_NORMALIZED_DST" != "/" ]]; do
+  _NORMALIZED_DST="${_NORMALIZED_DST%/}"
+done
+_NORMALIZED_HOME="${HOME-}"
+while [[ "$_NORMALIZED_HOME" == */ && "$_NORMALIZED_HOME" != "/" ]]; do
+  _NORMALIZED_HOME="${_NORMALIZED_HOME%/}"
+done
+if [[ -z "$_NORMALIZED_DST" || "$_NORMALIZED_DST" == "/" || "$_NORMALIZED_DST" != /* ]]; then
+  echo "uninstall: refusing — PLUGIN_DST must be a non-root absolute path: $PLUGIN_DST" >&2
+  exit 1
+fi
+case "$_NORMALIZED_DST" in
+  */.|*/..|*/./*|*/../*)
+    echo "uninstall: refusing — PLUGIN_DST must not contain '.' or '..' segments: $PLUGIN_DST" >&2
+    exit 1
+    ;;
+esac
+if [[ -n "$_NORMALIZED_HOME" && "$_NORMALIZED_DST" == "$_NORMALIZED_HOME" ]]; then
+  echo "uninstall: refusing — PLUGIN_DST must not be HOME: $PLUGIN_DST" >&2
+  exit 1
+fi
+PLUGIN_DST="$_NORMALIZED_DST"
 case "$PLUGIN_DST" in
-  */plugins/swiftbar|*/.git/*|*/workspace/*) echo "uninstall: refusing — PLUGIN_DST looks like a repo path: $PLUGIN_DST" >&2; exit 1 ;;
+  */plugins/swiftbar|*/plugins/swiftbar/*|*/.git|*/.git/*|*/workspace|*/workspace/*) echo "uninstall: refusing — PLUGIN_DST looks like a repo path: $PLUGIN_DST" >&2; exit 1 ;;
 esac
 
 removed=0

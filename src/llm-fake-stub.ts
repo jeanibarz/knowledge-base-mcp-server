@@ -143,10 +143,13 @@ async function loadFakeLlmRules(env: NodeJS.ProcessEnv = process.env): Promise<F
 }
 
 export function fakeOpenAiChatCompletionResponse(
-  request: FakeOpenAiRequest,
+  request: FakeOpenAiRequest | null | undefined,
   rules: FakeLlmRules = {},
 ): Record<string, unknown> {
-  const messages = parseMessages(request.messages);
+  const safeRequest = typeof request === 'object' && request !== null && !Array.isArray(request)
+    ? request
+    : {};
+  const messages = parseMessages(safeRequest.messages);
   const content = generateFakeChatContent(messages, rules);
   return {
     id: 'chatcmpl-kb-fake',

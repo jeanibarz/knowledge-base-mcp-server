@@ -136,8 +136,19 @@ export function pairScores(
   current: readonly PerQueryScore[],
 ): { samples: PairedSample[]; dropped: string[] } {
   const currentById = new Map<string, PerQueryScore>();
-  for (const row of current) currentById.set(row.queryId, row);
-  const baselineIds = new Set(baseline.map((row) => row.queryId));
+  for (const row of current) {
+    if (currentById.has(row.queryId)) {
+      throw new Error(`significance: duplicate queryId "${row.queryId}" in current scores`);
+    }
+    currentById.set(row.queryId, row);
+  }
+  const baselineIds = new Set<string>();
+  for (const row of baseline) {
+    if (baselineIds.has(row.queryId)) {
+      throw new Error(`significance: duplicate queryId "${row.queryId}" in baseline scores`);
+    }
+    baselineIds.add(row.queryId);
+  }
 
   const samples: PairedSample[] = [];
   const dropped: string[] = [];
@@ -366,9 +377,12 @@ export function wildClusterBootstrap(
   }
   const clusterGroups = [...clusterIndexes.values()];
   const residuals = deltas.map((d) => d - meanDelta);
+  const deltaScale = deltas.reduce((max, d) => Math.max(max, Math.abs(d)), 0);
+  // Guard near-zero relative SE from IEEE-754 cancellation (e.g. 0.3 vs 0.4 - 5*0.02).
+  const zeroTol = deltaScale * Math.max(1, n) * Number.EPSILON * 16;
   const seObserved = clusterRobustStdError(deltas, meanDelta, clusterGroups, n);
-  const tObserved = seObserved === 0
-    ? meanDelta === 0 ? 0 : Math.sign(meanDelta) * Infinity
+  const tObserved = seObserved <= zeroTol
+    ? Math.abs(meanDelta) <= zeroTol ? 0 : Math.sign(meanDelta) * Infinity
     : meanDelta / seObserved;
 
   const random = mulberry32(seed >>> 0);
@@ -382,7 +396,10 @@ export function wildClusterBootstrap(
     }
     const starMean = mean(starDeltas);
     const starSe = clusterRobustStdError(starDeltas, starMean, clusterGroups, n);
-    const tStar = starSe === 0 ? 0 : (starMean - meanDelta) / starSe;
+    const starDiff = starMean - meanDelta;
+    const tStar = starSe <= zeroTol
+      ? Math.abs(starDiff) <= zeroTol ? 0 : Math.sign(starDiff) * Infinity
+      : starDiff / starSe;
     if (Math.abs(tStar) >= absObserved) extreme += 1;
   }
 
@@ -464,9 +481,11 @@ export function compareFamily(
   const familyComparisons = comparisons.map((comparison, index) => {
     const adjustedPValue = adjusted[index];
     const rejectedNull = adjustedPValue < alpha;
+    const ci = comparison.wildCluster ?? comparison.bootstrap;
+    const ciExcludesZero = ci.ciLow > 0 || ci.ciHigh < 0;
     const correctedVerdict: Verdict = comparison.noiseFloor > 0 && !comparison.noiseFloorPassed
       ? 'inconclusive-below-noise-floor'
-      : rejectedNull
+      : rejectedNull && ciExcludesZero
         ? comparison.meanDelta >= 0 ? 'improvement' : 'regression'
         : 'no-significant-change';
     return { ...comparison, adjustedPValue, rejectedNull, correctedVerdict };

@@ -60,7 +60,12 @@ export interface ParsedMtebTask extends MtebTaskScore {
  * across mteb versions (test/validation split, `main_score` location).
  */
 export function parseMtebTaskJson(raw: string, fallbackTask: string): ParsedMtebTask {
-  const parsed = JSON.parse(raw) as RawMtebTaskFile;
+  const parsedRaw = JSON.parse(raw) as unknown;
+  const parsed = (
+    typeof parsedRaw === 'object' && parsedRaw !== null && !Array.isArray(parsedRaw)
+      ? parsedRaw
+      : {}
+  ) as RawMtebTaskFile;
   const task = typeof parsed.task_name === 'string' ? parsed.task_name : fallbackTask;
   const taskType = typeof parsed.task_type === 'string' ? parsed.task_type : 'unknown';
   const mtebVersion = typeof parsed.mteb_version === 'string' ? parsed.mteb_version : null;
@@ -68,15 +73,20 @@ export function parseMtebTaskJson(raw: string, fallbackTask: string): ParsedMteb
   return { task, taskType, split, mainScore, metric, mtebVersion };
 }
 
-function extractMainScore(scores: Record<string, unknown> | undefined): { split: string; mainScore: number; metric: string } {
-  if (scores === undefined) return { split: 'unknown', mainScore: 0, metric: 'main_score' };
+function extractMainScore(scores: unknown): { split: string; mainScore: number; metric: string } {
+  if (typeof scores !== 'object' || scores === null || Array.isArray(scores)) {
+    return { split: 'unknown', mainScore: 0, metric: 'main_score' };
+  }
+  const record = scores as Record<string, unknown>;
   // Prefer test, then any split present.
-  const splitOrder = ['test', 'validation', 'dev', ...Object.keys(scores)];
+  const splitOrder = ['test', 'validation', 'dev', ...Object.keys(record)];
   for (const split of splitOrder) {
-    const entries = scores[split];
+    if (!Object.hasOwn(record, split)) continue;
+    const entries = record[split];
     if (!Array.isArray(entries) || entries.length === 0) continue;
-    const first = entries[0] as Record<string, unknown>;
-    const mainScore = typeof first.main_score === 'number' ? first.main_score : numberOrZero(first.main_score);
+    const first = entries[0];
+    if (typeof first !== 'object' || first === null || Array.isArray(first)) continue;
+    const mainScore = numberOrZero((first as Record<string, unknown>).main_score);
     return { split, mainScore, metric: 'main_score' };
   }
   return { split: 'unknown', mainScore: 0, metric: 'main_score' };

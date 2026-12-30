@@ -26,6 +26,23 @@ describe('fitIsotonic', () => {
     expect(cal.predict(-5)).toBe(0.3);
     expect(cal.predict(5)).toBe(0.9);
   });
+
+  it('produces order-invariant predictions when feature values are tied (#1613)', () => {
+    const order1 = fitIsotonic([
+      { feature: 0.5, target: 0.0 },
+      { feature: 0.5, target: 1.0 },
+      { feature: 0.8, target: 0.6 },
+    ]);
+    const order2 = fitIsotonic([
+      { feature: 0.5, target: 1.0 },
+      { feature: 0.5, target: 0.0 },
+      { feature: 0.8, target: 0.6 },
+    ]);
+    expect(order1.predict(0.5)).toBeCloseTo(0.5, 6);
+    expect(order1.predict(0.65)).toBeCloseTo(0.55, 6);
+    expect(order2.predict(0.5)).toBe(order1.predict(0.5));
+    expect(order2.predict(0.65)).toBe(order1.predict(0.65));
+  });
 });
 
 describe('fitRidge', () => {

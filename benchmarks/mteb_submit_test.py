@@ -22,6 +22,12 @@ class ExtractMainScoreTests(unittest.TestCase):
         self.assertEqual(split, "unknown")
         self.assertEqual(score, 0.0)
 
+    def test_ignores_non_dict_scores_and_non_finite_values(self) -> None:
+        self.assertEqual(mteb_submit.extract_main_score(None), ("unknown", 0.0))
+        self.assertEqual(mteb_submit.extract_main_score(["bad"]), ("unknown", 0.0))
+        self.assertEqual(mteb_submit.extract_main_score({"test": [{"main_score": float("nan")}]}), ("unknown", 0.0))
+        self.assertEqual(mteb_submit.extract_main_score({"test": [{"main_score": float("inf")}]}), ("unknown", 0.0))
+
 
 class BuildRecordTests(unittest.TestCase):
     def test_folds_per_task_json_into_one_record(self) -> None:
@@ -53,6 +59,24 @@ class BuildRecordTests(unittest.TestCase):
             record = mteb_submit.build_record(Path(tmp), "id", "kb", None)
             self.assertEqual(record["tasks"], [])
             self.assertIsNone(record["mean_main_score"])
+
+    def test_skips_non_object_json_and_handles_null_scores(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kb-mteb-edge-") as tmp:
+            results_dir = Path(tmp)
+            (results_dir / "list.json").write_text('["scores"]', encoding="utf-8")
+            (results_dir / "null_scores.json").write_text(
+                json.dumps({"task_name": "T", "scores": None}),
+                encoding="utf-8",
+            )
+            record = mteb_submit.build_record(results_dir, "id", "kb", None)
+            self.assertEqual(len(record["tasks"]), 1)
+            self.assertEqual(record["tasks"][0]["task"], "T")
+            self.assertEqual(record["tasks"][0]["split"], "unknown")
+            self.assertEqual(record["tasks"][0]["main_score"], 0.0)
+
+    def test_allowed_roots_points_to_repo_root_not_parent(self) -> None:
+        repo_root = str(Path(mteb_submit.__file__).resolve().parent.parent)
+        self.assertEqual(mteb_submit._allowed_roots()[0], repo_root)
 
 
 class ProviderDefaultsTests(unittest.TestCase):

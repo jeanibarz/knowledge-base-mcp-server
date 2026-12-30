@@ -360,7 +360,7 @@ interface CrossModelArgs {
   repoRoot: string;
 }
 
-async function crossModelAgreement(args: CrossModelArgs): Promise<CrossModelAggregate> {
+export async function crossModelAgreement(args: CrossModelArgs): Promise<CrossModelAggregate> {
   // Issue #1065 — each leg's query pass runs in its own subprocess with a
   // per-leg env (see crossLegEnv). The bench legs write the indexes; the
   // child opens them read-only. In-process env mutation + a cache-busted
@@ -407,7 +407,7 @@ async function crossModelAgreement(args: CrossModelArgs): Promise<CrossModelAggr
   const spearmans = perQuery.map((q) => spearmanOnOverlap(
     q.topK_a.slice(0, 10).map((r) => r.doc),
     q.topK_b.slice(0, 10).map((r) => r.doc),
-  ));
+  )).sort((x, y) => x - y);
 
   const overlapDocs = new Set<string>();
   perQuery.forEach((q) => {
@@ -480,24 +480,29 @@ function jaccard(a: string[], b: string[]): number {
   return union === 0 ? 0 : Number((inter / union).toFixed(4));
 }
 
-function spearmanOnOverlap(a: string[], b: string[]): number {
-  // Spearman ρ on docs that appear in both rankings; 0 if overlap < 2.
-  const setA = new Set(a);
-  const overlap = b.filter((doc) => setA.has(doc));
-  if (overlap.length < 2) return 0;
-  const rankA = (doc: string) => a.indexOf(doc);
-  const rankB = (doc: string) => b.indexOf(doc);
-  const n = overlap.length;
+export function spearmanOnOverlap(a: string[], b: string[]): number {
+  // Spearman ρ on docs that appear in both rankings, restricted to overlap
+  // ranks (0..n-1) after deduplicating each ranking by first occurrence.
+  const uniqueA = Array.from(new Set(a));
+  const uniqueB = Array.from(new Set(b));
+  const setA = new Set(uniqueA);
+  const setB = new Set(uniqueB);
+  const overlapA = uniqueA.filter((doc) => setB.has(doc));
+  if (overlapA.length < 2) return 0;
+  const overlapB = uniqueB.filter((doc) => setA.has(doc));
+  const rankA = new Map(overlapA.map((doc, i) => [doc, i]));
+  const rankB = new Map(overlapB.map((doc, i) => [doc, i]));
+  const n = overlapA.length;
   let sumD2 = 0;
-  for (const doc of overlap) {
-    const d = rankA(doc) - rankB(doc);
+  for (const doc of overlapA) {
+    const d = rankA.get(doc)! - rankB.get(doc)!;
     sumD2 += d * d;
   }
   const rho = 1 - (6 * sumD2) / (n * (n * n - 1));
   return Number(rho.toFixed(4));
 }
 
-function pct(sorted: number[], p: number): number {
+export function pct(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return Number(sorted[i].toFixed(4));
@@ -767,7 +772,13 @@ function fatal(msg: string): never {
   process.exit(2);
 }
 
-main().catch((err) => {
-  process.stderr.write(`bench:compare: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
-  process.exitCode = 1;
-});
+const cliEntry = process.argv[1] !== undefined ? path.normalize(process.argv[1]) : '';
+if (
+  cliEntry.endsWith(path.join('benchmarks', 'compare', 'run.js')) ||
+  cliEntry.endsWith(path.join('benchmarks', 'compare', 'run.ts'))
+) {
+  main().catch((err) => {
+    process.stderr.write(`bench:compare: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}

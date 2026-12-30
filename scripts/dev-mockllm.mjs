@@ -122,6 +122,10 @@ async function handleRequest(req, res, fakeOpenAiChatCompletionResponse, rules) 
     writeJson(res, 400, { error: { message: 'request body must be JSON' } });
     return;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    writeJson(res, 400, { error: { message: 'request body must be a JSON object' } });
+    return;
+  }
 
   writeJson(res, 200, fakeOpenAiChatCompletionResponse(parsed, rules));
 }

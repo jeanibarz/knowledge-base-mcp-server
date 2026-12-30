@@ -110,7 +110,7 @@ export function scoreGoldenQuality(
   perQuery: { query: string; topK_a: RankedSource[]; topK_b: RankedSource[] }[],
 ): GoldenQualityReport {
   const diagnostics = perQuery.map((queryResult): GoldenQueryDiagnostics => {
-    const queryLabels = labels[queryResult.query];
+    const queryLabels = Object.hasOwn(labels, queryResult.query) ? labels[queryResult.query] : undefined;
     if (!queryLabels) {
       return {
         query: queryResult.query,

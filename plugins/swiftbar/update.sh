@@ -55,18 +55,20 @@ main() {
   curl -fsSL --proto-redir '=https' -m 15 "$REPO_RAW/$TAG/plugins/swiftbar/update.sh" -o "$TMP/update.sh" \
     || { echo "update: fetch failed: update.sh"; exit 1; }
   local TAG_FILES
+  local -a FILE_LIST=()
   TAG_FILES="$(sed -n 's/^FILES="\([^"]*\)".*/\1/p' "$TMP/update.sh" | head -1)"
-  if [[ -n "${TAG_FILES// /}" ]]; then
+  if [[ -n "${TAG_FILES//[[:space:]]/}" ]]; then
+    IFS=$' \t' read -r -a FILE_LIST <<< "$TAG_FILES"
     local NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
     local f
-    for f in $TAG_FILES; do
+    for f in "${FILE_LIST[@]}"; do
       [[ $f =~ $NAME_RE ]] || { echo "update: refusing unsafe file name from $TAG: $f"; exit 1; }
     done
-    FILES="$TAG_FILES"
   else
     echo "update: no FILES list in $TAG's update.sh; using this script's list"
+    IFS=$' \t' read -r -a FILE_LIST <<< "$FILES"
   fi
-  for f in $FILES; do
+  for f in "${FILE_LIST[@]}"; do
     [[ $f == update.sh ]] && continue  # fetched above
     curl -fsSL --proto-redir '=https' -m 15 "$REPO_RAW/$TAG/plugins/swiftbar/$f" -o "$TMP/$f" \
       || { echo "update: fetch failed: $f"; exit 1; }
@@ -75,7 +77,7 @@ main() {
   for f in "$TMP"/*.sh; do bash -n "$f" || { echo "update: bad syntax in $(basename "$f")"; exit 1; }; done
   echo "== install to $DST =="
   mkdir -p "$DST"
-  for f in $FILES; do cp "$TMP/$f" "$DST/$f"; done
+  for f in "${FILE_LIST[@]}"; do cp "$TMP/$f" "$DST/$f"; done
   chmod +x "$DST"/*.sh
   echo "== re-run installer (relinks plugin + refreshes menubar.env) =="
   "$DST/install.sh"

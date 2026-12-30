@@ -126,9 +126,12 @@ def _warn_if_cache_off_pin(source_path: str, wanted: dict[str, tuple[str, str | 
             recorded = json.load(f)
     except (OSError, ValueError):
         recorded = None
+    if not isinstance(recorded, dict):
+        recorded = None
     for part, (repo, override) in wanted.items():
         expected = _check_sha(override, f"revision for {repo}") if override is not None else PINNED_REVISIONS.get(repo)
-        got = (recorded or {}).get(part, {})
+        raw_got = (recorded or {}).get(part)
+        got = raw_got if isinstance(raw_got, dict) else {}
         if recorded is None or got.get("repo") != repo or (expected and got.get("revision") != expected):
             print(f"[warn] cached {part} is not recorded at {repo}@{expected or '<unpinned>'} "
                   f"(sidecar: {got.get('repo')}@{got.get('revision')}); re-run with --force to fetch it.",
@@ -202,10 +205,12 @@ def main() -> int:
     ds = args.dataset
     corpus_repo = args.corpus_repo or f"BeIR/{ds}"
     qrels_repo = args.qrels_repo or QRELS_REPO_OVERRIDE.get(ds, f"BeIR/{ds}-qrels")
+    safe_split = _safe_name(args.split, "split")
+    tsv_name = f"{safe_split}.tsv"
     out_dir = os.path.join(_resolve_path(args.cache_dir), _safe_name(ds, "dataset name"))
     corpus_path = os.path.join(out_dir, "corpus.jsonl")
     queries_path = os.path.join(out_dir, "queries.jsonl")
-    qrels_path = os.path.join(out_dir, "qrels", f"{args.split}.tsv")
+    qrels_path = os.path.join(out_dir, "qrels", tsv_name)
 
     source_path = os.path.join(out_dir, "hf_source.json")
 
@@ -243,6 +248,9 @@ def main() -> int:
     for col in ("_id", "text"):
         if col not in corpus_df.columns:
             raise SystemExit(f"corpus missing column {col}: {list(corpus_df.columns)}")
+    for col in ("_id", "text"):
+        if col not in queries_df.columns:
+            raise SystemExit(f"queries missing column {col}: {list(queries_df.columns)}")
     if "title" not in corpus_df.columns:
         corpus_df["title"] = ""
 
@@ -251,7 +259,6 @@ def main() -> int:
 
     # qrels: a flat <split>.tsv in the qrels repo.
     qsib = _siblings(qrels_repo, qrels_rev)
-    tsv_name = f"{_safe_name(args.split, 'split')}.tsv"
     if tsv_name not in qsib:
         print(f"[error] {ds}: {tsv_name} not in {qrels_repo}; siblings={qsib}", file=sys.stderr)
         return 3
