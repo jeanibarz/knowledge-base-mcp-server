@@ -1339,4 +1339,89 @@ describe('relevance gate', () => {
     expect(result.results.map((doc) => doc.metadata.source)).toEqual(['/kb/b.md', '/kb/c.md']);
     expect(result.verdict.dropped.map((d) => d.id)).toEqual(['/kb/a.md#0']);
   });
+
+  it('drops non-finite scores in A2 before sorting and knee selection even when placed first (#1576)', async () => {
+    const nanFirst = candidate('/kb/nan-first.md', 0, Number.NaN, 'nan first');
+    const far = candidate('/kb/far.md', 0, 1.2, 'far finite');
+    const inf = candidate('/kb/inf.md', 0, Number.POSITIVE_INFINITY, 'pos inf');
+    const nearTwo = candidate('/kb/near-two.md', 0, 0.2, 'near two');
+    const negInf = candidate('/kb/neg-inf.md', 0, Number.NEGATIVE_INFINITY, 'neg inf');
+    const nearOne = candidate('/kb/near-one.md', 0, 0.1, 'near one');
+
+    const result = await applyRelevanceGate({
+      query: 'a2 non-finite scores',
+      candidates: [nanFirst, far, inf, nearTwo, negInf, nearOne],
+      config: config({ judgeEndpoint: undefined }),
+    });
+
+    // Finite scores sorted ascending are [0.1, 0.2, 1.2]; knee keeps [0.1, 0.2]
+    // and drops 1.2. All non-finite candidates are dropped with reason
+    // 'non-finite score', and output order retains originalIndex.
+    expect(result.results).toEqual([nearTwo, nearOne]);
+    expect(result.verdict.dropped).toEqual([
+      {
+        id: idOf(nanFirst),
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      },
+      {
+        id: idOf(inf),
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      },
+      {
+        id: idOf(negInf),
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      },
+      {
+        id: idOf(far),
+        stage: 'A2-distribution-knee',
+        reason: 'after score-distribution knee',
+      },
+    ]);
+  });
+
+  it('keeps the single finite row when paired with a leading NaN in A2 (#1576)', async () => {
+    const nanFirst = candidate('/kb/only-nan.md', 0, Number.NaN, 'nan');
+    const finite = candidate('/kb/only-finite.md', 0, 0.4, 'finite');
+
+    const result = await applyRelevanceGate({
+      query: 'a2 leading nan pair',
+      candidates: [nanFirst, finite],
+      config: config({ judgeEndpoint: undefined }),
+    });
+
+    expect(result.results).toEqual([finite]);
+    expect(result.verdict.dropped).toEqual([
+      {
+        id: idOf(nanFirst),
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      },
+    ]);
+  });
+
+  it('sorts extreme finite scores deterministically without subtraction overflow (#1576)', async () => {
+    const nan = candidate('/kb/extreme-nan.md', 0, Number.NaN, 'nan');
+    const max = candidate('/kb/extreme-max.md', 0, 1e308, 'max');
+    const min = candidate('/kb/extreme-min.md', 0, -1e308, 'min');
+    const mid = candidate('/kb/extreme-mid.md', 0, 0, 'mid');
+
+    const result = await applyRelevanceGate({
+      query: 'a2 extreme finite overflow',
+      candidates: [nan, max, min, mid],
+      config: config({ judgeEndpoint: undefined }),
+    });
+
+    // Sorted ascending without overflow: [-1e308, 0, 1e308] (uniform gaps -> all kept).
+    expect(result.results).toEqual([max, min, mid]);
+    expect(result.verdict.dropped).toEqual([
+      {
+        id: idOf(nan),
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      },
+    ]);
+  });
 });
