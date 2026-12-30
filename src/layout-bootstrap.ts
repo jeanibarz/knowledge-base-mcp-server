@@ -3,6 +3,8 @@ import * as path from 'path';
 import * as properLockfile from 'proper-lockfile';
 import { FAISS_INDEX_PATH } from './config/paths.js';
 import {
+  activeModelFilePath,
+  isRegisteredModel,
   modelNameFilePath,
   readActiveRaw,
   writeActiveModelAtomic,
@@ -65,6 +67,50 @@ function resolveMigrationModelId(oldModelName: string): string {
   return newModelId;
 }
 
+async function isActiveFileAbsent(): Promise<boolean> {
+  try {
+    await fsp.lstat(activeModelFilePath());
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+async function recoverFinalizedMigrationWithoutActive(newModelsDir: string): Promise<void> {
+  if (!(await isActiveFileAbsent())) return;
+  let entries: string[];
+  try {
+    entries = await fsp.readdir(newModelsDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return;
+    throw err;
+  }
+  const modelDirs = entries.filter((entry) => isValidModelId(entry));
+  if (modelDirs.length === 0) return;
+  if (modelDirs.length > 1) {
+    const hasLegacyCandidate = (
+      await Promise.all(modelDirs.map((id) => pathExists(path.join(newModelsDir, id, 'faiss.index'))))
+    ).some(Boolean);
+    if (hasLegacyCandidate) {
+      logger.warn(
+        `Found multiple model directories under ${newModelsDir} with no active.txt and no root model_name.txt; ` +
+        `refusing to guess active model. Run \`kb models set-active <model-id>\`.`,
+      );
+    }
+    return;
+  }
+  const candidateId = modelDirs[0];
+  if (
+    !(await isRegisteredModel(candidateId))
+    || !(await pathExists(path.join(newModelsDir, candidateId, 'faiss.index')))
+  ) {
+    return;
+  }
+  await writeActiveModelAtomic(candidateId);
+  logger.info(`Completed interrupted migration for models/${candidateId}/ (restored active.txt)`);
+}
+
 async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
   const oldIndexDir = path.join(FAISS_INDEX_PATH, 'faiss.index');
   const oldModelFile = path.join(FAISS_INDEX_PATH, 'model_name.txt');
@@ -72,12 +118,18 @@ async function maybeMigrateLayout(holdsMigrationLock: boolean): Promise<void> {
 
   const hasOldIndex = await pathExists(oldIndexDir);
   const hasOldModel = await pathExists(oldModelFile);
+  const hasNewModels = await pathExists(newModelsDir);
   // Avoid reading active.txt when no legacy files exist, so callers like
   // `kb models list`/`remove` can report unreadable/malformed active.txt themselves.
+  // If a prior migration crashed after moving both root files into a single
+  // models/<id>/{faiss.index,model_name.txt} but before writing active.txt,
+  // finalize active.txt without reading it when absent.
   if (!hasOldIndex && !hasOldModel) {
+    if (holdsMigrationLock && hasNewModels) {
+      await recoverFinalizedMigrationWithoutActive(newModelsDir);
+    }
     return;
   }
-  const hasNewModels = await pathExists(newModelsDir);
   const migrationCompleted = hasNewModels && (await hasCompletedMigrationTarget());
 
   if (migrationCompleted) {

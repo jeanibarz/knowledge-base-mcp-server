@@ -507,10 +507,29 @@ function applyA2<T extends RelevanceGateCandidate>(
           : row.originalIndex
         : denseDistanceById.get(row.id)!,
   }));
-  scored.sort((a, b) => a.score - b.score);
-  const decision = computeAutoThreshold(scored.map((entry) => entry.score));
-  const keepIds = new Set(scored.slice(0, Math.max(1, decision.kept)).map((entry) => entry.row.id));
+  const finite: typeof scored = [];
   for (const entry of scored) {
+    if (Number.isFinite(entry.score)) {
+      finite.push(entry);
+    } else {
+      dropped.push({
+        id: entry.row.id,
+        stage: 'A2-distribution-knee',
+        reason: 'non-finite score',
+      });
+    }
+  }
+  finite.sort((a, b) => {
+    if (a.score !== b.score) return a.score < b.score ? -1 : 1;
+    return a.row.originalIndex - b.row.originalIndex;
+  });
+  const decision = computeAutoThreshold(finite.map((entry) => entry.score));
+  const keepIds = new Set(
+    finite.length > 0
+      ? finite.slice(0, Math.max(1, decision.kept)).map((entry) => entry.row.id)
+      : [],
+  );
+  for (const entry of finite) {
     if (!keepIds.has(entry.row.id)) {
       dropped.push({
         id: entry.row.id,

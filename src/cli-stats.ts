@@ -495,6 +495,13 @@ export function formatContextualSection(payload: KbStatsPayload): string[] {
 
 type TableColumnAlignment = 'left' | 'right';
 
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const ZERO_WIDTH_GRAPHEME_RE =
+  /^[\p{Control}\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Default_Ignorable_Code_Point}]+$/u;
+const REGIONAL_INDICATOR_PAIR_RE = /^\p{Regional_Indicator}{2}$/u;
+const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+
 /**
  * Render a GitHub-Flavored Markdown table with space-padded columns so every
  * pipe delimiter lines up vertically in monospace terminals while remaining
@@ -510,9 +517,9 @@ function formatMarkdownTable(
   const widths = escapedHeaders.map((header, col) => {
     const align = alignments[col] ?? 'left';
     const minWidth = align === 'right' ? 4 : 3;
-    let width = Math.max(minWidth, header.length);
+    let width = Math.max(minWidth, displayWidth(header));
     for (const row of escapedRows) {
-      width = Math.max(width, (row[col] ?? '').length);
+      width = Math.max(width, displayWidth(row[col] ?? ''));
     }
     return width;
   });
@@ -520,9 +527,10 @@ function formatMarkdownTable(
   const formatRow = (cells: readonly string[]): string =>
     `| ${widths.map((width, col) => {
       const value = cells[col] ?? '';
+      const pad = ' '.repeat(Math.max(0, width - displayWidth(value)));
       return (alignments[col] ?? 'left') === 'right'
-        ? value.padStart(width)
-        : value.padEnd(width);
+        ? `${pad}${value}`
+        : `${value}${pad}`;
     }).join(' | ')} |`;
 
   const separator = `| ${widths.map((width, col) => (
@@ -536,6 +544,56 @@ function formatMarkdownTable(
     separator,
     ...escapedRows.map(formatRow),
   ];
+}
+
+/**
+ * Approximate terminal column width without external dependencies.
+ * Treats ambiguous-width punctuation such as U+2014 (`—`) as width 1 to match
+ * standard UTF-8 terminal defaults outside East Asian ambiguous-wide locales.
+ */
+function displayWidth(value: string): number {
+  let width = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(value)) {
+    if (segment === '' || ZERO_WIDTH_GRAPHEME_RE.test(segment)) continue;
+    if (REGIONAL_INDICATOR_PAIR_RE.test(segment)) {
+      width += 2;
+      continue;
+    }
+    if (
+      segment.includes('\u20E3')
+      || (EMOJI_PRESENTATION_RE.test(segment) && !segment.includes('\uFE0E'))
+      || (EXTENDED_PICTOGRAPHIC_RE.test(segment) && segment.includes('\uFE0F'))
+    ) {
+      width += 2;
+      continue;
+    }
+    const cp = segment.codePointAt(0);
+    width += cp !== undefined && isFullwidthCodePoint(cp) ? 2 : 1;
+  }
+  return width;
+}
+
+function isFullwidthCodePoint(cp: number): boolean {
+  if (cp < 0x1100) return false;
+  return (
+    cp <= 0x115f // Hangul Jamo init consonants
+    || cp === 0x2329
+    || cp === 0x232a
+    || (cp >= 0x2e80 && cp <= 0x303e) // CJK Radicals .. CJK Symbols
+    || (cp >= 0x3040 && cp <= 0x3247 && cp !== 0x303f) // Hiragana, Katakana, Bopomofo, Enclosed CJK
+    || (cp >= 0x3250 && cp <= 0x4dbf) // Enclosed CJK, CJK Ext A
+    || (cp >= 0x4e00 && cp <= 0xa4c6) // CJK Unified Ideographs, Yi
+    || (cp >= 0xa960 && cp <= 0xa97c) // Hangul Jamo Extended-A
+    || (cp >= 0xac00 && cp <= 0xd7a3) // Hangul Syllables
+    || (cp >= 0xf900 && cp <= 0xfaff) // CJK Compatibility Ideographs
+    || (cp >= 0xfe10 && cp <= 0xfe19) // Vertical forms
+    || (cp >= 0xfe30 && cp <= 0xfe6b) // CJK Compatibility Forms
+    || (cp >= 0xff01 && cp <= 0xff60) // Fullwidth ASCII variants
+    || (cp >= 0xffe0 && cp <= 0xffe6) // Fullwidth symbol variants
+    || (cp >= 0x1b000 && cp <= 0x1b001) // Kana Supplement
+    || (cp >= 0x1f200 && cp <= 0x1f251) // Enclosed Ideographic Supplement
+    || (cp >= 0x20000 && cp <= 0x3fffd) // CJK Unified Ideographs Extensions B-I
+  );
 }
 
 function escapeTableCell(value: string): string {

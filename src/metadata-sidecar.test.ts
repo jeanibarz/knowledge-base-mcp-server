@@ -369,5 +369,14 @@ describe('metadata-sidecar', () => {
     it('returns null when ntotal is zero', () => {
       expect(recommendFastPathFetchK({ k: 10, candidates: 0, ntotal: 0 })).toBeNull();
     });
+
+    it('returns null when k, candidates, or ntotal is non-finite or not a safe integer (#1582)', () => {
+      expect(recommendFastPathFetchK({ k: Number.NaN, candidates: 1, ntotal: 100 })).toBeNull();
+      expect(recommendFastPathFetchK({ k: Number.POSITIVE_INFINITY, candidates: 1, ntotal: 100 })).toBeNull();
+      expect(recommendFastPathFetchK({ k: 1.5, candidates: 1, ntotal: 100 })).toBeNull();
+      expect(recommendFastPathFetchK({ k: Number.MAX_SAFE_INTEGER + 1, candidates: 1, ntotal: 100 })).toBeNull();
+      expect(recommendFastPathFetchK({ k: 1, candidates: Number.NaN, ntotal: 100 })).toBeNull();
+      expect(recommendFastPathFetchK({ k: 1, candidates: 1, ntotal: Number.NaN })).toBeNull();
+    });
   });
 });

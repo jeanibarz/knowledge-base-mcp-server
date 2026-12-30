@@ -890,6 +890,65 @@ describe('.reindex.run.json + PID liveness', () => {
     await expect(fsp.access(runner.runStateFilePath())).rejects.toThrow();
   });
 
+  it('preserves the update summary when run-state lock fails during cleanup (#1581)', async () => {
+    let releaseDuringCleanup: (() => Promise<void>) | undefined;
+    const summary = makeNeverRunSummary();
+    summary.files_changed = 7;
+
+    const result = await runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        const targetPath = path.join(tempDir, 'faiss', '.reindex.run.lock.target');
+        const lockfilePath = path.join(tempDir, 'faiss', '.reindex.run.lock');
+        await fsp.mkdir(targetPath, { recursive: true });
+        releaseDuringCleanup = await properLockfile.lock(targetPath, {
+          lockfilePath,
+          stale: 60_000,
+        });
+        return summary;
+      },
+    });
+
+    try {
+      expect(result.outcome).toBe('completed');
+      expect(result.summary?.files_changed).toBe(7);
+      // Cleanup skipped safely, leaving .reindex.run.json for zombie reclaim.
+      await expect(fsp.access(runner.runStateFilePath())).resolves.toBeUndefined();
+    } finally {
+      await releaseDuringCleanup?.();
+    }
+  });
+
+  it('preserves the original update exception when run-state lock fails during cleanup (#1581)', async () => {
+    let releaseDuringCleanup: (() => Promise<void>) | undefined;
+
+    const result = await runner.runReindex({
+      knowledgeBases: [],
+      force: true,
+      resolveKbs: async () => ['alpha'],
+      runUpdateIndex: async () => {
+        const targetPath = path.join(tempDir, 'faiss', '.reindex.run.lock.target');
+        const lockfilePath = path.join(tempDir, 'faiss', '.reindex.run.lock');
+        await fsp.mkdir(targetPath, { recursive: true });
+        releaseDuringCleanup = await properLockfile.lock(targetPath, {
+          lockfilePath,
+          stale: 60_000,
+        });
+        throw new Error('original update failure');
+      },
+    });
+
+    try {
+      expect(result.outcome).toBe('failed');
+      expect(result.reason).toBe('original update failure');
+      await expect(fsp.access(runner.runStateFilePath())).resolves.toBeUndefined();
+    } finally {
+      await releaseDuringCleanup?.();
+    }
+  });
+
   it('refuses to start when a peer reindex is alive', async () => {
     // Write a run-state file naming THIS process's PID (always alive).
     await fsp.mkdir(path.dirname(runner.runStateFilePath()), { recursive: true });

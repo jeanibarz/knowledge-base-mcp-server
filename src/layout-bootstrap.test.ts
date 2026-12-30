@@ -243,4 +243,87 @@ describe('layout-bootstrap (#1351)', () => {
     const { bootstrapLayout } = await import('./layout-bootstrap.js');
     await expect(bootstrapLayout()).resolves.toBeUndefined();
   });
+
+  it('restores active.txt when a prior crash moved both root files into a single models/<id>/ (#1581)', async () => {
+    const migratedId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', migratedId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'faiss.index', 'faiss.index'), 'legacy-bytes');
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    await expect(bootstrapLayout()).resolves.toBeUndefined();
+    expect(await fsp.readFile(path.join(faissDir, 'active.txt'), 'utf-8')).toBe(migratedId);
+  });
+
+  it('refuses to guess active.txt when multiple models/<id>/ exist without active.txt (#1581)', async () => {
+    for (const [id, name] of [
+      ['huggingface__BAAI-bge-small-en-v1.5', 'BAAI/bge-small-en-v1.5'],
+      ['ollama__nomic-embed-text', 'nomic-embed-text'],
+    ] as const) {
+      const targetDir = path.join(faissDir, 'models', id);
+      await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+      await fsp.writeFile(path.join(targetDir, 'model_name.txt'), name);
+    }
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    await expect(bootstrapLayout()).resolves.toBeUndefined();
+    await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not write active.txt when the sole model has an .adding sentinel or no legacy faiss.index (#1581)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', modelId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+    await fsp.writeFile(path.join(targetDir, '.adding'), String(process.pid));
+
+    jest.resetModules();
+    let mod = await import('./layout-bootstrap.js');
+    await expect(mod.bootstrapLayout()).resolves.toBeUndefined();
+    await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fsp.unlink(path.join(targetDir, '.adding'));
+    await fsp.rm(path.join(targetDir, 'faiss.index'), { recursive: true, force: true });
+    mod.__resetBootstrapForTests();
+    await expect(mod.bootstrapLayout()).resolves.toBeUndefined();
+    await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('leaves an existing active.txt untouched even when a sole legacy model dir exists (#1581)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', modelId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+    // An unreadable directory active.txt must remain untouched (lstat sees it exists).
+    const activePath = path.join(faissDir, 'active.txt');
+    await fsp.mkdir(activePath);
+
+    jest.resetModules();
+    const { bootstrapLayout } = await import('./layout-bootstrap.js');
+    await expect(bootstrapLayout()).resolves.toBeUndefined();
+    expect((await fsp.lstat(activePath)).isDirectory()).toBe(true);
+  });
+
+  it('does not write active.txt on lock-fallthrough when a peer holds .kb-migration.lock (#1581)', async () => {
+    const modelId = 'huggingface__BAAI-bge-small-en-v1.5';
+    const targetDir = path.join(faissDir, 'models', modelId);
+    await fsp.mkdir(path.join(targetDir, 'faiss.index'), { recursive: true });
+    await fsp.writeFile(path.join(targetDir, 'model_name.txt'), 'BAAI/bge-small-en-v1.5');
+
+    const lockPath = path.join(faissDir, '.kb-migration.lock');
+    const targetPath = path.join(faissDir, '.kb-migration.lock.target');
+    await fsp.mkdir(targetPath, { recursive: true });
+    const release = await properLockfile.lock(targetPath, { lockfilePath: lockPath });
+    try {
+      jest.resetModules();
+      const { bootstrapLayout } = await import('./layout-bootstrap.js');
+      await expect(bootstrapLayout()).resolves.toBeUndefined();
+      await expect(fsp.access(path.join(faissDir, 'active.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await release();
+    }
+  });
 });

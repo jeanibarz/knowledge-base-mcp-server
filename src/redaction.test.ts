@@ -679,7 +679,8 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       return out;
     };
     const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken', 'PWD', 'TOKEN'];
-    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n', '=\n  '];
+    // Strict zero-diff parity with the frozen pre-#1579 snapshot for all non-`=\n` separators.
+    const seps = [': ', '=', ':', ':\n  ', ': \n'];
     const fragments = ['Token', 'pwd', 'secret', 'password', '=', ':', '=', ':'];
     const pem = (): string =>
       ['-----BEGIN ' + pick(['', 'RSA ', 'EC ']) + 'PRIVATE KEY-----', word(40), word(40), '-----END PRIVATE KEY-----'].join('\n'); // gitleaks:allow
@@ -716,6 +717,26 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       }
     }
     expect(checked).toBeGreaterThan(2000);
+
+    // Issue #1579 — verify non-assignment secret values after both unindented
+    // `=\n` and indented `=\n  ` remain redacted (never rely on a whole-input
+    // allowlist).
+    for (const key of ['PASSWORD', 'TOKEN', 'PWD', 'api_key', 'client_secret', 'secret']) {
+      for (const sep of ['=\n', '=\n  ']) {
+        for (const secret of [
+          'SGVsbG8gd29ybGQ=',
+          'sk_live_abc123=',
+          'app_secret12345=',
+          'SGVsbG_d29ybGQ=',
+          'FOO_BAR_BAZ_12345=',
+          'Bearer abcdefghijklmnop',
+        ]) {
+          const out = redactSecrets(`${key}${sep}${secret}`).text;
+          const needle = secret.startsWith('Bearer ') ? 'abcdefghijklmnop' : secret;
+          expect(out).not.toContain(needle);
+        }
+      }
+    }
   });
 
   it('redacts the value behind seeded random chains of 2-4 keys', () => {
@@ -1068,5 +1089,69 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       'Authorization: Token [REDACTED]',
     );
     expect(redactSecrets('Bearer abcdefghijk=').text).toBe('Bearer [REDACTED]');
+  });
+
+  it('preserves subsequent lines after empty dotenv secret assignments (#1579)', () => {
+    expect(redactSecrets('FOO_SECRET=\nDEBUG=1').text).toBe('FOO_SECRET=\nDEBUG=1');
+    expect(redactSecrets('PASSWORD=\nDEBUG=1').text).toBe('PASSWORD=\nDEBUG=1');
+    expect(redactSecrets('FOO_SECRET=   \nDEBUG=1').text).toBe('FOO_SECRET=   \nDEBUG=1');
+    expect(redactSecrets('PASSWORD=\t\r\nDEBUG=1').text).toBe('PASSWORD=\t\r\nDEBUG=1');
+    expect(redactSecrets('TOKEN=\nDATABASE_URL=postgres12345').text).toBe(
+      'TOKEN=\nDATABASE_URL=postgres12345',
+    );
+    expect(redactSecrets('PWD=\nDATABASE_URL=postgres12345').text).toBe(
+      'PWD=\nDATABASE_URL=postgres12345',
+    );
+    expect(redactSecrets('FOO_SECRET=\nexport DEBUG=1').text).toBe('FOO_SECRET=\nexport DEBUG=1');
+    expect(redactSecrets('FOO_SECRET=\n\nDEBUG=1').text).toBe('FOO_SECRET=\n\nDEBUG=1');
+    // Non-ASCII / vertical horizontal whitespace after `=` still redacts (review round 2 on #1585).
+    for (const input of [
+      'PASSWORD=\u00a0mysecret123',
+      'TOKEN=\u00a0mysecret1234',
+      'FOO_SECRET=\u00a0mysecret123',
+      'PASSWORD=\fmysecret123',
+      'PASSWORD=\vmysecret123',
+      'see password=\u00a0mysecret123',
+    ]) {
+      expect(redactSecrets(input).text).not.toContain('mysecret');
+    }
+    // Consecutive empty `FOO_SECRET=\nBAR_SECRET=` still preserves `DEBUG=1`;
+    // `BAR_SECRET=` stays tracked in #1586 to avoid leaking uppercase `=`-padded secrets.
+    expect(redactSecrets('FOO_SECRET=\nBAR_SECRET=\nDEBUG=1').text).toContain('\nDEBUG=1');
+    // Bearer tokens, indented continuations, and single-`=`-padded tokens after
+    // empty `=` remain redacted (review on #1585).
+    expect(redactSecrets('session_token=\nBearer abcdefghijklmnop').text).not.toContain(
+      'abcdefghijklmnop',
+    );
+    expect(redactSecrets('cookie=\n  (Bearer abcdefghijklmnop)').text).not.toContain(
+      'abcdefghijklmnop',
+    );
+    expect(redactSecrets('PASSWORD=\n  SGVsbG8gd29ybGQ=').text).not.toContain('SGVsbG8gd29ybGQ=');
+    expect(redactSecrets('client_secret=\n  dG9rZW4xMjM0NTY=').text).not.toContain(
+      'dG9rZW4xMjM0NTY=',
+    );
+    expect(redactSecrets('TOKEN=\n  dG9rZW4xMjM0NTY=').text).not.toContain('dG9rZW4xMjM0NTY=');
+    expect(redactSecrets('PWD=\n  dG9rZW4xMjM0NTY=').text).not.toContain('dG9rZW4xMjM0NTY=');
+    expect(redactSecrets('api_key=\nwP9m5N0ZuZ=').text).not.toContain('wP9m5N0ZuZ=');
+    expect(redactSecrets('secret=\n  dzRWUx4UGL=\nnext: line').text).not.toContain('dzRWUx4UGL=');
+    expect(redactSecrets('PASSWORD=\nsk_live_abc123=').text).not.toContain('sk_live_abc123=');
+    expect(redactSecrets('TOKEN=\napp_secret12345=').text).not.toContain('app_secret12345=');
+    expect(redactSecrets('api_key=\nSGVsbG_d29ybGQ=').text).not.toContain('SGVsbG_d29ybGQ=');
+    expect(redactSecrets('PASSWORD=\nSGVsbG_d29ybGQ=').text).not.toContain('SGVsbG_d29ybGQ=');
+    expect(redactSecrets('TOKEN=\nabc_def123456=').text).not.toContain('abc_def123456=');
+    expect(redactSecrets('api_key=\nfoo_bar123=').text).not.toContain('foo_bar123=');
+    expect(redactSecrets('secret=\nmy_token123=\nnext: line').text).not.toContain('my_token123=');
+    expect(redactSecrets('PASSWORD=\nFOO_BAR_BAZ_12345=').text).not.toContain(
+      'FOO_BAR_BAZ_12345=',
+    );
+    // Guard against O(N^2) backtracking on trailing whitespace after empty `=` (review on #1585).
+    for (const prefix of ['FOO_SECRET=', 'TOKEN=', 'PASSWORD=']) {
+      for (const ch of [' ', '\u00a0']) {
+        const startedAt = Date.now();
+        const input = `${prefix}${ch.repeat(40_000)}\nDEBUG=1`;
+        expect(redactSecrets(input).text).toBe(input);
+        expect(Date.now() - startedAt).toBeLessThan(1_000);
+      }
+    }
   });
 });
