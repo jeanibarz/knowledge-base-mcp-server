@@ -555,7 +555,13 @@ export function recommendFastPathFetchK(opts: {
   ntotal: number;
 }): number | null {
   const { k, candidates, ntotal } = opts;
-  if (ntotal <= 0 || candidates <= 0 || k <= 0) return null;
+  if (
+    !Number.isSafeInteger(ntotal) || ntotal <= 0
+    || !Number.isSafeInteger(candidates) || candidates <= 0
+    || !Number.isSafeInteger(k) || k <= 0
+  ) {
+    return null;
+  }
   // Fast-path is only worth it when the filter is selective enough that
   // the targeted fetchK is meaningfully smaller than ntotal.
   const SELECTIVITY_CEILING = 0.5;
