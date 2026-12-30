@@ -372,7 +372,7 @@ export class LexicalIndex {
    * chunks wasting the top-k budget for document-shaped retrieval.
    */
   async query(query: string, k: number, options: LexicalQueryOptions = {}): Promise<LexicalSearchResult[]> {
-    if (k <= 0 || this.entries.size === 0) return [];
+    if (!Number.isFinite(k) || k <= 0 || this.entries.size === 0) return [];
     const unit = options.unit ?? 'chunk';
     // Issue #1401 / #1569 — hide files deleted since the last `refresh()`
     // without mutating `this.entries` on a shared cached instance. A

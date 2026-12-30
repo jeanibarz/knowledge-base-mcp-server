@@ -445,4 +445,24 @@ describe('LexicalIndex', () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('returns [] immediately when k is NaN or non-finite (#1593)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lexical-nan-k-'));
+    try {
+      const rootDir = path.join(tmp, 'kbs');
+      const faissDir = path.join(tmp, 'faiss');
+      const kbPath = await seedKb(rootDir, 'docs', {
+        'a.md': 'hello world',
+      });
+      const { LexicalIndex } = await freshLexical(rootDir, faissDir);
+      const idx = await LexicalIndex.load('docs', kbPath);
+      await idx.refresh();
+
+      expect(await idx.query('hello', Number.NaN)).toEqual([]);
+      expect(await idx.query('hello', Number.POSITIVE_INFINITY)).toEqual([]);
+      expect(await idx.query('hello', Number.NEGATIVE_INFINITY)).toEqual([]);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });
