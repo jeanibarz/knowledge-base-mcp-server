@@ -230,7 +230,13 @@ export function parseFeedbackJsonl(raw: string): ParsedFeedbackLedger {
 
 export function buildFeedbackEntry(input: FeedbackAddInput): FeedbackLedgerEntry {
   const verdict = input.verdict ?? defaultVerdict(input.relevance);
-  const relevance = input.relevance ?? defaultRelevance(verdict);
+  const relevance = validateRelevance(input.relevance ?? defaultRelevance(verdict));
+  if (verdict === 'relevant' && relevance === 0) {
+    throw new Error('contradictory feedback: verdict "relevant" requires relevance > 0');
+  }
+  if (verdict === 'irrelevant' && relevance > 0) {
+    throw new Error('contradictory feedback: verdict "irrelevant" requires relevance === 0');
+  }
   const groups = uniqueNonEmpty(input.groups ?? []);
   const entry: FeedbackLedgerEntry = {
     schema_version: FEEDBACK_LEDGER_SCHEMA_VERSION,
@@ -240,7 +246,7 @@ export function buildFeedbackEntry(input: FeedbackAddInput): FeedbackLedgerEntry
     query: nonEmpty(input.query, 'query'),
     source: nonEmpty(input.source, 'source'),
     verdict,
-    relevance: validateRelevance(relevance),
+    relevance,
     ...(input.chunkId !== undefined ? { chunk_id: nonEmpty(input.chunkId, 'chunk_id') } : {}),
     ...(input.taskContext !== undefined
       ? { task_context_hash: hashTaskContext(nonEmpty(input.taskContext, 'task_context')) }

@@ -816,8 +816,8 @@ snapshot stays auditable. Refuses to overwrite an existing note.
 
 Targeting:
   --kb=<name>            Target knowledge base. Required.
-  <url>                  The http(s) URL to snapshot. Required (also
-                         accepted as --url=<url>).
+  <url>                  The http(s) URL to snapshot. Required.
+  --url=<url>            Alternative to the positional <url> argument.
   --note=<path>          KB-relative output path; must end in `.md`.
                          Defaults to a slug of the page title.
   --title=<text>         Override the note title (default: HTML <title>,

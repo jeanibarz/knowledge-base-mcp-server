@@ -323,5 +323,11 @@ describe('daemon search pager args (#471)', () => {
       'query',
       '--no-pager',
     ]);
+    expect(buildDaemonSearchArgs(['q', '--', '--pager'])).toEqual([
+      'q',
+      '--no-pager',
+      '--',
+      '--pager',
+    ]);
   });
 });

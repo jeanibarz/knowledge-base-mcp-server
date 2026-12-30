@@ -180,14 +180,20 @@ ${dynamicCases}      *)
   if [[ \${COMP_CWORD} -gt 0 ]]; then
     prev="\${COMP_WORDS[COMP_CWORD-1]}"
   fi
-  if [[ "$prev" == --* && "$COMP_LINE" == *"$prev=$cur"* ]]; then
-    value_prefix="$prev="
-    cur="$value_prefix$cur"
-  fi
 
   command="\${COMP_WORDS[1]}"
   if _kb_complete_dynamic; then
     return 0
+  fi
+  if [[ "$cur" == "=" && "$prev" == --* ]]; then
+    value_prefix="$prev="
+    cur="$value_prefix"
+  elif [[ "$prev" == "=" && \${COMP_CWORD} -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == --* ]]; then
+    value_prefix="\${COMP_WORDS[COMP_CWORD-2]}="
+    cur="$value_prefix$cur"
+  elif [[ "$prev" == --* && "$COMP_LINE" == *"$prev=$cur"* ]]; then
+    value_prefix="$prev="
+    cur="$value_prefix$cur"
   fi
   case "$command" in
 ${commandCases}    help)

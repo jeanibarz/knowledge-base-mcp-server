@@ -536,7 +536,7 @@ function buildChunkBoundaries(sourceBody: string, chunks: readonly string[]): Ch
   return chunks.map((text, index) => {
     const start = sourceBody.indexOf(text, searchFrom);
     const end = start === -1 ? -1 : start + text.length;
-    if (start !== -1) searchFrom = Math.max(start + 1, end);
+    if (start !== -1) searchFrom = start + 1;
     return {
       chunk_index: index,
       chars: text.length,

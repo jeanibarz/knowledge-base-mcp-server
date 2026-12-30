@@ -5,6 +5,7 @@ import {
   parseFlagSpec,
   parseOptionLine,
 } from './cli-help-manifest.js';
+import { IMPORT_URL_HELP } from './cli-import-url.js';
 
 describe('extractUsageLines', () => {
   it('collects indented usage lines after the Usage: heading', () => {
@@ -95,6 +96,15 @@ describe('parseFlagSpec', () => {
       flags: ['--json'],
       value: null,
     });
+  });
+
+  it('parses optional [=value] syntax and lists --url in IMPORT_URL_HELP (#1611)', () => {
+    expect(parseFlagSpec('--snippet[=N]')).toEqual({
+      flags: ['--snippet'],
+      value: '[N]',
+    });
+    const importFlags = extractOptions(IMPORT_URL_HELP).flatMap((opt) => opt.flags);
+    expect(importFlags).toContain('--url');
   });
 });
 

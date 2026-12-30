@@ -146,7 +146,7 @@ export async function assertIndexVersionDir(
 }
 
 export async function runDiffIndex(opts: DiffIndexOptions): Promise<DiffIndexReport> {
-  if (!Number.isInteger(opts.topK) || opts.topK <= 0) {
+  if (!Number.isSafeInteger(opts.topK) || opts.topK <= 0) {
     throw new Error(`kb diff-index: invalid topK ${opts.topK}`);
   }
   if (!Number.isFinite(opts.threshold)) {

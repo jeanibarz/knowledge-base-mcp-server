@@ -118,8 +118,11 @@ function pagerCandidates(
 }
 
 export function buildDaemonSearchArgs(args: readonly string[]): string[] {
-  const out = args.filter((arg) => arg !== '--pager' && arg !== '--no-pager');
-  out.push('--no-pager');
+  const sepIndex = args.indexOf('--');
+  const head = sepIndex === -1 ? args : args.slice(0, sepIndex);
+  const tail = sepIndex === -1 ? [] : args.slice(sepIndex);
+  const out = head.filter((arg) => arg !== '--pager' && arg !== '--no-pager');
+  out.push('--no-pager', ...tail);
   return out;
 }
 

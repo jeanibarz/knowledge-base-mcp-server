@@ -477,8 +477,26 @@ function bestDate(frontmatter: RelevantFrontmatter): Date | null {
   );
 }
 
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+
 function parseDate(value: unknown): Date | null {
-  if (typeof value !== 'string' || value.trim().length === 0) return null;
-  const parsed = new Date(value);
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  const match = ISO_DATE_PREFIX_RE.exec(trimmed);
+  if (match !== null) {
+    const year = Number.parseInt(match[1], 10);
+    const month = Number.parseInt(match[2], 10);
+    const day = Number.parseInt(match[3], 10);
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+  }
+  const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }

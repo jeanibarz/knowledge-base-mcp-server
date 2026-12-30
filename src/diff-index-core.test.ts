@@ -231,4 +231,15 @@ describe('runDiffIndex', () => {
     expect(markdown).toContain('Mean stability score');
     expect(markdown).toContain('| moved | 2 | 1 | -1 | `a.md` |');
   });
+
+  it('rejects unsafe integer topK values (#1611)', async () => {
+    await expect(runDiffIndex({
+      manager: fakeManager({}),
+      before: '/unused-before',
+      after: '/unused-after',
+      queries: [{ query: 'q' }],
+      topK: 1e308,
+      threshold: 2,
+    })).rejects.toThrow(/invalid topK/);
+  });
 });
