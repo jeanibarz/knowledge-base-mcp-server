@@ -475,6 +475,60 @@ describe('runDiagnose --to-fixture mode (issue #977)', () => {
     }
   });
 
+  it('refuses to read outside the knowledge-base root via symlinks on --include-sources (#1597)', async () => {
+    const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-tofixture-symlink-'));
+    try {
+      const bundleDir = path.join(tempRoot, 'bundle');
+      const fixtureDir = path.join(tempRoot, 'fx');
+      const kbRoot = path.join(tempRoot, 'kbroot');
+      const workDir = path.join(kbRoot, 'work');
+      await fsp.mkdir(workDir, { recursive: true });
+      await fsp.mkdir(path.join(bundleDir, 'explain'), { recursive: true });
+
+      const outsideSecret = path.join(tempRoot, 'outside-secret.txt');
+      await fsp.writeFile(outsideSecret, 'OUTSIDE_SYMLINK_SECRET_1597', 'utf-8');
+      await fsp.symlink(outsideSecret, path.join(workDir, 'escape.md'));
+      await fsp.writeFile(path.join(workDir, 'safe.md'), 'SAFE_IN_ROOT_BODY', 'utf-8');
+
+      await fsp.writeFile(path.join(bundleDir, 'explain', 'query.txt'), 'secret query\n', 'utf-8');
+      await fsp.writeFile(
+        path.join(bundleDir, 'explain', 'top-candidates.json'),
+        JSON.stringify({
+          k: 2,
+          candidates: [
+            { rank: 1, score: 0.1, source: outsideSecret, relative_path: 'work/escape.md', knowledge_base: 'work', in_topk: true, frontmatter: {} },
+            { rank: 2, score: 0.2, source: path.join(workDir, 'safe.md'), relative_path: 'work/safe.md', knowledge_base: 'work', in_topk: true, frontmatter: {} },
+          ],
+        }),
+        'utf-8',
+      );
+
+      const prevRoot = process.env.KNOWLEDGE_BASES_ROOT_DIR;
+      process.env.KNOWLEDGE_BASES_ROOT_DIR = kbRoot;
+      try {
+        const code = await runDiagnose(
+          [`--to-fixture=${bundleDir}`, `--out=${fixtureDir}`, '--include-sources'],
+        );
+        expect(code).toBe(0);
+      } finally {
+        if (prevRoot === undefined) delete process.env.KNOWLEDGE_BASES_ROOT_DIR;
+        else process.env.KNOWLEDGE_BASES_ROOT_DIR = prevRoot;
+      }
+
+      const escapeBody = await fsp.readFile(path.join(fixtureDir, 'corpus', 'work', 'escape.md'), 'utf-8');
+      const safeBody = await fsp.readFile(path.join(fixtureDir, 'corpus', 'work', 'safe.md'), 'utf-8');
+      expect(escapeBody).not.toContain('OUTSIDE_SYMLINK_SECRET_1597');
+      expect(safeBody).toContain('SAFE_IN_ROOT_BODY');
+      const manifest = JSON.parse(await fsp.readFile(path.join(fixtureDir, 'manifest.json'), 'utf-8')) as {
+        corpus: Array<{ corpus_path: string; rehydrated_from_disk: boolean }>;
+      };
+      expect(manifest.corpus.find((c) => c.corpus_path === 'work/escape.md')?.rehydrated_from_disk).toBe(false);
+      expect(manifest.corpus.find((c) => c.corpus_path === 'work/safe.md')?.rehydrated_from_disk).toBe(true);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to read outside the knowledge-base root on traversal paths', async () => {
     const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-tofixture-'));
     try {

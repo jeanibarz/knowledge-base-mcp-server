@@ -1,4 +1,14 @@
-import { existsSync, readFileSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -644,6 +654,31 @@ async function buildFixtureCorpusEntries(
  * out of the root is rejected. This blocks a crafted bundle from reading
  * arbitrary files such as `../../.aws/credentials` or `~/.ssh/id_rsa`.
  */
+function isStrictlyInsideRoot(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(rootDir, candidatePath);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function readRegularFileNoFollow(filePath: string): string | undefined {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, flags);
+    if (!fstatSync(fd).isFile()) return undefined;
+    return readFileSync(fd, 'utf-8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function truncateRehydratedBody(body: string): string {
+  return body.length > MAX_REHYDRATED_BODY_CHARS
+    ? `${body.slice(0, MAX_REHYDRATED_BODY_CHARS)}\n\n<!-- truncated to ${MAX_REHYDRATED_BODY_CHARS} chars by kb diagnose --to-fixture -->\n`
+    : body;
+}
+
 function readSourceBodyFromDisk(candidate: BundleCandidate, deps: DiagnoseDeps): string | undefined {
   if (candidate.relativePath === null || candidate.relativePath.trim() === '') return undefined;
   const root = path.resolve(
@@ -652,16 +687,36 @@ function readSourceBodyFromDisk(candidate: BundleCandidate, deps: DiagnoseDeps):
       : path.join(deps.homedir(), 'knowledge_bases'),
   );
   const resolved = path.resolve(root, candidate.relativePath);
-  const rel = path.relative(root, resolved);
-  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (!isStrictlyInsideRoot(root, resolved)) {
     return undefined; // escapes the knowledge-base root — refuse the read
   }
   try {
+    if (deps.readFile === DEFAULT_DEPS.readFile) {
+      const rootReal = realpathSync(root);
+      const targetReal = realpathSync(resolved);
+      if (!isStrictlyInsideRoot(rootReal, targetReal)) {
+        return undefined; // symlink escapes the real knowledge-base root
+      }
+      if (!statSync(targetReal).isFile()) return undefined;
+      const body = readRegularFileNoFollow(targetReal);
+      return body === undefined ? undefined : truncateRehydratedBody(body);
+    }
     if (!deps.exists(resolved)) return undefined;
-    const body = deps.readFile(resolved);
-    return body.length > MAX_REHYDRATED_BODY_CHARS
-      ? `${body.slice(0, MAX_REHYDRATED_BODY_CHARS)}\n\n<!-- truncated to ${MAX_REHYDRATED_BODY_CHARS} chars by kb diagnose --to-fixture -->\n`
-      : body;
+    let realChecked = false;
+    try {
+      lstatSync(resolved);
+      realChecked = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+    }
+    if (realChecked) {
+      const rootReal = realpathSync(root);
+      const targetReal = realpathSync(resolved);
+      if (!isStrictlyInsideRoot(rootReal, targetReal)) return undefined;
+      if (!statSync(targetReal).isFile()) return undefined;
+    }
+    return truncateRehydratedBody(deps.readFile(resolved));
   } catch {
     // Best-effort: fall through to the synthetic stand-in body.
     return undefined;
