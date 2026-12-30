@@ -12,7 +12,7 @@ import { DEFAULT_MCP_BIND_ADDR, DEFAULT_MCP_PORT } from './transport-config.js';
 import { HealthStatus, EndpointReadinessEntry } from './cli-doctor-types.js';
 import { DOCTOR_LLM_CHAT_TIMEOUT_MS, DOCTOR_LLM_HEALTH_TIMEOUT_MS, formatLlmEndpointDetail } from './cli-doctor-llm.js';
 import type { LlmEndpointProbe } from './cli-doctor-llm.js';
-import { joinOllamaUrl } from './cli-doctor-provider.js';
+import { joinOllamaUrl, sanitizeUrlForDisplay, sanitizeUrlsInText } from './cli-doctor-provider.js';
 
 export interface EndpointReadinessReport {
   schema_version: 'kb.doctor.endpoints.v1';
@@ -142,16 +142,16 @@ async function readKbDaemonEndpointHealth(fetchImpl: typeof fetch): Promise<Endp
   }
   let target: string;
   try {
-    target = joinDaemonUrl(daemonUrlFromEnv(process.env), '/health').href;
+    target = sanitizeUrlForDisplay(joinDaemonUrl(daemonUrlFromEnv(process.env), '/health').href);
   } catch (err) {
     return {
       name: 'kb_daemon',
       kind: 'http',
       status: 'error',
       configured: true,
-      target: process.env.KB_DAEMON_URL,
+      target: sanitizeUrlForDisplay(process.env.KB_DAEMON_URL),
       source: 'invalid',
-      detail: `invalid KB_DAEMON_URL: ${(err as Error).message}`,
+      detail: `invalid KB_DAEMON_URL: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
   try {
@@ -173,7 +173,7 @@ async function readKbDaemonEndpointHealth(fetchImpl: typeof fetch): Promise<Endp
       configured: true,
       target,
       source: 'env',
-      detail: `daemon health is not reachable: ${(err as Error).message}`,
+      detail: `daemon health is not reachable: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
 }
@@ -192,21 +192,28 @@ async function readOllamaEndpointHealth(fetchImpl: typeof fetch): Promise<Endpoi
       detail: 'EMBEDDING_PROVIDER is not ollama and OLLAMA_BASE_URL is not configured',
     };
   }
-  let target: string;
+  let probeUrl: string;
   try {
-    target = joinOllamaUrl(OLLAMA_BASE_URL, '/api/tags');
+    probeUrl = joinOllamaUrl(OLLAMA_BASE_URL, '/api/tags');
   } catch (err) {
     return {
       name: 'embedding_ollama',
       kind: 'http',
       status: 'error',
       configured: true,
-      target: OLLAMA_BASE_URL,
+      target: sanitizeUrlForDisplay(OLLAMA_BASE_URL),
       source: 'invalid',
-      detail: `invalid OLLAMA_BASE_URL: ${(err as Error).message}`,
+      detail: `invalid OLLAMA_BASE_URL: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
-  return probeHttpGet('embedding_ollama', target, 'env', fetchImpl, 'Ollama tags endpoint');
+  return probeHttpGet(
+    'embedding_ollama',
+    probeUrl,
+    sanitizeUrlForDisplay(probeUrl),
+    'env',
+    fetchImpl,
+    'Ollama tags endpoint',
+  );
 }
 
 async function readConfiguredLlmEndpointHealth(
@@ -401,7 +408,8 @@ function probeTcpBind(host: string, port: number): Promise<void> {
 
 async function probeHttpGet(
   name: EndpointReadinessEntry['name'],
-  target: string,
+  probeUrl: string,
+  displayTarget: string,
   source: EndpointReadinessEntry['source'],
   fetchImpl: typeof fetch,
   label: string,
@@ -409,26 +417,28 @@ async function probeHttpGet(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1500);
   try {
-    const response = await fetchImpl(target, { method: 'GET', signal: controller.signal });
+    const response = await fetchImpl(probeUrl, { method: 'GET', signal: controller.signal });
     return {
       name,
       kind: 'http',
       status: response.ok ? 'ok' : 'error',
       configured: true,
-      target,
+      target: displayTarget,
       source,
       detail: response.ok
         ? `${label} responded with HTTP ${response.status}`
         : `${label} returned HTTP ${response.status}`,
     };
   } catch (err) {
-    const message = (err as Error).name === 'AbortError' ? 'timed out' : (err as Error).message;
+    const message = (err as Error).name === 'AbortError'
+      ? 'timed out'
+      : sanitizeUrlsInText((err as Error).message);
     return {
       name,
       kind: 'http',
       status: 'error',
       configured: true,
-      target,
+      target: displayTarget,
       source,
       detail: `${label} is not reachable: ${message}`,
     };

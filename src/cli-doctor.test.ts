@@ -4169,5 +4169,47 @@ describe('kb doctor', () => {
         await fsp.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    it('redacts URL credentials, query strings, and fragments in endpoint and Ollama probes (#1599)', async () => {
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: 'http://admin:supersecret@127.0.0.1:1?token=dtok#dfrag',
+        EMBEDDING_PROVIDER: 'ollama',
+        OLLAMA_BASE_URL: 'http://ollamabob:ollamapass@127.0.0.1:1?key=okey#ofrag',
+        KB_LLM_ENDPOINT: '',
+        KB_RELEVANCE_GATE: 'off',
+        KB_GATE_LLM_ENDPOINT: '',
+      });
+      const { buildEndpointReadinessReport } = await import('./cli-doctor-endpoints.js');
+      const { defaultBackendHealthCheck } = await import('./cli-doctor-provider.js');
+
+      const failingFetch = jest.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        throw new Error(`Request cannot be constructed from a URL that includes credentials: ${url}`);
+      }) as typeof fetch;
+
+      const report = await buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: healthyLlmProbe,
+      });
+      const daemon = report.endpoints.find((e) => e.name === 'kb_daemon');
+      const ollama = report.endpoints.find((e) => e.name === 'embedding_ollama');
+      expect(daemon?.target).toBe('http://127.0.0.1:1/health');
+      expect(daemon?.detail).not.toContain('supersecret');
+      expect(daemon?.detail).not.toContain('dtok');
+      expect(daemon?.detail).not.toContain('dfrag');
+      expect(ollama?.target).toBe('http://127.0.0.1:1/api/tags');
+      expect(ollama?.detail).not.toContain('ollamapass');
+      expect(ollama?.detail).not.toContain('okey');
+      expect(ollama?.detail).not.toContain('ofrag');
+
+      const backend = await defaultBackendHealthCheck('ollama', 'nomic-embed-text');
+      expect(backend.healthy).toBe(false);
+      expect(backend.detail).not.toContain('ollamabob');
+      expect(backend.detail).not.toContain('ollamapass');
+      expect(backend.detail).not.toContain('okey');
+      expect(backend.detail).not.toContain('ofrag');
+      expect(backend.detail).toContain('http://127.0.0.1:1/');
+    });
   });
 });

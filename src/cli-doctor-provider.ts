@@ -51,9 +51,33 @@ export async function readBackendHealth(
   }
   const result = await check(provider, modelName).catch((err): { healthy: boolean; detail: string } => ({
     healthy: false,
-    detail: (err as Error).message,
+    detail: sanitizeUrlsInText((err as Error).message),
   }));
   return { provider, ...result };
+}
+
+export function sanitizeUrlForDisplay(raw: string): string {
+  try {
+    const url = new URL(raw);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return raw
+      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, '$1')
+      .replace(/[?#].*$/, '');
+  }
+}
+
+export function sanitizeUrlsInText(text: string): string {
+  return text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (match) => {
+    const trailingMatch = /[),.;\]]+$/.exec(match);
+    const trailing = trailingMatch ? trailingMatch[0] : '';
+    const core = trailing ? match.slice(0, -trailing.length) : match;
+    return `${sanitizeUrlForDisplay(core)}${trailing}`;
+  });
 }
 
 export function joinOllamaUrl(baseUrl: string, suffix: string): string {
@@ -77,6 +101,7 @@ export async function defaultBackendHealthCheck(
   }
 
   if (provider === 'ollama') {
+    const displayBaseUrl = sanitizeUrlForDisplay(OLLAMA_BASE_URL);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2000);
     try {
@@ -92,16 +117,16 @@ export async function defaultBackendHealthCheck(
       if (!res.ok) {
         return {
           healthy: false,
-          detail: `Ollama ${OLLAMA_BASE_URL} failed embedding probe for ${modelName}: ` +
-            `HTTP ${res.status}${await formatOllamaResponseDetail(res)}`,
+          detail: `Ollama ${displayBaseUrl} failed embedding probe for ${modelName}: ` +
+            `HTTP ${res.status}${sanitizeUrlsInText(await formatOllamaResponseDetail(res))}`,
         };
       }
-      return { healthy: true, detail: `Ollama ${OLLAMA_BASE_URL} embedded smoke query with ${modelName}` };
+      return { healthy: true, detail: `Ollama ${displayBaseUrl} embedded smoke query with ${modelName}` };
     } catch (err) {
       const message = (err as Error).name === 'AbortError'
         ? 'timed out'
-        : (err as Error).message;
-      return { healthy: false, detail: `Ollama ${OLLAMA_BASE_URL} embedding probe failed: ${message}` };
+        : sanitizeUrlsInText((err as Error).message);
+      return { healthy: false, detail: `Ollama ${displayBaseUrl} embedding probe failed: ${message}` };
     } finally {
       clearTimeout(timeout);
     }
