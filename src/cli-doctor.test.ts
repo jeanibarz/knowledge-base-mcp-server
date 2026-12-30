@@ -4210,6 +4210,58 @@ describe('kb doctor', () => {
       expect(backend.detail).not.toContain('okey');
       expect(backend.detail).not.toContain('ofrag');
       expect(backend.detail).toContain('http://127.0.0.1:1/');
+
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: '',
+        EMBEDDING_PROVIDER: 'huggingface',
+        OLLAMA_BASE_URL: '',
+        KB_LLM_ENDPOINT: 'http://llmuser:llmpass@127.0.0.1:1/v1?api_key=llmkey#llmfrag',
+        KB_RELEVANCE_GATE: 'on',
+        KB_GATE_LLM_ENDPOINT: 'http://gateuser:gatepass@127.0.0.1:2/v1?api_key=gatekey#gatefrag',
+      });
+      const endpointsMod = await import('./cli-doctor-endpoints.js');
+      const llmReport = await endpointsMod.buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: async (endpoint) => {
+          throw new Error(`probe failed for ${endpoint}`);
+        },
+      });
+      const llmEntry = llmReport.endpoints.find((e) => e.name === 'llm_endpoint');
+      const gateEntry = llmReport.endpoints.find((e) => e.name === 'gate_llm_endpoint');
+      expect(llmEntry?.target).toBe('http://127.0.0.1:1/v1');
+      expect(llmEntry?.detail).not.toContain('llmpass');
+      expect(llmEntry?.detail).not.toContain('llmkey');
+      expect(llmEntry?.detail).not.toContain('llmfrag');
+      expect(gateEntry?.target).toBe('http://127.0.0.1:2/v1');
+      expect(gateEntry?.detail).not.toContain('gatepass');
+      expect(gateEntry?.detail).not.toContain('gatekey');
+      expect(gateEntry?.detail).not.toContain('gatefrag');
+
+      await freshDoctor({
+        MCP_TRANSPORT: 'stdio',
+        KB_DAEMON_URL: '',
+        EMBEDDING_PROVIDER: 'huggingface',
+        OLLAMA_BASE_URL: '',
+        KB_LLM_ENDPOINT: 'http://127.0.0.1:1/v1',
+        KB_RELEVANCE_GATE: 'on',
+        KB_GATE_LLM_ENDPOINT: 'http://127.0.0.1:2/v1',
+      });
+      const probeEndpointsMod = await import('./cli-doctor-endpoints.js');
+      const probeReport = await probeEndpointsMod.buildEndpointReadinessReport({
+        fetchImpl: failingFetch,
+        llmEndpointProbe: async () => {
+          throw new Error('probe failed for http://puser:ppass@127.0.0.1:1/v1?api_key=pkey#pfrag');
+        },
+      });
+      for (const name of ['llm_endpoint', 'gate_llm_endpoint'] as const) {
+        const entry = probeReport.endpoints.find((e) => e.name === name);
+        expect(entry?.detail).not.toContain('puser');
+        expect(entry?.detail).not.toContain('ppass');
+        expect(entry?.detail).not.toContain('pkey');
+        expect(entry?.detail).not.toContain('pfrag');
+        expect(entry?.detail).toContain('http://127.0.0.1:1/v1');
+      }
     });
   });
 });

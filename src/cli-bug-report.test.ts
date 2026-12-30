@@ -550,6 +550,7 @@ describe('doctor bug-report bundle', () => {
         env: {
           OPENAI_ADMIN_KEY: 'admin-key-test-1612',
           OPENAI_BASE_URL: 'https://example.com/x;foo=bar?api_key=qkey-test-1612',
+          OPENAI_ORGANIZATION: 'https://tok;v=1@example.com/path;jsessionid=org-jsess-1612',
         },
         runStats: async () => {
           process.stdout.write(JSON.stringify({
@@ -579,6 +580,8 @@ describe('doctor bug-report bundle', () => {
         'qtok-test-1612',
         'sig-test-1612',
         'qkey-test-1612',
+        'tok;v=1',
+        'org-jsess-1612',
         'oauth-bearer-test-1612',
         'ak-test-1612',
         'tv-test-1612',

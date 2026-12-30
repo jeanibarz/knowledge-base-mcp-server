@@ -250,9 +250,9 @@ async function readConfiguredLlmEndpointHealth(
       kind: 'http',
       status: 'error',
       configured: true,
-      target: process.env.KB_LLM_ENDPOINT ?? null,
+      target: process.env.KB_LLM_ENDPOINT ? sanitizeUrlForDisplay(process.env.KB_LLM_ENDPOINT) : null,
       source: 'invalid',
-      detail: `LLM endpoint configuration is invalid: ${(err as Error).message}`,
+      detail: `LLM endpoint configuration is invalid: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
 
@@ -276,9 +276,11 @@ async function readConfiguredLlmEndpointHealth(
       kind: 'http',
       status,
       configured: true,
-      target: probe.endpoint,
+      target: sanitizeUrlForDisplay(probe.endpoint),
       source: target.source,
-      detail: formatLlmEndpointDetail(target.profile, target.source === 'profile' ? 'profile' : 'env', probe),
+      detail: sanitizeUrlsInText(
+        formatLlmEndpointDetail(target.profile, target.source === 'profile' ? 'profile' : 'env', probe),
+      ),
     };
   } catch (err) {
     return {
@@ -286,9 +288,9 @@ async function readConfiguredLlmEndpointHealth(
       kind: 'http',
       status: 'error',
       configured: true,
-      target: target.profile.endpoint,
+      target: sanitizeUrlForDisplay(target.profile.endpoint),
       source: target.source,
-      detail: `LLM endpoint probe failed: ${(err as Error).message}`,
+      detail: `LLM endpoint probe failed: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
 }
@@ -327,9 +329,9 @@ export async function readConfiguredGateLlmEndpointHealth(
       kind: 'http',
       status: 'error',
       configured: true,
-      target: endpoint,
+      target: sanitizeUrlForDisplay(endpoint),
       source: 'invalid',
-      detail: `${endpointEnvVar} configuration is invalid: ${(err as Error).message}`,
+      detail: `${endpointEnvVar} configuration is invalid: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
 
@@ -343,7 +345,7 @@ export async function readConfiguredGateLlmEndpointHealth(
       kind: 'http',
       status: 'skipped',
       configured: true,
-      target: profile.endpoint,
+      target: sanitizeUrlForDisplay(profile.endpoint),
       source: 'env',
       detail:
         'gate LLM chat readiness probe skipped by default (it loads a chat '
@@ -362,9 +364,9 @@ export async function readConfiguredGateLlmEndpointHealth(
       kind: 'http',
       status: probe.health_ok && probe.chat_ok ? 'ok' : 'error',
       configured: true,
-      target: probe.endpoint,
+      target: sanitizeUrlForDisplay(probe.endpoint),
       source: 'env',
-      detail: formatLlmEndpointDetail(profile, 'env', probe),
+      detail: sanitizeUrlsInText(formatLlmEndpointDetail(profile, 'env', probe)),
     };
   } catch (err) {
     return {
@@ -372,9 +374,9 @@ export async function readConfiguredGateLlmEndpointHealth(
       kind: 'http',
       status: 'error',
       configured: true,
-      target: profile.endpoint,
+      target: sanitizeUrlForDisplay(profile.endpoint),
       source: 'env',
-      detail: `Gate LLM endpoint probe failed: ${(err as Error).message}`,
+      detail: `Gate LLM endpoint probe failed: ${sanitizeUrlsInText((err as Error).message)}`,
     };
   }
 }

@@ -193,7 +193,7 @@ function redactBugReportUrls(input: string): { text: string; count: number } {
       let body = trailing ? rest.slice(0, -trailing.length) : rest;
 
       // Redact username-only userinfo (`https://token@host/v1`) as well as user:pass@.
-      const slashIdx = body.search(/[/?#;]/);
+      const slashIdx = body.search(/[/?#]/);
       const authority = slashIdx === -1 ? body : body.slice(0, slashIdx);
       const tail = slashIdx === -1 ? '' : body.slice(slashIdx);
       const atIdx = authority.lastIndexOf('@');

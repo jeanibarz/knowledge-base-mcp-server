@@ -164,6 +164,22 @@ describe('supersededCheck', () => {
           '---',
           '# Invalid Date',
         ].join('\n') + '\n',
+        'ops/bad-date-space.md': [
+          '---',
+          'status: active',
+          'confidence: 0.9',
+          'last_verified_at: "2026-02-31 12:00:00Z"',
+          '---',
+          '# Invalid Date Space',
+        ].join('\n') + '\n',
+        'ops/bad-date-lower-t.md': [
+          '---',
+          'status: active',
+          'confidence: 0.9',
+          'last_verified_at: "2026-02-31t12:00:00Z"',
+          '---',
+          '# Invalid Date Lowercase t',
+        ].join('\n') + '\n',
       },
     });
     try {
@@ -175,7 +191,10 @@ describe('supersededCheck', () => {
         now: new Date('2026-12-30T00:00:00Z'),
         semanticSearcher: async () => [],
       });
-      expect(report.candidates[0]?.reasons).not.toContain('stale_last_verified_at');
+      expect(report.candidates).toHaveLength(3);
+      for (const candidate of report.candidates) {
+        expect(candidate.reasons).not.toContain('stale_last_verified_at');
+      }
     } finally {
       await cleanup();
     }

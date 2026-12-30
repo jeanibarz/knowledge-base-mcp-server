@@ -477,7 +477,7 @@ function bestDate(frontmatter: RelevantFrontmatter): Date | null {
   );
 }
 
-const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt\s])/;
 
 function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
