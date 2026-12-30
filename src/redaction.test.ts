@@ -679,7 +679,10 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       return out;
     };
     const keys = ['api_key', 'password', 'secret', 'client_secret', 'cookie', 'token', 'pwd', 'session_token', 'mytoken', 'PWD', 'TOKEN'];
-    const seps = [': ', '=', ':', ':\n  ', ': \n', '=\n', '=\n  '];
+    // Issue #1579 intentionally stopped empty `=` assignments from consuming
+    // subsequent env-style lines, which the frozen pre-#1579 snapshot did.
+    // Empty `=\n` Bearer and indented-continuation cases are tested below.
+    const seps = [': ', '=', ':', ':\n  ', ': \n'];
     const fragments = ['Token', 'pwd', 'secret', 'password', '=', ':', '=', ':'];
     const pem = (): string =>
       ['-----BEGIN ' + pick(['', 'RSA ', 'EC ']) + 'PRIVATE KEY-----', word(40), word(40), '-----END PRIVATE KEY-----'].join('\n'); // gitleaks:allow
@@ -1068,5 +1071,30 @@ describe('redactSecrets — chained secret keys (issue #1383)', () => {
       'Authorization: Token [REDACTED]',
     );
     expect(redactSecrets('Bearer abcdefghijk=').text).toBe('Bearer [REDACTED]');
+  });
+
+  it('preserves subsequent lines after empty dotenv secret assignments (#1579)', () => {
+    expect(redactSecrets('FOO_SECRET=\nDEBUG=1').text).toBe('FOO_SECRET=\nDEBUG=1');
+    expect(redactSecrets('PASSWORD=\nDEBUG=1').text).toBe('PASSWORD=\nDEBUG=1');
+    expect(redactSecrets('FOO_SECRET=\nBAR_SECRET=\nDEBUG=1').text).toBe(
+      'FOO_SECRET=\nBAR_SECRET=\nDEBUG=1',
+    );
+    expect(redactSecrets('FOO_SECRET=   \nDEBUG=1').text).toBe('FOO_SECRET=   \nDEBUG=1');
+    expect(redactSecrets('PASSWORD=\t\r\nDEBUG=1').text).toBe('PASSWORD=\t\r\nDEBUG=1');
+    expect(redactSecrets('TOKEN=\nDATABASE_URL=postgres12345').text).toBe(
+      'TOKEN=\nDATABASE_URL=postgres12345',
+    );
+    expect(redactSecrets('PWD=\nDATABASE_URL=postgres12345').text).toBe(
+      'PWD=\nDATABASE_URL=postgres12345',
+    );
+    expect(redactSecrets('FOO_SECRET=\nexport DEBUG=1').text).toBe('FOO_SECRET=\nexport DEBUG=1');
+    expect(redactSecrets('FOO_SECRET=\n\nDEBUG=1').text).toBe('FOO_SECRET=\n\nDEBUG=1');
+    // Bearer tokens and indented continuations after empty `=` remain redacted.
+    expect(redactSecrets('session_token=\nBearer abcdefghijklmnop').text).not.toContain(
+      'abcdefghijklmnop',
+    );
+    expect(redactSecrets('cookie=\n  (Bearer abcdefghijklmnop)').text).not.toContain(
+      'abcdefghijklmnop',
+    );
   });
 });

@@ -852,7 +852,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // a whole line. The value keeps the original quote-aware, line-anchored
     // semantics while handling escaped quotes and unquoted values that
     // contain quote characters (#1501).
-    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gim,
+    /^([ \t]*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{0,63}(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}[ \t]*=[ \t]*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:[ \t]*(?:\r?$)|['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gim,
     (_match, prefix, quote) =>
       quote ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}` : `${prefix}${REDACTION_PLACEHOLDER}`,
   );
@@ -864,7 +864,7 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // the credential-shape gate (≥8 chars with a letter and a digit) MUST stay
     // in the regex so a non-credential line like `token=\n  token=` fails
     // without consuming the next line's `token=` assignment.
-    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])(?=(?:\\.|(?!\2)[^\\\r\n]){8,})(?=(?:\\.|(?!\2)[^\\\r\n])*[A-Za-z])(?=(?:\\.|(?!\2)[^\\\r\n])*[0-9])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))(?=[^\r\n]{8,})(?=[^\r\n]*[A-Za-z])(?=[^\r\n]*[0-9])([^\r\n]+))/gim,
+    /^([ \t]*(?:export\s+)?(?:[A-Za-z_][A-Za-z0-9_]{0,63})?(?:TOKEN|PWD)[A-Za-z0-9_]{0,63}[ \t]*=[ \t]*)(?:(['"])(?=(?:\\.|(?!\2)[^\\\r\n]){8,})(?=(?:\\.|(?!\2)[^\\\r\n])*[A-Za-z])(?=(?:\\.|(?!\2)[^\\\r\n])*[0-9])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:[ \t]*(?:\r?$)|['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))(?=[^\r\n]{8,})(?=[^\r\n]*[A-Za-z])(?=[^\r\n]*[0-9])([^\r\n]+))/gim,
     (_match, prefix, quote) =>
       quote
         ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}`
@@ -875,9 +875,14 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // Case-sensitive bare ALL_CAPS dotenv secret assignments (#1563, #1572).
     // Keeping this separate from the case-insensitive prefixed rule avoids
     // swallowing trailing prose on lowercase `password=...` / `api_key=...` lines.
-    /^([ \t]*(?:export\s+)?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}\s*=\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gm,
+    /^([ \t]*(?:export\s+)?(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|SESSION_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SECRET|PASSWORD|PASSWD|COOKIE)[A-Za-z0-9_]{0,63}[ \t]*=[ \t]*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2(?=[ \t]*(?:\r?$))|(?!(?:[ \t]*(?:\r?$)|['"]{2}[ \t]*(?:\r?$)|\[REDACTED\][ \t]*(?:\r?$)))([^\r\n]+))/gm,
     (_match, prefix, quote) =>
       quote ? `${prefix}${quote}${REDACTION_PLACEHOLDER}${quote}` : `${prefix}${REDACTION_PLACEHOLDER}`,
+  );
+  apply(
+    'bearer_token',
+    /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})(?![A-Za-z0-9._~+/=-])/g,
+    (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   apply(
     'key_value_secret',
@@ -889,7 +894,11 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // inside a value does not cut off redaction; YAML block scalar indicators
     // with indented continuations are left intact for `redactYamlBlockScalars`
     // after `PEM_BLOCK_RE` runs.
-    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
+    // Issue #1579 — after `=`, only cross a single newline when the next line
+    // is not another env-style assignment (e.g. `FOO_SECRET=\nDEBUG=1`), while
+    // keeping indented/non-assignment continuations (`secret=\n  "value"`)
+    // and YAML `:` continuations redacted.
+    /\b([A-Za-z0-9_]{0,63}(?:(?:api|access|refresh|auth|session)[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|secret|cookie)[A-Za-z0-9_]{0,63}[ \t]*(?::\s*|=(?:[ \t]*\r?\n[ \t]*(?!(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=(?:[^\s=]|[ \t]*(?:\r?\n|$)))|[ \t]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare, offsetStr) => {
       const offset = Number(offsetStr);
       if (
@@ -907,18 +916,13 @@ export function redactSecrets(input: string): { text: string; summary: Redaction
     // (`token=…`, `max_tokens=…`). These two words are common prose, so the
     // bare value uses a stricter shape than the other keywords: at least 8
     // characters with a letter and a digit. Quoted values are escape-aware.
-    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}\s*[:=]\s*)(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
+    /\b([A-Za-z0-9_]{0,63}(?:token|pwd)[A-Za-z0-9_]{0,63}[ \t]*(?::\s*|=(?:[ \t]*\r?\n[ \t]*(?!(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=(?:[^\s=]|[ \t]*(?:\r?\n|$)))|[ \t]*)))(?:(['"])((?:\\.|(?!\2)[^\\\r\n])+)\2|(?!\[REDACTED\](?:[\s'",}]|$))([^\s'",}]+))/gi,
     (match, prefix, quote, _quotedValue, bare) => {
       if (bare !== undefined && !hasCredentialShape(bare)) {
         return match;
       }
       return `${prefix}${quote ?? ''}${REDACTION_PLACEHOLDER}${quote ?? ''}`;
     },
-  );
-  apply(
-    'bearer_token',
-    /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})(?![A-Za-z0-9._~+/=-])/g,
-    (_match, prefix) => `${prefix}${REDACTION_PLACEHOLDER}`,
   );
   // Multi-line private-key blocks (PEM / OpenSSH / PKCS#8). Redact the whole
   // block in its original position (after single-line rules have kept closing
