@@ -85,6 +85,11 @@ export interface BuildChunkDocumentsOptions {
    * the secret verdict separately. Default preserves ingest.
    */
   enforceSecretScan?: boolean;
+  /**
+   * Optional slot-pool checkout passed through to `resolveContextualPrefaces`
+   * so multi-file indexing pins one file per `llama-server` slot for prefix reuse.
+   */
+  acquireContextualSlot?: () => Promise<{ slotId: number; release: () => void }>;
 }
 
 export function normalizeChunkTextForEmbedding(text: string): string {
@@ -488,6 +493,9 @@ export async function buildChunkDocumentsWithSemanticHash(
         documentBody: body,
         chunks: documents.map((doc) => doc.pageContent),
         metadata: { frontmatter: liftedFrontmatter ?? {} },
+        ...(options.acquireContextualSlot !== undefined
+          ? { acquireContextualSlot: options.acquireContextualSlot }
+          : {}),
       });
     } catch (err) {
       // resolveContextualPrefaces is engineered to never throw on

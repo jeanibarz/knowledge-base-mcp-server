@@ -79,9 +79,12 @@ run locally.
 ## Behavioral differences (local vs remote)
 
 - **Auth:** remote sends `Authorization: Bearer`, `X-Title`, and optional
-  `HTTP-Referer`; local sends none.
-- **Request body:** the `chat_template_kwargs` llama.cpp/vLLM extension is sent
-  only for local endpoints (hosted providers reject/ignore unknown fields).
+  `HTTP-Referer`; local sends none unless the caller or config supplies an
+  explicit `apiKey`.
+- **Request body:** the `chat_template_kwargs`, `cache_prompt`, and `id_slot`
+  llama.cpp/vLLM extensions are sent only to local loopback endpoints
+  (including loopback servers configured with a bearer API key); hosted and
+  non-loopback remote endpoints never receive them.
 - **Health probe:** skipped for remote providers (no `/health`).
 - **Streaming:** markdown `kb ask` output opts into OpenAI-compatible SSE
   streaming and prints answer tokens as they arrive, then renders sources,

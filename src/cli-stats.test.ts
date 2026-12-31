@@ -133,6 +133,8 @@ function contextualBlock(
     covered_chunks: 4,
     null_preface_chunks: 0,
     coverage_pct: 100,
+    indexed_covered_chunks: 4,
+    indexed_coverage_pct: 100,
     cache_bytes: 1024,
     model: 'mock-llm',
     generator: 'contextual-preface.v1',
@@ -536,16 +538,20 @@ describe('kb stats CLI', () => {
   it('renders a Contextual Retrieval section in markdown when sidecars exist (#409)', async () => {
     const withContext = payload();
     withContext.knowledge_bases.alpha.contextual_preface = contextualBlock({
-      reindex_state: 'partial',
+      reindex_state: 'stale',
       covered_chunks: 54,
       null_preface_chunks: 7,
       coverage_pct: 88.5,
+      indexed_covered_chunks: 0,
+      indexed_coverage_pct: 0,
       failures: { retry_pending: 3, by_error_code: { llm_unreachable: 5, llm_malformed: 2 } },
     });
     withContext.knowledge_bases.beta.contextual_preface = contextualBlock({
       reindex_state: 'never',
       covered_chunks: 0,
       coverage_pct: 0,
+      indexed_covered_chunks: 0,
+      indexed_coverage_pct: 0,
     });
     const { deps, stdout } = makeDeps({ payload: withContext });
 
@@ -555,11 +561,11 @@ describe('kb stats CLI', () => {
     const out = stdout.join('');
     expect(out).toContain('## Contextual Retrieval');
     expect(out).toContain('- Feature flag: enabled');
-    // The `partial` KB renders; the `never` KB is folded away.
+    // The `stale` KB renders; the `never` KB is folded away.
     expect(out).toContain([
-      '| Knowledge base | State   | Coverage | Covered | Failed | Retry-pending | Top errors                         |',
-      '| -------------- | ------- | -------: | ------: | -----: | ------------: | ---------------------------------- |',
-      '| alpha          | partial |    88.5% |      54 |      7 |             3 | llm_unreachable=5, llm_malformed=2 |',
+      '| Knowledge base | State |  Indexed | Sidecar | Covered | Failed | Retry-pending | Top errors                         |',
+      '| -------------- | ----- | -------: | ------: | ------: | -----: | ------------: | ---------------------------------- |',
+      '| alpha          | stale | 0 (0.0%) |   88.5% |      54 |      7 |             3 | llm_unreachable=5, llm_malformed=2 |',
     ].join('\n'));
     expect(out.split('## Contextual Retrieval')[1]).not.toContain('| beta');
   });
@@ -577,6 +583,8 @@ describe('kb stats CLI', () => {
           covered_chunks: 11561,
           null_preface_chunks: 488,
           coverage_pct: 95.9,
+          indexed_covered_chunks: 1200,
+          indexed_coverage_pct: 10.0,
           failures: { retry_pending: 488, by_error_code: { truncated_doc: 488 } },
         }),
       },
@@ -590,6 +598,8 @@ describe('kb stats CLI', () => {
           covered_chunks: 163,
           null_preface_chunks: 0,
           coverage_pct: 100,
+          indexed_covered_chunks: 4,
+          indexed_coverage_pct: 100,
           failures: { retry_pending: 0, by_error_code: {} },
         }),
       },
@@ -602,10 +612,10 @@ describe('kb stats CLI', () => {
       '| agentic-capability-reports |       2 |         4 |          16 | never                    |',
     ].join('\n'));
     expect(wideOut).toContain([
-      '| Knowledge base             | State     | Coverage | Covered | Failed | Retry-pending | Top errors        |',
-      '| -------------------------- | --------- | -------: | ------: | -----: | ------------: | ----------------- |',
-      '| a\\|b                       | partial   |    95.9% |  11,561 |    488 |           488 | truncated_doc=488 |',
-      '| agentic-capability-reports | completed |   100.0% |     163 |      0 |             0 | —                 |',
+      '| Knowledge base             | State     |       Indexed | Sidecar | Covered | Failed | Retry-pending | Top errors        |',
+      '| -------------------------- | --------- | ------------: | ------: | ------: | -----: | ------------: | ----------------- |',
+      '| a\\|b                       | partial   | 1,200 (10.0%) |   95.9% |  11,561 |    488 |           488 | truncated_doc=488 |',
+      '| agentic-capability-reports | completed |    4 (100.0%) |  100.0% |     163 |      0 |             0 | —                 |',
     ].join('\n'));
 
     const empty = payload();
@@ -678,6 +688,8 @@ describe('kb stats CLI', () => {
           covered_chunks: 2,
           null_preface_chunks: 0,
           coverage_pct: 100,
+          indexed_covered_chunks: 2,
+          indexed_coverage_pct: 100,
           failures: { retry_pending: 0, by_error_code: {} },
         }),
       },
@@ -697,9 +709,9 @@ describe('kb stats CLI', () => {
     ].join('\n'));
     // U+2014 em dash counts as width 1 in the Top errors column.
     expect(widerOut).toContain([
-      '| Knowledge base             | State     | Coverage | Covered | Failed | Retry-pending | Top errors |',
-      '| -------------------------- | --------- | -------: | ------: | -----: | ------------: | ---------- |',
-      '| 日本語ドキュメント検索基地 | completed |   100.0% |       2 |      0 |             0 | —          |',
+      '| Knowledge base             | State     |    Indexed | Sidecar | Covered | Failed | Retry-pending | Top errors |',
+      '| -------------------------- | --------- | ---------: | ------: | ------: | -----: | ------------: | ---------- |',
+      '| 日本語ドキュメント検索基地 | completed | 2 (100.0%) |  100.0% |       2 |      0 |             0 | —          |',
     ].join('\n'));
   });
 

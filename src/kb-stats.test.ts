@@ -15,6 +15,7 @@ interface FakeManager {
   getStats(): {
     totalChunks: number;
     chunkCountsByKb: Record<string, number>;
+    contextualChunkCountsByKb?: Record<string, number>;
     dim: number | null;
     indexType: 'flat' | 'sq8';
   };
@@ -26,6 +27,7 @@ function makeManager(opts: {
   modelName?: string;
   modelId?: string;
   chunkCountsByKb?: Record<string, number>;
+  contextualChunkCountsByKb?: Record<string, number>;
   dim?: number | null;
   indexType?: 'flat' | 'sq8';
   lastIndexUpdateSummary?: unknown;
@@ -38,6 +40,9 @@ function makeManager(opts: {
     getStats: () => ({
       totalChunks: Object.values(opts.chunkCountsByKb ?? {}).reduce((s, n) => s + n, 0),
       chunkCountsByKb: opts.chunkCountsByKb ?? {},
+      ...(opts.contextualChunkCountsByKb !== undefined
+        ? { contextualChunkCountsByKb: opts.contextualChunkCountsByKb }
+        : {}),
       dim: opts.dim ?? null,
       indexType: opts.indexType ?? 'flat',
     }),
@@ -224,7 +229,10 @@ describe('computeKbStats', () => {
     const alpha = payload.knowledge_bases.alpha.contextual_preface;
     expect(alpha?.covered_chunks).toBe(2);
     expect(alpha?.null_preface_chunks).toBe(1);
-    expect(alpha?.reindex_state).toBe('partial');
+    expect(alpha?.indexed_covered_chunks).toBe(0);
+    expect(alpha?.indexed_coverage_pct).toBe(0);
+    // Sidecars exist on disk while the active docstore has 0 prefaces.
+    expect(alpha?.reindex_state).toBe('stale');
     expect(alpha?.model).toBe('mock-llm');
     expect(alpha?.failures).toEqual({
       retry_pending: 1,
@@ -234,7 +242,87 @@ describe('computeKbStats', () => {
     // A KB with no sidecars still carries a zeroed `failures` block.
     const beta = payload.knowledge_bases.beta.contextual_preface;
     expect(beta?.reindex_state).toBe('never');
+    expect(beta?.indexed_covered_chunks).toBe(0);
+    expect(beta?.indexed_coverage_pct).toBe(0);
     expect(beta?.failures).toEqual({ retry_pending: 0, by_error_code: {} });
+
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('distinguishes partial and completed contextual_preface states from docstore counts', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-stats-indexed-ctx-'));
+    const faissPath = path.join(tempDir, '.faiss');
+    await fsp.mkdir(path.join(tempDir, 'alpha'));
+    await fsp.mkdir(path.join(tempDir, 'beta'));
+    await fsp.writeFile(path.join(tempDir, 'alpha', 'doc.md'), 'body');
+    await fsp.writeFile(path.join(tempDir, 'beta', 'doc.md'), 'body');
+
+    const { computeKbStats } = await freshKbStats({
+      KNOWLEDGE_BASES_ROOT_DIR: tempDir,
+      FAISS_INDEX_PATH: faissPath,
+    });
+    const manager = makeManager({
+      chunkCountsByKb: { alpha: 3, beta: 2 },
+      contextualChunkCountsByKb: { alpha: 1, beta: 2 },
+    });
+    const payload = await computeKbStats(manager as any, {
+      serverVersion: '0.0.0',
+      startedAt: Date.now(),
+    });
+
+    expect(payload.knowledge_bases.alpha.contextual_preface).toMatchObject({
+      reindex_state: 'partial',
+      indexed_covered_chunks: 1,
+      indexed_coverage_pct: 33.3,
+    });
+    expect(payload.knowledge_bases.beta.contextual_preface).toMatchObject({
+      reindex_state: 'completed',
+      indexed_covered_chunks: 2,
+      indexed_coverage_pct: 100,
+    });
+
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('marks zero-chunk KBs with sidecar prefaces stale and failure-only sidecars partial', async () => {
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kb-stats-ctx-edges-'));
+    const faissPath = path.join(tempDir, '.faiss');
+    await fsp.mkdir(path.join(tempDir, 'orphan'));
+    await fsp.mkdir(path.join(tempDir, 'failed'));
+    await fsp.writeFile(path.join(tempDir, 'orphan', 'doc.md'), 'body');
+    await fsp.writeFile(path.join(tempDir, 'failed', 'doc.md'), 'body');
+
+    await fsp.mkdir(path.join(faissPath, '.contextual-prefaces', 'orphan'), { recursive: true });
+    await fsp.writeFile(
+      path.join(faissPath, '.contextual-prefaces', 'orphan', 'doc.json'),
+      JSON.stringify({
+        schema_version: 'contextual-preface.sidecar.v1',
+        model: 'mock-llm',
+        chunks: [{ chunk_index: 0, chunk_hash: 'h0', preface: 'ctx 0' }],
+      }),
+    );
+    await fsp.mkdir(path.join(faissPath, '.contextual-prefaces', 'failed'), { recursive: true });
+    await fsp.writeFile(
+      path.join(faissPath, '.contextual-prefaces', 'failed', 'doc.json'),
+      JSON.stringify({
+        schema_version: 'contextual-preface.sidecar.v1',
+        model: 'mock-llm',
+        chunks: [{ chunk_index: 0, chunk_hash: 'h0', preface: null, error_code: 'llm_unreachable' }],
+      }),
+    );
+
+    const { computeKbStats } = await freshKbStats({
+      KNOWLEDGE_BASES_ROOT_DIR: tempDir,
+      FAISS_INDEX_PATH: faissPath,
+    });
+    const manager = makeManager({ chunkCountsByKb: { orphan: 0, failed: 1 } });
+    const payload = await computeKbStats(manager as any, {
+      serverVersion: '0.0.0',
+      startedAt: Date.now(),
+    });
+
+    expect(payload.knowledge_bases.orphan.contextual_preface?.reindex_state).toBe('stale');
+    expect(payload.knowledge_bases.failed.contextual_preface?.reindex_state).toBe('partial');
 
     await fsp.rm(tempDir, { recursive: true, force: true });
   });

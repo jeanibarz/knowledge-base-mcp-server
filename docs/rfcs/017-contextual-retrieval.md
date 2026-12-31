@@ -299,6 +299,8 @@ Hard-coded constants (not env vars):
       "covered_chunks": 56,
       "null_preface_chunks": 2,
       "coverage_pct": 96.6,
+      "indexed_covered_chunks": 56,
+      "indexed_coverage_pct": 96.6,
       "cache_bytes": 18211,
       "model": "qwen3.6-35b-a3b",
       "generator": "contextual-preface.v2",
@@ -315,7 +317,7 @@ Two count fields, not three: `covered_chunks` and `null_preface_chunks`. The "un
 
 `failures` (#409) breaks `null_preface_chunks` down so the count is actionable instead of opaque: `retry_pending` is the failed-chunk subset whose `next_retry_after` has not elapsed (the next reindex skips them, no LLM call); `by_error_code` is keyed by `ContextualErrorCode`. It is derived from the same sidecar scan as the count fields — a stale-clock `next_retry_after` (see Open Questions) only mis-buckets `retry_pending`, never corrupts a count. `kb reindex` surfaces the same counters summed across the in-scope KBs as a `contextual` block on `ReindexResult` (a `contextual:` line in the human output), read back from the sidecars the run persisted; both `kb stats` and `kb reindex` route through one sidecar reader (`aggregateContextualSidecarStats`).
 
-`reindex_state ∈ {never, in_progress, completed, partial, failed, stale}` — `stale` is the new value surfaced when `.reindex.run.json` exists but its `pid` is dead (the next operation cleans it up and transitions; while transitioning, `kb_stats` returns `stale`). `in_progress` means a live PID is currently holding the lock.
+`reindex_state ∈ {never, in_progress, completed, partial, failed, stale}` — `stale` is surfaced either when `.reindex.run.json` exists with a dead `pid` or (without a run file) when sidecar prefaces exist on disk (`covered_chunks > 0`) while the active docstore holds zero contextual prefaces (`indexed_covered_chunks === 0`). `completed` requires `total_chunks > 0 && indexed_covered_chunks === total_chunks`. `in_progress` means a live PID is currently holding the lock.
 
 `reindex_state` transitions are:
 - `never` → `in_progress` (lock acquired)
@@ -361,7 +363,7 @@ The `external` category itself is new — added to `CanonicalErrorCategory` in `
 | **Reindex zombie (`.reindex.run.json` from SIGKILL run)** | startup check: file present, `process.kill(pid, 0)` throws | delete the file, emit `reindex.zombie-cleanup`, treat state as `never` (or the last successfully-completed state from prior runs). |
 | **Watcher TOCTOU on `.reindex.run.json`** | watcher reads file → file deleted by completing reindex between read and lock attempt | watcher's lock attempt succeeds; no deadlock. Watcher proceeds with `updateIndex`. Acceptable race. |
 | SIGKILL after a KB's sidecars are persisted but before end-of-run index swap | persisted sidecars on disk; live FAISS index still on `vN` (no preface-augmented vectors) | next reindex sees universal cache hits for completed KBs; only pays the embedding cost (cheap, ~100-300s for the whole corpus). LLM-budget kill-loss bounded to the in-progress KB. |
-| SIGKILL during a KB's sidecar persistence pass (mid `withSidecarLock`) | partial sidecar set on disk for that KB; some files have new entries, some don't | per-file sidecar writes are tmp+rename atomic, so individual files are either fully written or absent — no torn JSON. The KB's `coverage_pct` will be partial on the next `kb_stats`; the next reindex regenerates the missing files. |
+| SIGKILL during a KB's sidecar persistence pass (mid `withSidecarLock`) | partial sidecar set on disk for that KB; some files have new entries, some don't | per-file sidecar writes are tmp+rename atomic, so individual files are either fully written or absent — no torn JSON. The KB's `coverage_pct` (sidecar) and `indexed_coverage_pct` (active docstore) will be partial or stale on the next `kb_stats`; the next reindex regenerates the missing files. |
 | Clock skew defeats `next_retry_after` | NTP slew, manual clock change, container clock drift | retries may fire too early (forward jump) or never (backward jump); the cache key `chunkHash` is stable, so a forward-jump retry just re-burns the LLM. Documented in Open Questions; not fatal. |
 | LRA cron starts during a reindex | `now > guard_window_start_utc` at the top of each KB iteration | finish the current file's batch, exit with `outcome: tempfail` and exit code 75. KBs already swapped survive. Operator re-runs after 10:30 UTC. |
 | Cache poisoned by a single bad preface | per-error `next_retry_after` budget; `generator` version bump for global invalidation | future runs retry expired entries. Per-file invalidate CLI deferred to follow-up. |

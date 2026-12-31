@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import type { Document } from '@langchain/core/documents';
+import { mapBounded } from './bounded-concurrency.js';
 import type { IndexUpdateWarningSummary } from './faiss-index-update-summary.js';
 import type {
   IndexableScan,
@@ -119,6 +120,7 @@ export async function loadAndChunkScannedFile(
     quiescence: QuiescenceCheck;
     // Mutable Map: consumed entries are .delete()d so prechecked bodies do not stay pinned in RAM.
     preloadedContent?: Map<string, { content: string }>;
+    acquireContextualSlot?: () => Promise<{ slotId: number; release: () => void }>;
   },
 ): Promise<LoadAndChunkResult> {
   const prechecked = opts.preloadedContent?.get(scan.filePath);
@@ -142,11 +144,41 @@ export async function loadAndChunkScannedFile(
       scan.filePath,
       content,
       scan.knowledgeBaseName,
+      opts.acquireContextualSlot !== undefined
+        ? { acquireContextualSlot: opts.acquireContextualSlot }
+        : undefined,
     );
     return { kind: 'ok', documents, semanticHash };
   } catch (error: unknown) {
     return { kind: 'error', phase: 'indexing', error };
   }
+}
+
+export async function loadRebuildScans(
+  scans: readonly IndexableScan[],
+  opts: {
+    loaderFailurePaths: ReadonlySet<string>;
+    fsConcurrency: number;
+    refreshQuiesceMs: number;
+    acquireContextualSlot?: () => Promise<{ slotId: number; release: () => void }>;
+  },
+): Promise<Array<{ scan: IndexableScan; result: LoadAndChunkResult }>> {
+  // Issue #1510 — skip files that already failed in Loop 1 so they are not
+  // re-loaded, double-counted, or double-quarantined.
+  const rebuildScans = scans.filter((scan) => !opts.loaderFailurePaths.has(scan.filePath));
+  return mapBounded(rebuildScans, opts.fsConcurrency, async (scan) => ({
+    scan,
+    result: await loadAndChunkScannedFile(scan, {
+      quiescence: {
+        mode: 'stat-and-hash',
+        refreshQuiesceMs: opts.refreshQuiesceMs,
+        fileSize: scan.fileSize,
+        mtimeMs: scan.mtimeMs,
+        fileHash: scan.fileHash,
+      },
+      acquireContextualSlot: opts.acquireContextualSlot,
+    }),
+  }));
 }
 
 export interface ManifestClassification {

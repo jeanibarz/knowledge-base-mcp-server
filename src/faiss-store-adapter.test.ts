@@ -342,4 +342,23 @@ describe('FaissStoreAdapter', () => {
       expect(getQueryEmbedding).not.toHaveBeenCalled();
     },
   );
+
+  it('counts only non-empty contextual_preface metadata per knowledge base', () => {
+    const store = {
+      docstore: {
+        _docs: new Map([
+          ['1', { pageContent: 'a', metadata: { knowledgeBase: 'alpha', contextual_preface: 'ctx' } }],
+          ['2', { pageContent: 'b', metadata: { knowledgeBase: 'alpha', contextual_preface: '' } }],
+          ['3', { pageContent: 'c', metadata: { knowledgeBase: 'alpha' } }],
+          ['4', { pageContent: 'd', metadata: { knowledgeBase: 'beta', contextual_preface: 'ctx 2' } }],
+          ['5', { pageContent: 'e', metadata: { knowledgeBase: 'beta', contextual_preface: 42 } }],
+        ]),
+      },
+    };
+
+    expect(adapterFor(store).contextualPrefaceCountsByKnowledgeBase()).toEqual({
+      alpha: 1,
+      beta: 1,
+    });
+  });
 });
