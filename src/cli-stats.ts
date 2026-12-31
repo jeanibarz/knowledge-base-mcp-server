@@ -474,6 +474,7 @@ export function formatContextualSection(payload: KbStatsPayload): string[] {
     return [
       name,
       block.reindex_state,
+      `${formatInteger(block.indexed_covered_chunks)} (${block.indexed_coverage_pct.toFixed(1)}%)`,
       `${block.coverage_pct.toFixed(1)}%`,
       formatInteger(block.covered_chunks),
       formatInteger(block.null_preface_chunks),
@@ -484,9 +485,9 @@ export function formatContextualSection(payload: KbStatsPayload): string[] {
   lines.push(
     '',
     ...formatMarkdownTable(
-      ['Knowledge base', 'State', 'Coverage', 'Covered', 'Failed', 'Retry-pending', 'Top errors'],
+      ['Knowledge base', 'State', 'Indexed', 'Sidecar', 'Covered', 'Failed', 'Retry-pending', 'Top errors'],
       rows,
-      ['left', 'left', 'right', 'right', 'right', 'right', 'left'],
+      ['left', 'left', 'right', 'right', 'right', 'right', 'right', 'left'],
     ),
     '',
   );

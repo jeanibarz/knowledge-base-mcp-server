@@ -15,6 +15,8 @@ import {
   KNOWLEDGE_BASES_ROOT_DIR,
 } from './config/paths.js';
 import { resolveRefreshQuiesceMs } from './config/ingest.js';
+import { resolveContextualConcurrency } from './config/contextual-preface.js';
+import { createContextualSlotPool } from './contextual-preface.js';
 import {
   backendForIndexType,
   resolveHnswIndexConfig,
@@ -106,6 +108,7 @@ import {
 import {
   classifyManifestUpdate,
   loadAndChunkScannedFile,
+  loadRebuildScans,
   type LoadAndChunkResult,
 } from './faiss-update-ingest.js';
 import {
@@ -1254,6 +1257,7 @@ export class FaissIndexManager {
       let hadIndexBeforeFullRebuild = false;
       const successfulIndexedFiles: Array<{ knowledgeBasePath: string; relativePath: string }> = [];
       const fsConcurrency = resolveFsConcurrency();
+      const acquireContextualSlot = createContextualSlotPool(resolveContextualConcurrency());
 
       const {
         anyFileProcessed,
@@ -1314,6 +1318,7 @@ export class FaissIndexManager {
               fileHash: scan.fileHash,
             },
             preloadedContent: semanticPrecheck,
+            acquireContextualSlot,
           }),
         }),
       );
@@ -1482,21 +1487,13 @@ export class FaissIndexManager {
           'Rebuilding the full FAISS index because at least one changed file ' +
             'could not be updated incrementally without leaving stale vectors.',
         );
-        for (const scan of indexableScans) {
-          // Issue #1510 — skip files that already failed in Loop 1 so they are
-          // not re-loaded, double-counted, or double-quarantined.
-          if (loaderFailurePaths.has(scan.filePath)) {
-            continue;
-          }
-          const result = await loadAndChunkScannedFile(scan, {
-            quiescence: {
-              mode: 'stat-and-hash',
-              refreshQuiesceMs,
-              fileSize: scan.fileSize,
-              mtimeMs: scan.mtimeMs,
-              fileHash: scan.fileHash,
-            },
-          });
+        const rebuildResults = await loadRebuildScans(indexableScans, {
+          loaderFailurePaths,
+          fsConcurrency,
+          refreshQuiesceMs,
+          acquireContextualSlot,
+        });
+        for (const { scan, result } of rebuildResults) {
           if (result.kind === 'deferred') {
             recordDeferredNonQuiescentPath(scan.filePath, result.warning);
             continue;
@@ -1675,6 +1672,7 @@ export class FaissIndexManager {
               { knowledgeBaseName, filePath, relativePath },
               {
                 quiescence: { mode: 'hash-only', refreshQuiesceMs, fileHash },
+                acquireContextualSlot,
               },
             );
             if (result.kind === 'deferred') {
@@ -2223,16 +2221,24 @@ export class FaissIndexManager {
   getStats(): {
     totalChunks: number;
     chunkCountsByKb: Record<string, number>;
+    contextualChunkCountsByKb: Record<string, number>;
     dim: number | null;
     indexType: SearchIndexType;
   } {
     if (!this.faissIndex) {
-      return { totalChunks: 0, chunkCountsByKb: {}, dim: null, indexType: this.indexType };
+      return {
+        totalChunks: 0,
+        chunkCountsByKb: {},
+        contextualChunkCountsByKb: {},
+        dim: null,
+        indexType: this.indexType,
+      };
     }
     const totalChunks = this.faissIndex.totalVectors();
     const dim = this.faissIndex.vectorDimension();
     const chunkCountsByKb = this.faissIndex.chunkCountsByKnowledgeBase();
-    return { totalChunks, chunkCountsByKb, dim, indexType: this.indexType };
+    const contextualChunkCountsByKb = this.faissIndex.contextualPrefaceCountsByKnowledgeBase?.() ?? {};
+    return { totalChunks, chunkCountsByKb, contextualChunkCountsByKb, dim, indexType: this.indexType };
   }
 
   private getDocstoreDocuments(): Document[] {

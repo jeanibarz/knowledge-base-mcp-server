@@ -52,6 +52,8 @@ import { writeFileAtomicDurable } from './file-utils.js';
 import { callChatCompletion, LlmClientError } from './llm-client.js';
 import { logger } from './logger.js';
 import { llmCallMetrics, type LlmCallMetrics } from './metrics-recording.js';
+import { isRemoteLlmEndpoint } from './outbound-redaction.js';
+import { ProviderCircuitOpenError } from './provider-breaker.js';
 import { retrievalViewText } from './retrieval-views.js';
 import { excludesLlmContext, readLlmContextPolicy } from './sensitivity-policy.js';
 import { withSidecarLock } from './write-lock.js';
@@ -90,6 +92,50 @@ export function embeddingText(doc: Document): string {
   return `${preface}${EMBEDDING_TEMPLATE_SEPARATOR}${doc.pageContent}`;
 }
 
+export interface ContextualSlotLease {
+  slotId: number;
+  release: () => void;
+}
+
+export type ContextualSlotAcquirer = () => Promise<ContextualSlotLease>;
+
+/**
+ * FIFO slot pool for pinning one source file's contextual-preface calls to a
+ * single `llama-server` slot (`id_slot`), avoiding cross-file KV thrash when
+ * `fsConcurrency * contextualConcurrency` exceeds the server's slot count.
+ */
+export function createContextualSlotPool(size: number): ContextualSlotAcquirer {
+  const slotCount = Number.isFinite(size) ? Math.max(1, Math.floor(size)) : 1;
+  const freeSlots: number[] = Array.from({ length: slotCount }, (_, idx) => idx);
+  const waiters: Array<(slotId: number) => void> = [];
+
+  const makeLease = (slotId: number): ContextualSlotLease => {
+    let released = false;
+    return {
+      slotId,
+      release: () => {
+        if (released) return;
+        released = true;
+        const nextWaiter = waiters.shift();
+        if (nextWaiter !== undefined) {
+          nextWaiter(slotId);
+          return;
+        }
+        freeSlots.push(slotId);
+      },
+    };
+  };
+
+  return async () => {
+    const immediate = freeSlots.shift();
+    if (immediate !== undefined) return makeLease(immediate);
+    const slotId = await new Promise<number>((resolve) => {
+      waiters.push(resolve);
+    });
+    return makeLease(slotId);
+  };
+}
+
 export interface PrefaceResolveArgs {
   /** Absolute path of the source file. Used only to derive the sidecar path. */
   source: string;
@@ -106,6 +152,12 @@ export interface PrefaceResolveArgs {
   metadata?: Record<string, unknown>;
   /** Optional workflow-metrics seam; production uses the process singleton. */
   llmMetrics?: LlmCallMetrics;
+  /**
+   * Optional slot-pool checkout for local loopback `llama-server` backends.
+   * When provided for a loopback endpoint, all pending chunks of this file run
+   * sequentially on the acquired `id_slot` with `cache_prompt: true`.
+   */
+  acquireContextualSlot?: ContextualSlotAcquirer;
 }
 
 /**
@@ -178,6 +230,16 @@ export async function resolveContextualPrefaces(
   let cacheHits = 0;
   let llmCalls = 0;
   let failures = 0;
+  let sidecarDirty =
+    existing === null ||
+    existing.source !== args.source ||
+    existing.knowledge_base !== args.knowledgeBaseName ||
+    existing.document_hash !== args.documentHash ||
+    existing.generator !== GENERATOR_VERSION ||
+    existing.model !== modelSeen ||
+    existing.chunk_size !== chunkSize ||
+    existing.chunk_overlap !== chunkOverlap ||
+    existing.chunks.length !== args.chunks.length;
   const startedAt = Date.now();
 
   const existingByIndex = new Map<number, SidecarChunkEntry>();
@@ -238,6 +300,7 @@ export async function resolveContextualPrefaces(
       newEntries[i] = makeFailureEntry(i, chunkHash, 'truncated_doc');
       resolved[i] = null;
       failures += 1;
+      sidecarDirty = true;
       llmMetrics.recordCacheOutcome('preface', 'not_applicable');
       continue;
     }
@@ -246,16 +309,21 @@ export async function resolveContextualPrefaces(
     llmMetrics.recordCacheOutcome('preface', 'miss');
   }
 
-  // Pass 2 (bounded-concurrent LLM): issue preface calls for the remaining
-  // chunks, up to KB_CONTEXTUAL_CONCURRENCY at a time. The per-file circuit
-  // breaker is preserved in concurrent form: once timeouts reach the limit we
-  // stop issuing *new* calls (mapBounded pulls lazily, so not-yet-started
-  // chunks short-circuit) and mark the rest `llm_unreachable` without hitting
-  // the endpoint — so a dead LLM is not hammered once per remaining chunk.
+  // Pass 2 (LLM): for local loopback backends with a slot pool, acquire one
+  // slot per file and process pending chunks sequentially with
+  // `cache_prompt: true` + `id_slot` so KV cache prefixes stay hot across the
+  // whole file without fan-out thrashing. Otherwise (OpenRouter, remote hosts,
+  // or unpinned callers), warm `pending[0]` alone first and then fan out the
+  // remaining chunks with bounded concurrency.
+  // The per-file circuit breaker stays active: once consecutive timeouts reach
+  // the limit we stop issuing *new* calls and mark the rest `llm_unreachable`.
   let timeouts = 0;
   let breakerTripped = false;
   let policyBoundaryBlocked = false;
-  await mapBounded(pending, resolveContextualConcurrency(), async ({ index: i, chunkHash }) => {
+  const processPendingChunk = async (
+    { index: i, chunkHash }: { index: number; chunkHash: string },
+    slotOpts?: { cachePrompt: boolean; slotId: number },
+  ): Promise<void> => {
     if (policyBoundaryBlocked) {
       resolved[i] = null;
       failures += 1;
@@ -265,6 +333,7 @@ export async function resolveContextualPrefaces(
       newEntries[i] = makeFailureEntry(i, chunkHash, 'llm_unreachable');
       resolved[i] = null;
       failures += 1;
+      sidecarDirty = true;
       return;
     }
     try {
@@ -282,6 +351,7 @@ export async function resolveContextualPrefaces(
         documentBody: truncatedDoc,
         chunkText: args.chunks[i],
         isLlmContextAllowed: () => currentSourceAllowsLlm(args.source),
+        ...(slotOpts !== undefined ? slotOpts : {}),
       });
       // Only adopt the response model when nothing is configured. A provider may
       // echo a normalized/versioned id (request `gpt-4o` -> response
@@ -299,6 +369,8 @@ export async function resolveContextualPrefaces(
       };
       resolved[i] = result.preface;
       llmCalls += 1;
+      sidecarDirty = true;
+      timeouts = 0;
       // Prefaces affect embeddings/indexing, not the final answer prompt.
       llmMetrics.recordAnswerImpact('preface', 'not_used');
     } catch (err) {
@@ -313,6 +385,7 @@ export async function resolveContextualPrefaces(
       resolved[i] = null;
       failures += 1;
       llmCalls += 1;
+      sidecarDirty = true;
       llmMetrics.recordAnswerImpact('preface', 'not_used');
       if (isTimeoutError(err)) {
         timeouts += 1;
@@ -322,9 +395,33 @@ export async function resolveContextualPrefaces(
             `RFC 017: circuit breaker tripped for ${args.source} after ${CONTEXTUAL_CONSECUTIVE_TIMEOUT_LIMIT} LLM timeouts; remaining chunks will be marked failed without further LLM calls`,
           );
         }
+      } else {
+        timeouts = 0;
       }
     }
-  });
+  };
+
+  if (
+    pending.length > 0 &&
+    args.acquireContextualSlot !== undefined &&
+    !isRemoteLlmEndpoint(endpoint)
+  ) {
+    const lease = await args.acquireContextualSlot();
+    try {
+      for (const item of pending) {
+        await processPendingChunk(item, { cachePrompt: true, slotId: lease.slotId });
+      }
+    } finally {
+      lease.release();
+    }
+  } else if (pending.length > 0) {
+    await processPendingChunk(pending[0]);
+    if (pending.length > 1) {
+      await mapBounded(pending.slice(1), resolveContextualConcurrency(), (item) =>
+        processPendingChunk(item),
+      );
+    }
+  }
 
   // Do not return partial prefaces or persist a sidecar if the source policy
   // excluded LLM work mid-flight (or right before persisting).
@@ -336,14 +433,17 @@ export async function resolveContextualPrefaces(
     return args.chunks.map(() => null);
   }
 
-  // Persist sidecar atomically under withSidecarLock.
-  try {
-    await persistSidecar(sidecarPath, args, modelSeen, chunkSize, chunkOverlap, newEntries, args.chunks.length);
-  } catch (err) {
-    // Sidecar write failure is non-fatal: the prefaces are still in
-    // memory and will be returned to the caller. The next ingest pass
-    // re-resolves; we just don't get the cache benefit.
-    logger.warn(`RFC 017: sidecar write failed for ${args.source}: ${(err as Error).message}`);
+  // Persist sidecar atomically under withSidecarLock only when something changed
+  // so 100% cache-hit refreshes skip lock acquisition and fsync churn.
+  if (sidecarDirty) {
+    try {
+      await persistSidecar(sidecarPath, args, modelSeen, chunkSize, chunkOverlap, newEntries, args.chunks.length);
+    } catch (err) {
+      // Sidecar write failure is non-fatal: the prefaces are still in
+      // memory and will be returned to the caller. The next ingest pass
+      // re-resolves; we just don't get the cache benefit.
+      logger.warn(`RFC 017: sidecar write failed for ${args.source}: ${(err as Error).message}`);
+    }
   }
 
   logger.debug(
@@ -922,6 +1022,8 @@ async function callPrefaceLlm(args: {
   documentBody: string;
   chunkText: string;
   isLlmContextAllowed?: () => Promise<boolean>;
+  cachePrompt?: boolean;
+  slotId?: number;
 }): Promise<LlmCallResult> {
   const maxTokens = resolveContextualMaxTokens();
   const userMessage = buildUserMessage(args.documentBody, args.chunkText);
@@ -940,6 +1042,8 @@ async function callPrefaceLlm(args: {
     temperature: 0.2,
     maxTokens,
     timeoutMs: CONTEXTUAL_LLM_TIMEOUT_MS,
+    ...(args.cachePrompt !== undefined ? { cachePrompt: args.cachePrompt } : {}),
+    ...(args.slotId !== undefined ? { slotId: args.slotId } : {}),
     retry: {
       maxRetries: CONTEXTUAL_RETRY_LIMIT,
       baseDelayMs: 1_000,
@@ -1061,6 +1165,10 @@ const REFUSAL_PREFIXES = [
 export function classifyLlmError(err: unknown): ContextualErrorCode {
   if (!(err instanceof Error)) return 'llm_unreachable';
   if (err instanceof PrefaceRejectionError) return err.errorCode;
+  // Shared breaker cooldowns are seconds-scale, so map open-circuit rejections
+  // to the 15-minute `llm_throttled` backoff instead of the 24h `llm_unreachable`
+  // lockout that would otherwise strand the rest of a file after transient spikes.
+  if (err instanceof ProviderCircuitOpenError) return 'llm_throttled';
   const message = err.message.toLowerCase();
   if (message.includes('refusal') || REFUSAL_PREFIXES.some((p) => message.includes(p))) {
     return 'llm_refusal';
@@ -1092,6 +1200,9 @@ export function classifyLlmError(err: unknown): ContextualErrorCode {
 
 function isTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
+  // Breaker-open errors embed the endpoint URL and model id, which could match
+  // the substring checks below even though no request timed out.
+  if (err instanceof ProviderCircuitOpenError) return false;
   const message = err.message.toLowerCase();
   return (
     message.includes('aborted') ||

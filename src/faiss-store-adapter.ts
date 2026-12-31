@@ -420,4 +420,16 @@ export class FaissStoreAdapter implements SearchIndexAdapter {
     }
     return counts;
   }
+
+  contextualPrefaceCountsByKnowledgeBase(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const doc of getDocstoreMap(this.store).values()) {
+      const kb = doc.metadata?.knowledgeBase;
+      const preface = (doc.metadata as { contextual_preface?: unknown } | undefined)?.contextual_preface;
+      if (typeof kb === 'string' && typeof preface === 'string' && preface.length > 0) {
+        counts[kb] = (counts[kb] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
 }

@@ -193,4 +193,24 @@ describe('HnswIndexAdapter', () => {
       expect(getQueryEmbedding).not.toHaveBeenCalled();
     },
   );
+
+  it('counts only non-empty contextual_preface metadata per knowledge base', async () => {
+    const adapter = await HnswIndexAdapter.fromEmbeddedDocuments({
+      documents: [
+        { pageContent: 'a', metadata: { knowledgeBase: 'alpha', contextual_preface: 'ctx' } },
+        { pageContent: 'b', metadata: { knowledgeBase: 'alpha', contextual_preface: '' } },
+        { pageContent: 'c', metadata: { knowledgeBase: 'beta', contextual_preface: 'ctx 2' } },
+      ] as never,
+      vectors: [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+      ],
+    }, config);
+
+    expect(adapter.contextualPrefaceCountsByKnowledgeBase()).toEqual({
+      alpha: 1,
+      beta: 1,
+    });
+  });
 });

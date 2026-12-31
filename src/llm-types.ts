@@ -59,6 +59,16 @@ export interface ChatCompletionOptions {
   /** Optional response validator; transient validation failures consume retries. */
   validateResponse?: (result: ChatCompletionResult) => void;
   /**
+   * llama.cpp prompt-cache toggle (`cache_prompt`). Sent only to local
+   * loopback endpoints; never forwarded to OpenRouter or remote hosts.
+   */
+  cachePrompt?: boolean;
+  /**
+   * llama.cpp pinned slot index (`id_slot`). Sent only to local loopback
+   * endpoints; requires `--no-cache-idle-slots` on `llama-server`.
+   */
+  slotId?: number;
+  /**
    * Guard invoked immediately before each provider attempt, including retries.
    * Callers that protect prompt content can throw to abort without retrying.
    */

@@ -8,6 +8,7 @@ import {
 } from './config/llm-provider.js';
 import { llmCallMetrics } from './metrics-recording.js';
 import {
+  isRemoteLlmEndpoint,
   redactOutboundLlmMessagesWithSummary,
   resolveLlmOutboundRedactionEnabled,
 } from './outbound-redaction.js';
@@ -144,7 +145,7 @@ export async function callChatCompletion(
     const effectiveProvider: LlmProviderKind = openrouterTarget ? 'openrouter' : 'local';
     providerLabel = normalizeLlmProvider(effectiveProvider);
     const apiKey = options.apiKey ?? (openrouterTarget ? provider.apiKey : undefined);
-    const remote = apiKey !== undefined;
+    const localLoopback = !openrouterTarget && !isRemoteLlmEndpoint(endpoint);
     // Central outbound secret redaction (issue #1522 / #1348): enforce on every
     // direct callChatCompletion egress so callers cannot accidentally bypass it.
     const redactEnabled =
@@ -161,9 +162,17 @@ export async function callChatCompletion(
       payload.max_tokens = options.maxTokens;
     }
     // `chat_template_kwargs` is a llama.cpp / vLLM extension; hosted providers
-    // (OpenRouter) reject or ignore unknown body fields, so only send it locally.
-    if (!remote && !openrouterTarget) {
+    // (OpenRouter and non-loopback third-party hosts) reject or ignore unknown
+    // body fields, so only send it to loopback local servers (even when that
+    // local server uses a bearer API key).
+    if (localLoopback) {
       payload.chat_template_kwargs = { enable_thinking: false };
+      if (options.cachePrompt !== undefined) {
+        payload.cache_prompt = options.cachePrompt;
+      }
+      if (options.slotId !== undefined) {
+        payload.id_slot = options.slotId;
+      }
     }
     if (openrouterTarget) {
       // Issue #1346 / #1517 — gate OpenRouter-only payload fields on the

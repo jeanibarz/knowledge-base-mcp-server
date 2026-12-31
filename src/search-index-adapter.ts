@@ -62,6 +62,11 @@ export interface SearchIndexAdapter {
   docstoreEntries(): Array<[string, Document]>;
   chunkCountsByKnowledgeBase(): Record<string, number>;
   /**
+   * Count documents carrying a non-empty `metadata.contextual_preface` per KB.
+   * Optional so minimal mock adapters in tests need not implement it.
+   */
+  contextualPrefaceCountsByKnowledgeBase?(): Record<string, number>;
+  /**
    * Issue #1401 — remove every document matching `predicate` together with its
    * stored vector, WITHOUT re-embedding anything. Surviving vectors keep their
    * values and relative order. In-memory only; the caller persists afterwards.

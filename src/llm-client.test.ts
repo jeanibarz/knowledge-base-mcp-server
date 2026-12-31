@@ -932,6 +932,96 @@ describe('llm-client', () => {
     const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer explicit-caller-key');
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('chat_template_kwargs');
+    expect(body).not.toHaveProperty('cache_prompt');
+    expect(body).not.toHaveProperty('id_slot');
+  });
+
+  it('keeps chat_template_kwargs, cache_prompt, and id_slot on loopback even with an apiKey', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await callChatCompletion({
+      endpoint: 'http://127.0.0.1:8080/v1/chat/completions',
+      apiKey: 'local-bearer-token',
+      cachePrompt: true,
+      slotId: 2,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+
+    const init = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    const headers = init.headers as Record<string, string>;
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(headers.Authorization).toBe('Bearer local-bearer-token');
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(body.cache_prompt).toBe(true);
+    expect(body.id_slot).toBe(2);
+  });
+
+  it('drops cache_prompt and id_slot on OpenRouter and non-loopback remote endpoints', async () => {
+    delete process.env.KB_LLM_FAKE;
+    delete process.env.KB_LLM_PROVIDER;
+    delete process.env.KB_OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    await callChatCompletion({
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey: 'sk-or-test',
+      cachePrompt: true,
+      slotId: 1,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+    await callChatCompletion({
+      endpoint: 'https://llm.remote.example/v1/chat/completions',
+      cachePrompt: true,
+      slotId: 1,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+    await callChatCompletion({
+      endpoint: 'http://[::ffff:127.0.0.1]:8080/v1/chat/completions',
+      cachePrompt: true,
+      slotId: 1,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+    await callChatCompletion({
+      endpoint: 'http://openrouter.ai/api/v1/chat/completions',
+      cachePrompt: true,
+      slotId: 1,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+
+    for (const call of fetchMock.mock.calls as unknown as Array<[string, RequestInit]>) {
+      const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+      expect(body).not.toHaveProperty('chat_template_kwargs');
+      expect(body).not.toHaveProperty('cache_prompt');
+      expect(body).not.toHaveProperty('id_slot');
+    }
+
+    fetchMock.mockClear();
+    await callChatCompletion({
+      endpoint: 'http://[::1]:8080/v1/chat/completions',
+      apiKey: 'local-v6-token',
+      cachePrompt: true,
+      slotId: 0,
+      messages: [{ role: 'user', content: 'q' }],
+    }, fetchMock as unknown as typeof fetch);
+    const v6Body = JSON.parse(
+      ((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1]).body as string,
+    ) as Record<string, unknown>;
+    expect(v6Body.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(v6Body.cache_prompt).toBe(true);
+    expect(v6Body.id_slot).toBe(0);
   });
 
   it('only pins the OpenRouter provider route for the default model (#1346)', async () => {

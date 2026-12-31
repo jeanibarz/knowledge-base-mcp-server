@@ -95,6 +95,8 @@ export interface KbStatsContextualPrefaceBlock {
   covered_chunks: number;
   null_preface_chunks: number;
   coverage_pct: number;
+  indexed_covered_chunks: number;
+  indexed_coverage_pct: number;
   cache_bytes: number;
   model: string | null;
   generator: string | null;
@@ -381,7 +383,8 @@ export async function computeKbStats(
     // state, so they stay uncached even when corpus sizes are served warm.
     const lastUpdatedAt = await maxMtimeIso(path.join(kbPath, '.index'));
     const chunkCount = indexStats.chunkCountsByKb[kbName] ?? 0;
-    const contextualPreface = await computeContextualPrefaceBlock(kbName, chunkCount);
+    const indexedCovered = indexStats.contextualChunkCountsByKb?.[kbName] ?? 0;
+    const contextualPreface = await computeContextualPrefaceBlock(kbName, chunkCount, indexedCovered);
     knowledge_bases[kbName] = {
       file_count: size.file_count,
       chunk_count: chunkCount,
@@ -554,10 +557,10 @@ export async function maxMtimeIso(dir: string): Promise<string | null> {
 /**
  * RFC 017 — compute the `contextual_preface` sub-block for a single KB.
  *
- * M0a scope: no run-level CLI exists yet, so `reindex_state` is derived
- * purely from sidecar presence. The M0b CLI will write a
- * `.reindex.run.json` file under the FAISS index root that distinguishes
- * `in_progress` / `partial` / `stale` from the M0a-visible states.
+ * M0a scope: no run-level CLI exists yet, so `reindex_state` combines
+ * sidecar presence (`aggregateContextualSidecarStats`) with active-docstore
+ * counts (`indexedCovered`). The M0b CLI will write a `.reindex.run.json` file
+ * under the FAISS index root that distinguishes `in_progress` / `failed`.
  *
  * The on-disk scan (covered / null / failure-by-error-code counts, cache
  * bytes, latest mtime) is delegated to `aggregateContextualSidecarStats`
@@ -567,6 +570,7 @@ export async function maxMtimeIso(dir: string): Promise<string | null> {
 async function computeContextualPrefaceBlock(
   kbName: string,
   totalChunks: number,
+  indexedCovered: number,
 ): Promise<KbStatsContextualPrefaceBlock> {
   const enabled = isContextualRetrievalEnabled();
   const stats = await aggregateContextualSidecarStats(kbName);
@@ -574,13 +578,19 @@ async function computeContextualPrefaceBlock(
   const covered = stats.covered_chunks;
   const nulls = stats.null_preface_chunks;
   const coveragePct = totalChunks > 0 ? Math.round((covered / totalChunks) * 1000) / 10 : 0;
-  // M0a: a populated sidecar dir + coverage matching the chunk count means
-  // a completed run. Without a `.reindex.run.json` file we can't tell
-  // `partial` from `failed`; both surface as `completed` when coverage is
-  // total, otherwise as `partial`.
-  const reindexState = covered + nulls === 0
-    ? 'never'
-    : (covered === totalChunks ? 'completed' : 'partial');
+  const indexedCoveragePct = totalChunks > 0 ? Math.round((indexedCovered / totalChunks) * 1000) / 10 : 0;
+  // Distinguish sidecar cache state from what is actually embedded in the active
+  // docstore: sidecars on disk with 0 indexed prefaces surface as `stale`.
+  let reindexState: KbStatsContextualPrefaceBlock['reindex_state'];
+  if (covered + nulls === 0 && indexedCovered === 0) {
+    reindexState = 'never';
+  } else if (totalChunks > 0 && indexedCovered === totalChunks) {
+    reindexState = 'completed';
+  } else if (indexedCovered === 0 && covered > 0) {
+    reindexState = 'stale';
+  } else {
+    reindexState = 'partial';
+  }
 
   return {
     enabled,
@@ -589,6 +599,8 @@ async function computeContextualPrefaceBlock(
     covered_chunks: covered,
     null_preface_chunks: nulls,
     coverage_pct: coveragePct,
+    indexed_covered_chunks: indexedCovered,
+    indexed_coverage_pct: indexedCoveragePct,
     cache_bytes: stats.cache_bytes,
     model: stats.model,
     // Report the generator when sidecars exist, or when the feature is on
